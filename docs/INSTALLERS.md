@@ -192,19 +192,31 @@ checkbox to leave the backend stopped when setup finishes. This choice also
 works with Manual startup. Subsequent installs remember the selected tasks.
 Server Setup defaults to Manual and leaves the server stopped after installation.
 
-The client firewall is always Manual. Use **Firewall → Старт/Рестарт** in the
-client frontend to start it. If the backend was left stopped, use
-**Клиентская служба → Старт** or Windows Services to start it.
-The firewall stops when the backend stops or crashes; the frontend stays open. A backend
-restart leaves the firewall stopped. See [client backend architecture](CLIENT-BACKEND.md).
+Client Setup also preselects **Start BigBrother Firewall automatically when Windows
+starts**. Clearing this checkbox sets the firewall's Windows startup type to Manual.
+The backend service starts the firewall on every backend start or restart with
+either startup type. The firewall requires a running backend and stops when the
+backend stops or crashes. If setup leaves the backend stopped, use
+**Клиентская служба → Старт** or Windows Services to start both.
+See [client backend architecture](CLIENT-BACKEND.md).
 For the initial migration from the firewall-owned backend, use the full Client
 Setup installer rather than an update-only payload.
 
 For unattended installs, select the startup mode with `/TASKS="servicemanual"`
-or `/TASKS="serviceautomatic"`. Include `startclientservice` to start the client
-backend immediately as well, for example `/TASKS="serviceautomatic,startclientservice"`.
+or `/TASKS="serviceautomatic"`. Include `firewallautomatic` to configure Automatic
+Windows startup for the firewall and `startclientservice` to start the backend
+immediately. To select all client defaults, use
+`/TASKS="serviceautomatic,firewallautomatic,startclientservice"`.
 Windows calls manual startup
 [demand startup](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/sc-config).
+
+To test the startup choices with a built Client Setup, run the installer
+regression in an isolated Wine prefix:
+
+```sh
+BB_CLIENT_SETUP="dist/installers/BigBrother-$(cat VERSION)-Client-Setup.exe" \
+  xvfb-run -a python3 -m unittest discover -s scripts/tests -p 'installer_service_startup_test.py'
+```
 
 Secret permissions are secured before service creation; failures in that step
 or service setup fail installation. Legacy NSIS

@@ -86,19 +86,27 @@ public:
             return GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST;
         }
 
+        const auto deadline = GetTickCount64() + 30000;
         SERVICE_STATUS status{};
-        if (!QueryServiceStatus(service.get(), &status)) {
-            return false;
-        }
-        if (status.dwCurrentState == SERVICE_STOPPED) {
-            return true;
-        }
+        do {
+            if (!QueryServiceStatus(service.get(), &status)) {
+                return false;
+            }
+            if (status.dwCurrentState == SERVICE_STOPPED) {
+                return true;
+            }
+            if (status.dwCurrentState != SERVICE_START_PENDING && status.dwCurrentState != SERVICE_STOP_PENDING &&
+                !ControlService(service.get(), SERVICE_CONTROL_STOP, &status)) {
+                const DWORD error = GetLastError();
+                if (error != ERROR_SERVICE_NOT_ACTIVE && error != ERROR_SERVICE_CANNOT_ACCEPT_CTRL) {
+                    return false;
+                }
+            }
+            Sleep(100);
+        } while (GetTickCount64() < deadline);
 
-        if (status.dwCurrentState != SERVICE_STOP_PENDING &&
-            !ControlService(service.get(), SERVICE_CONTROL_STOP, &status)) {
-            return false;
-        }
-        return wait_for_service(service.get(), SERVICE_STOPPED);
+        SetLastError(ERROR_TIMEOUT);
+        return false;
     }
 };
 

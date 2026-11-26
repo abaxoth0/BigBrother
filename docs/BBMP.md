@@ -103,10 +103,10 @@ preparation worker. See [client backend architecture](CLIENT-BACKEND.md).
 | `SET_PROCESS_BLACKLIST_ENABLED` | `0` or `1` | none | Persist the blacklist preference for this device |
 | `GET_PROCESS_BLACKLIST` | none | One normalized rule per field | Read this subscription’s latest rule list, including when paused. An empty OK means the list is empty. ERROR means it is unavailable |
 | `GET_WHITELIST` | none | Whitelist entries (one per line) | Get current whitelist |
-| `RESTART_CLIENT` | none | none | Restart the backend service; dependent apps stop and the firewall stays stopped |
+| `RESTART_CLIENT` | none | none | Restart the backend service and start the firewall with the new backend process |
 | `PING` | none | none | Ping the client |
 | `GET_LOG_PATH` | none | `LOG_PATH:<client_log>\|<firewall_log>` | Get log file paths |
-| START_FIREWALL / STOP_FIREWALL / RESTART_FIREWALL | none | none | Explicit service controls; only Start/Restart launch a stopped firewall |
+| START_FIREWALL / STOP_FIREWALL / RESTART_FIREWALL | none | none | Control the firewall independently while the backend is running |
 | SET_WHITELIST | whitelist text | none | Replace firewall rules through the backend |
 | READ_LOG | client or firewall, decimal offset, previous file identity (empty initially) | identity, next offset, file length, hex bytes | At most 64 KiB; offset -1 starts within the last 512 KiB; replacement/truncation resets the cursor |
 | INSTALL_CLIENT_UPDATE | approved update metadata JSON | none | Launch one backend-owned preparation worker in the requesting user's session |

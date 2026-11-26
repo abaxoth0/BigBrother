@@ -24,14 +24,13 @@ Start/Stop/Restart controls for **Клиентская служба** (`BigBroth
 available without IPC; firewall controls send requests through the running
 backend. Operations disable conflicting controls until completion and status
 refresh, with errors shown in the log. Command-line operations require a running
-backend and use its pipe. Neither starting the backend nor opening the frontend
-starts the firewall. Only explicit firewall Start/Restart requests start it. Filtration
-toggles, settings, server policy, status checks and reconnects never launch it.
-A stopped or crashed firewall stays stopped until another Start/Restart request.
+backend and use its pipe. Every time the backend service starts, it starts the
+firewall and synchronizes its policy, including while offline. A manual firewall
+stop lasts until the next firewall Start/Restart request or backend service start.
 
-Client Setup defaults the backend to Automatic, with a Manual option. A separate
-checkbox, selected by default, starts the backend when installation finishes. The
-firewall is always Manual. Its lifetime depends on BigBrother Client: it watches
+Client Setup defaults both services to Automatic at Windows boot and lets the
+user select Manual independently for each. A separate checkbox, selected by
+default, starts the backend when installation finishes. The firewall watches
 the backend service state and holds a handle to that backend process. It exits on
 backend stop or crash, even if the backend has already restarted. There is no SCM
 dependency, so Windows can deliver a backend Stop request while the firewall is
@@ -39,7 +38,7 @@ running. The update preparation worker follows the same lifetime rule; the norma
 frontend stays open and displays the disconnected state. Backend shutdown
 explicitly stops the firewall and cancels and joins IPC handlers. Notification
 processes belong to backend-owned jobs, and notification children watch their
-parent. Restarting the backend closes its workers and leaves the firewall stopped.
+parent. Restarting the backend starts a firewall instance bound to the new backend process.
 
 Starting or restarting the firewall invalidates its cached policy state. When
 offline with fallback disabled, the backend reapplies the empty whitelist before
@@ -47,9 +46,8 @@ refreshing filtration. Shutdown cancels unfinished pipe requests and unread
 responses before joining their handlers.
 
 The separately staged updater runs independently so it can stop and replace the
-backend itself. It restores the previous backend and firewall running states
-after installation or rollback. Restarting the firewall during an approved
-update is an explicit maintenance operation.
+backend itself. It restores the previous backend running state after installation
+or rollback. Starting the updated backend also starts its firewall.
 Normal frontend startup checks for an interrupted update before opening the main
 window, so recovery also works when the backend cannot start.
 
@@ -138,7 +136,7 @@ The lifecycle fixture creates services named BigBrother Client and BigBrother
 Firewall. Run it only in an isolated Wine prefix with neither service already
 installed. The default prefix is /tmp/bigbrother-client-tests-wine; WINEPREFIX
 overrides it. It runs the real backend with a simulated firewall service,
-verifies no implicit launch, exercises explicit controls and backend restart,
+verifies automatic firewall startup, exercises explicit controls and backend restart,
 then checks normal-stop and process-termination cascades. Packet and TLS tests
 remain separate. Actual WinDivert driver operation requires Windows.
 

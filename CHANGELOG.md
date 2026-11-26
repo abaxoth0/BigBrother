@@ -17,9 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The BigBrother Client service now coordinates client applications, handles the server connection and routes frontend and command-line requests. The frontend stays available when the backend is stopped. The firewall starts on an explicit Start or Restart request and stops if the backend stops or crashes.
+- The BigBrother Client service now coordinates client applications, handles the server connection and routes frontend and command-line requests. Each backend service start or restart starts the firewall, including while offline. The firewall stops if the backend stops or crashes. The frontend stays available for service controls.
 - Use the full Client Setup installer once when upgrading from a version that lacks the process monitor or uses the firewall to launch the backend. Subsequent upgrades can use client update packages.
-- Client Setup defaults the backend service to Automatic at Windows boot. A separate **Start the client backend service now** checkbox is selected by default and also works with Manual startup.
+- Client Setup offers independent Windows startup settings for the backend and firewall services. Both default to Automatic. A separate **Start the client backend service now** checkbox is selected by default and also works with Manual startup.
 - Applications now live under `app/`, shared native code under `lib/common/`, build scripts under `scripts/`, and installer definitions under `installer/`. The client backend uses C++20. Native projects share formatting settings, Doxygen configuration and a documentation coverage check.
 
 ### Fixed
