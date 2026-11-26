@@ -7,27 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-### Fixed
-
-- Visual Studio: include both frontend folder publish profiles and resolve their installer payload directories relative to the checkout.
-
-- Native tooling: configure clangd across C/C++ applications using actual Make flags, the repository version and discovered MinGW headers; remove checkout-specific paths and keep notification watchdog captures compatible with C++17
-
-- Server: allow client connections and discovery on Public, Private and Domain Windows Firewall profiles by default, including existing installations. Add a persistent Public-network access option under Settings → Network; saving and restarting the server applies the selected profiles instead of resetting them to Private/Domain
-
-### Changed
-
-- Client installer: start the BigBrother Client backend when setup finishes by default. A separate checkbox lets users leave it stopped with either Automatic or Manual Windows startup.
-
-- Group applications under `app/`, shared native code under `lib/common/`, repository scripts under `scripts/`, installer definitions under `installer/`, and the project Doxygen configuration under `config/`.
-
-- Native code: improve readability and spacing between logical steps in firewall rule parsing, client IPC and discovery, command modules, notification helpers and shared security code; document C/C++ interfaces and internal helpers across native applications, including ownership, locking and protocol failure behavior; add shared formatting, Doxygen configuration and a native documentation coverage check
-
-- Client backend: migrate to C++20 and make BigBrother Client the client hub service, with firewall, logs and update adapters. Route frontend and command-line operations through the backend; start the firewall only on explicit Start/Restart requests. Keep the frontend available without starting services, displaying the disconnected state while the backend is unavailable. Provide separate client-service and firewall Start/Stop/Restart controls; allow backend control without IPC and show operation progress and errors. Stop dependent workers and the firewall when the backend stops or crashes. Install the firewall as a demand-started dependent service; use the full Client Setup installer to migrate the previous firewall-owned backend layout
+## [3.0.0] - Unreleased
 
 ### Added
 
-- Server and client: group firewall whitelists under Списки → Firewall and edit the process blacklist directly on the Списки → Приложения tab. The standalone BigBrother Process Monitor applies the rules delivered by the client backend and terminates matching desktop applications. The server control panel toggles network filtration and application blocking independently. The control panels above the logs show status indicators for each block. Clients have a local application-blocking switch, show the server’s blocking state, and display network and application rules under Списки. Disabling blocking preserves the saved rules. Rules support executable-name prefixes, priorities and exceptions. Existing clients need one full Client Setup upgrade for the new monitor.
+- Administrators can edit the application blacklist under **Списки → Приложения** on the server. Clients can view the synchronized list on the same tab. Firewall whitelists are under **Списки → Firewall** on both frontends.
+- BigBrother Process Monitor runs in the background for each active Windows user session. It terminates matching desktop applications using executable-name patterns, priorities and exceptions. Monitoring runs while the client is connected, the list has rules and both the server and client switches are enabled.
+- The control panels above the logs show status indicators for each control. The server can toggle network filtration and application blocking independently. Each client can pause application blocking locally and see when the server has disabled it. Pausing blocking preserves the saved rules.
+
+### Changed
+
+- The BigBrother Client service now coordinates client applications, handles the server connection and routes frontend and command-line requests. The frontend stays available when the backend is stopped. The firewall starts on an explicit Start or Restart request and stops if the backend stops or crashes.
+- Use the full Client Setup installer once when upgrading from a version that lacks the process monitor or uses the firewall to launch the backend. Subsequent upgrades can use client update packages.
+- Client Setup defaults the backend service to Automatic at Windows boot. A separate **Start the client backend service now** checkbox is selected by default and also works with Manual startup.
+- Applications now live under `app/`, shared native code under `lib/common/`, build scripts under `scripts/`, and installer definitions under `installer/`. The client backend uses C++20. Native projects share formatting settings, Doxygen configuration and a documentation coverage check.
+
+### Fixed
+
+- Visual Studio includes folder publish profiles for both frontend applications. Each writes its executable and native WPF DLLs to the checkout’s installer payload directory. Publishing the shared library directly identifies the application project to select.
+- Server connections and discovery now work on Public, Private and Domain Windows Firewall profiles by default, including on existing installations. Administrators can disable Public access under **Settings → Network** and restart the server to apply the change.
+- clangd uses the native build flags, repository version and detected MinGW headers across the C/C++ applications. Notification watchdog captures compile with C++17.
+
+## [2.2.0] - 08-11-2026
+
+### Added
 
 - Server frontend: «Схема сети» displays the server's local IPv4 address and all registered/connected clients, including offline clients and pending registrations, in compact movable nodes over a dark dotted grid. Client nodes show their reported filtration state (on/off or unavailable), refreshing it with connection and policy changes. Client borders turn orange when connected with filtration disabled, green for other connected clients and red when disconnected; status labels retain their connection colors. Positions, including those above/left of the original origin, persist per Windows user across refreshes and restarts. Includes keyboard movement, Ctrl + mouse wheel zoom around the pointer with a percentage indicator, bounded background panning with the left mouse button, fit and reset controls. All menu tabs except Main are disabled while the frontend is disconnected from the backend; disconnection returns to the main service controls
 
