@@ -1,0 +1,114 @@
+--- a/client/backend/src/ipc_daemon.c
++++ b/client/backend/src/ipc_daemon.c
+@@ -1228,12 +1228,7 @@
+     if (LoadUserName(username, sizeof(username)) != 0 || !username[0]) return -1;
+     get_client_token(token, sizeof(token));
+     const char* args[] = { username, token };
+-    int result = send_authenticated_request("GET_CLIENT_UPDATE_DETAILS", username, args, 2, 1, output, size);
+-    if (result != 0 && strstr(output, "unknown command") != NULL) {
+-        output[0] = '\0';
+-        return send_authenticated_request("GET_CLIENT_UPDATE", username, args, 2, 1, output, size);
+-    }
+-    return result;
++    return send_authenticated_request("GET_CLIENT_SETUP_UPDATE", username, args, 2, 1, output, size);
+ }
+
+ int ServerRegister(const char* name) {
+--- a/client/frontend/Services/ClientUpdates.cs
++++ b/client/frontend/Services/ClientUpdates.cs
+@@ -13,12 +13,13 @@
+     public string Install { get; set; } = "";
+     public string Phase { get; set; } = "downloaded";
+     public bool WasRunning { get; set; }
++    public ServiceStartMode StartMode { get; set; }
+     public int ParentPid { get; set; }
+     public ClientUpdate Update { get; set; } = null!;
+     public UpdateSnapshot? Snapshot { get; set; }
+ }
+
+-public static class ClientUpdates
++public static partial class ClientUpdates
+ {
+     private const string PrivateAcl = "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+     public static string Root => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "BigBrotherClientUpdates");
+@@ -142,6 +143,7 @@
+         if (string.IsNullOrEmpty(json)) return null;
+         var update = JsonSerializer.Deserialize<ClientUpdate>(json) ?? throw new IOException("Отсутствуют сведения об обновлении.");
+         update.Validate();
++        if (update.IsNewerThan(InstalledVersion)) BridgeSetup.RequirePublishedName(update);
+         return update;
+     }
+
+@@ -160,7 +162,7 @@
+             AssertPrivate(directory, true);
+             AssertPrivate(journal, false);
+             var transaction = JsonSerializer.Deserialize<UpdateTransaction>(System.IO.File.ReadAllText(journal));
+-            if (transaction?.Phase is "backing-up" or "applying" or "restoring") return directory;
++            if (transaction?.Phase is "backing-up" or "applying" or "restoring" or "legacy-backup" or "legacy-setup") return directory;
+         }
+         return null;
+     }
+@@ -309,8 +311,12 @@
+         if ((Root + "\\").StartsWith(transaction.Install.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase) ||
+             (transaction.Install + "\\").StartsWith(Root.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
+             throw new IOException("Installation and update staging directories must not overlap.");
+-        if (transaction.Phase == "downloaded" && !System.IO.File.Exists(Path.Combine(transaction.Install, "BigBrother Firewall.exe")))
+-            throw new IOException("The client installation is missing.");
++        if (transaction.Phase is "downloaded" or "legacy-backup" or "legacy-setup")
++        {
++            AssertPrivate(Journal(work), false);
++            await ApplySetupAsync(work, transaction, progress);
++            return;
++        }
+         var backup = Path.Combine(work, "backup");
+         using var service = new ServiceController("BigBrother Firewall");
+         AssertPrivate(Journal(work), false);
+--- a/client/frontend/App.xaml.cs
++++ b/client/frontend/App.xaml.cs
+@@ -7,7 +7,7 @@
+ {
+     private bool _installingUpdate;
+
+-    protected override void OnStartup(StartupEventArgs e)
++    protected override async void OnStartup(StartupEventArgs e)
+     {
+         if (!ElevationHelper.IsAdmin())
+         {
+@@ -26,9 +26,11 @@
+             _ = ApplyUpdateAsync(e.Args[1], progress);
+             return;
+         }
++        ShutdownMode = ShutdownMode.OnExplicitShutdown;
++        if (await RecoverInterruptedUpdateAsync()) return;
++        ShutdownMode = ShutdownMode.OnLastWindowClose;
+         MainWindow = new MainWindow();
+         MainWindow.Show();
+-        _ = RecoverInterruptedUpdateAsync();
+     }
+
+     private static async Task ApplyUpdateAsync(string work, UpdateProgressWindow progress)
+@@ -44,12 +46,12 @@
+         }
+     }
+
+-    private async Task RecoverInterruptedUpdateAsync()
++    private async Task<bool> RecoverInterruptedUpdateAsync()
+     {
+         try
+         {
+             var work = await Task.Run(ClientUpdates.PendingRecovery);
+-            if (work == null) return;
++            if (work == null) return false;
+             ClientUpdates.Launch(work);
+             Shutdown();
+         }
+@@ -58,7 +60,9 @@
+             var progress = new UpdateProgressWindow();
+             progress.Show();
+             progress.Finish("Не удалось восстановить прерванное обновление.\n" + ex.Message);
++            progress.Closed += (_, _) => Shutdown(1);
+         }
++        return true;
+     }
+
+     public async Task InstallUpdateAsync(ClientUpdate update)
