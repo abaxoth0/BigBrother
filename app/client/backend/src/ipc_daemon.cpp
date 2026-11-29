@@ -1311,16 +1311,26 @@ static int send_authenticated_request(const char* command, const char* username,
 }
 
 int ServerGetUpdate(char* output, size_t size) {
-    char username[128] = {0}, token[256] = {};
-    if (LoadUserName(username, sizeof(username)) != 0 || !username[0]) return -1;
-    get_client_token(token, sizeof(token));
-    const char* args[] = { username, token };
-    int result = send_authenticated_request("GET_CLIENT_UPDATE_DETAILS", username, args, 2, 1, output, size);
-    if (result != 0 && strstr(output, "unknown command") != NULL) {
-        output[0] = '\0';
-        return send_authenticated_request("GET_CLIENT_UPDATE", username, args, 2, 1, output, size);
+    if (!output || size == 0) return -1;
+    output[0] = '\0';
+
+    char username[128] = {};
+    if (LoadUserName(username, sizeof(username)) != 0) return -1;
+
+    const char* args[] = {username, nullptr};
+    int result = send_authenticated_request("GET_CLIENT_UPDATE_V2", username, args, 2, 1, output, size);
+    if (result == 0 || std::string_view(output) != "unknown command: GET_CLIENT_UPDATE_V2") {
+        return result;
     }
-    return result;
+
+    output[0] = '\0';
+    result = send_authenticated_request("GET_CLIENT_UPDATE_DETAILS", username, args, 2, 1, output, size);
+    if (result == 0 || std::string_view(output) != "unknown command: GET_CLIENT_UPDATE_DETAILS") {
+        return result;
+    }
+
+    output[0] = '\0';
+    return send_authenticated_request("GET_CLIENT_UPDATE", username, args, 2, 1, output, size);
 }
 
 int ServerRegister(const char* name) {

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- The server publishes compatible update packages together and selects the appropriate package for each client, including rooms with both 2.x and 3.0.0 installations.
+
 ## [3.0.0] - Unreleased
 
 ### Added

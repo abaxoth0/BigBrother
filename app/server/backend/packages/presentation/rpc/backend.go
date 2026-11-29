@@ -13,6 +13,8 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"bigbrother_server_backend/packages/application/processlist"
@@ -32,6 +34,29 @@ type BackendHandler struct {
 	pendingUsers *pending.UserStorage
 	startTime    time.Time
 	bus          *notification.Manager
+	updatePeers  sync.Map // username -> *updatePeer, for the lifetime of SUBSCRIBE
+}
+
+// Historic clients did not report an updater version. Only the 13-file client
+// fetches process rules. Associate that observation with its live subscriber.
+type updatePeer struct {
+	session        context.Context
+	host           string
+	token          string
+	processMonitor atomic.Bool
+}
+
+func (h *BackendHandler) updatePeer(conn net.Conn, credentials []string) *updatePeer {
+	if len(credentials) == 2 {
+		if value, ok := h.updatePeers.Load(credentials[0]); ok {
+			peer := value.(*updatePeer)
+			if peer.session.Err() == nil && peer.host == hostOf(conn.RemoteAddr()) &&
+				subtle.ConstantTimeCompare([]byte(peer.token), []byte(credentials[1])) == 1 {
+				return peer
+			}
+		}
+	}
+	return nil
 }
 
 func NewBackendHandler(
@@ -77,9 +102,13 @@ func (h *BackendHandler) handle(conn net.Conn) {
 
 		switch cmd {
 		case "GET_PROCESS_BLACKLIST", "GET_PROCESS_BLACKLIST_STATE":
+			peer := h.updatePeer(conn, args)
 			if len(args) != 2 || !h.authenticate(args[0], args[1]) {
 				writeErrorTLV(conn, "invalid token")
 				continue
+			}
+			if peer != nil {
+				peer.processMonitor.Store(true)
 			}
 			raw, text, err := h.db.GetSettingPair(processlist.EnabledSetting, processlist.Setting)
 			if err != nil {
@@ -105,7 +134,7 @@ func (h *BackendHandler) handle(conn net.Conn) {
 			}
 			writeTLVResponse(conn, entries...)
 
-		case "GET_CLIENT_UPDATE", "GET_CLIENT_UPDATE_DETAILS":
+		case "GET_CLIENT_UPDATE", "GET_CLIENT_UPDATE_DETAILS", "GET_CLIENT_UPDATE_V2", "GET_CLIENT_SETUP_UPDATE":
 			if len(args) != 2 || !h.authenticate(args[0], args[1]) {
 				writeErrorTLV(conn, "invalid token")
 				continue
@@ -119,17 +148,22 @@ func (h *BackendHandler) handle(conn net.Conn) {
 				writeOK(conn)
 				continue
 			}
-			manifest, err := updates.Parse(data)
+			publication, err := updates.ParsePublication(data)
 			if err != nil {
 				writeErrorTLV(conn, err.Error())
 				continue
 			}
+			peer := h.updatePeer(conn, args)
+			manifest := publication.Select(cmd, peer != nil && peer.processMonitor.Load())
+			if manifest == nil {
+				writeOK(conn)
+				continue
+			}
 			if cmd == "GET_CLIENT_UPDATE" {
 				manifest.ReleaseNotes = nil
-				metadata, _ := json.Marshal(manifest)
-				data = string(metadata)
 			}
-			writeTLVResponse(conn, data)
+			metadata, _ := json.Marshal(manifest)
+			writeTLVResponse(conn, string(metadata))
 
 		case "GET_WHITELIST":
 			if len(args) < 2 {
@@ -342,6 +376,9 @@ func (h *BackendHandler) handle(conn net.Conn) {
 				writeErrorTLV(conn, err.Error())
 				continue
 			}
+			peer := &updatePeer{session: session.Context(), host: hostOf(conn.RemoteAddr()), token: args[1]}
+			h.updatePeers.Store(name, peer)
+			defer h.updatePeers.CompareAndDelete(name, peer)
 			writeOK(conn)
 			conn.SetReadDeadline(time.Time{}) // pushed events/heartbeats, no request deadline
 			watchDone := make(chan struct{})
