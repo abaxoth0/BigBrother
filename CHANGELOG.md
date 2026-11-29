@@ -7,19 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-### Fixed
+## [3.0.0] - Unreleased
 
-- Native tooling: configure clangd across C/C++ applications using actual Make flags, the repository version and discovered MinGW headers; remove checkout-specific paths and keep notification watchdog captures compatible with C++17
+### Added
 
-- Server: allow client connections and discovery on Public, Private and Domain Windows Firewall profiles by default, including existing installations. Add a persistent Public-network access option under Settings → Network; saving and restarting the server applies the selected profiles instead of resetting them to Private/Domain
+- Administrators can edit the application blacklist under **Списки → Приложения** on the server. Clients can view the synchronized list on the same tab. Firewall whitelists are under **Списки → Firewall** on both frontends.
+- BigBrother Process Monitor runs in the background for each active Windows user session. It terminates matching desktop applications using executable-name patterns, priorities and exceptions. Monitoring runs while the client is connected, the list has rules and both the server and client switches are enabled.
+- The control panels above the logs show status indicators for each control. The server can toggle network filtration and application blocking independently. Each client can pause application blocking locally and see when the server has disabled it. Pausing blocking preserves the saved rules.
 
 ### Changed
 
-- Group applications under `app/`, shared native code under `lib/common/`, repository scripts under `scripts/`, installer definitions under `installer/`, and the project Doxygen configuration under `config/`.
+- The BigBrother Client service now coordinates client applications, handles the server connection and routes frontend and command-line requests. Each backend service start or restart starts the firewall, including while offline. The firewall stops if the backend stops or crashes. The frontend stays available for service controls.
+- To upgrade from 2.2.0, run `BigBrother-3.0.0-Client-Setup.exe` once on each machine. The 2.2.0 updater rejects the added process monitor executable. Full Setup also migrates older installations where the firewall launches the backend. Subsequent upgrades can use client update packages.
+- Client Setup offers independent Windows startup settings for the backend and firewall services. Both default to Automatic. A separate **Start the client backend service now** checkbox is selected by default and also works with Manual startup.
+- Applications now live under `app/`, shared native code under `lib/common/`, build scripts under `scripts/`, and installer definitions under `installer/`. The client backend uses C++20. Native projects share formatting settings, Doxygen configuration and a documentation coverage check.
 
-- Native code: improve readability and spacing between logical steps in firewall rule parsing, client IPC and discovery, command modules, notification helpers and shared security code; document C/C++ interfaces and internal helpers across native applications, including ownership, locking and protocol failure behavior; add shared formatting, Doxygen configuration and a native documentation coverage check
+### Fixed
 
-- Client backend: migrate to C++20 and make BigBrother Client the client hub service, with firewall, logs and update adapters. Route frontend and command-line operations through the backend; start the firewall only on explicit Start/Restart requests. Keep the frontend available without starting services, displaying the disconnected state while the backend is unavailable. Provide separate client-service and firewall Start/Stop/Restart controls; allow backend control without IPC and show operation progress and errors. Stop dependent workers and the firewall when the backend stops or crashes. Install the firewall as a demand-started dependent service; use the full Client Setup installer to migrate the previous firewall-owned backend layout
+- Visual Studio includes folder publish profiles for both frontend applications. Each writes its executable and native WPF DLLs to the checkout’s installer payload directory. Publishing the shared library directly identifies the application project to select.
+- Server connections and discovery now work on Public, Private and Domain Windows Firewall profiles by default, including on existing installations. Administrators can disable Public access under **Settings → Network** and restart the server to apply the change.
+- clangd uses the native build flags, repository version and detected MinGW headers across the C/C++ applications. Notification watchdog captures compile with C++17.
+
+## [2.2.0] - 08-11-2026
 
 ### Added
 

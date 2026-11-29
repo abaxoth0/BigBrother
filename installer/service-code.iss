@@ -1,7 +1,9 @@
 [Tasks]
 #if Product == "Client"
-Name: serviceautomatic; Description: "Automatic (when Windows starts)"; GroupDescription: "Service startup:"; Flags: exclusive
-Name: servicemanual; Description: "Manual (on demand)"; GroupDescription: "Service startup:"; Flags: exclusive unchecked
+Name: serviceautomatic; Description: "Automatic (when Windows starts)"; GroupDescription: "Client backend service startup (BigBrother Client):"; Flags: exclusive
+Name: servicemanual; Description: "Manual (on demand)"; GroupDescription: "Client backend service startup (BigBrother Client):"; Flags: exclusive unchecked
+Name: firewallautomatic; Description: "Start BigBrother Firewall automatically when Windows starts"; GroupDescription: "Firewall service startup:"
+Name: startclientservice; Description: "Start the client backend service now"; GroupDescription: "After installation:"
 #else
 Name: servicemanual; Description: "Manual (on demand)"; GroupDescription: "Service startup:"; Flags: exclusive
 Name: serviceautomatic; Description: "Automatic (when Windows starts)"; GroupDescription: "Service startup:"; Flags: exclusive unchecked
@@ -140,21 +142,23 @@ begin
   end;
 end;
 
+function ServiceStartType(const AutomaticTask: String): String;
+begin
+  if WizardIsTaskSelected(AutomaticTask) then
+    Result := 'auto'
+  else
+    Result := 'demand';
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
-var
-  ServiceStartType: String;
 begin
   if CurStep <> ssPostInstall then Exit;
   PostInstallFailed := True;
   RunRequired(ExpandConstant('{app}\{#DaemonName}'), '--secure-storage',
     'Secret permissions setup failed. The service was not started.');
-  if WizardIsTaskSelected('serviceautomatic') then
-    ServiceStartType := 'auto'
-  else
-    ServiceStartType := 'demand';
   RunRequired(ExpandConstant('{sys}\sc.exe'),
     'create "{#ServiceName}" binPath= "\"' + ExpandConstant('{app}\{#ServiceExe}') +
-    '\"" start= ' + ServiceStartType + ' DisplayName= "{#ServiceName}"',
+    '\"" start= ' + ServiceStartType('serviceautomatic') + ' DisplayName= "{#ServiceName}"',
     'Cannot create {#ServiceName}.');
 #if Product == "Client"
   RunRequired(ExpandConstant('{sys}\sc.exe'),
@@ -162,7 +166,7 @@ begin
     'Cannot set the service description.');
   RunRequired(ExpandConstant('{sys}\sc.exe'),
     'create "BigBrother Firewall" binPath= "\"' + ExpandConstant('{app}\BigBrother Firewall.exe') +
-    '\"" start= demand DisplayName= "BigBrother Firewall"',
+    '\"" start= ' + ServiceStartType('firewallautomatic') + ' DisplayName= "BigBrother Firewall"',
     'Cannot create BigBrother Firewall.');
   RunRequired(ExpandConstant('{sys}\sc.exe'),
     'description "BigBrother Firewall" "Filters traffic under control of BigBrother Client."',
@@ -175,6 +179,9 @@ begin
   RunRequired(ExpandConstant('{sys}\netsh.exe'),
     'advfirewall firewall add rule name="BigBrother Discovery (UDP 42069)" dir=in action=allow protocol=udp localport=42069 profile=private,domain',
     'Cannot create the discovery firewall rule.');
+  if WizardIsTaskSelected('startclientservice') then
+    RunRequired(ExpandConstant('{sys}\sc.exe'), 'start "{#ServiceName}"',
+      'Cannot start {#ServiceName}.');
 #else
   RunRequired(ExpandConstant('{sys}\sc.exe'),
     'description "{#ServiceName}" "Manages whitelists, clients, and serves discovery."',

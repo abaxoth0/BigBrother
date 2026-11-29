@@ -65,6 +65,11 @@ static int run_backend(const char* server_ip) {
         g_ServiceStatus.dwCurrentState = SERVICE_RUNNING;
         g_ServiceStatus.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN;
         SetServiceStatus(g_StatusHandle, &g_ServiceStatus);
+
+        // A firewall left over from a crash still watches the previous backend process.
+        if (!client::firewall().control(client::FirewallAction::restart)) {
+            LOGE("[Daemon] Could not start the firewall during client service startup");
+        }
     } else SetConsoleCtrlHandler(ConsoleControlHandler, TRUE);
 
     load_server_ip();
