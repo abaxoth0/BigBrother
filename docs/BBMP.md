@@ -138,7 +138,9 @@ Used by Big Brother clients to communicate with the server.
 | `GET_STATUS` | none | `uptime:...`, `name:addr:status` lines | Get server status + connections |
 | `GET_CLIENT_UPDATE` | `username`, `token` | One JSON metadata value, or no data | Get the small update reference without notes for legacy clients |
 | `GET_PROCESS_BLACKLIST_STATE` | `username`, `token` | Global flag (`0` or `1`), then one normalized rule per field | Return the configured switch and rules even when blocking is off |
-| `GET_CLIENT_UPDATE_DETAILS` | `username`, `token` | One JSON metadata value, or no data | Get the update reference and structured release notes over pinned TLS |
+| `GET_CLIENT_UPDATE_DETAILS` | `username`, `token` | One JSON metadata value, or no data | Get the compatible historic update reference and structured release notes over pinned TLS |
+| `GET_CLIENT_UPDATE_V2` | `username`, `token` | One JSON metadata value, or no data | Get the current release for inventory-aware updaters |
+| `GET_CLIENT_SETUP_UPDATE` | `username`, `token` | One JSON metadata value, or no data | Get full Client Setup for the 2.2.1 migration bridge |
 | `SUBSCRIBE` | `username`, `token` | Initial `OK`, then pushed events | Open an authenticated event subscription and send client heartbeats |
 
 The client-facing `GET_PROCESS_BLACKLIST` takes username and token and returns
@@ -249,7 +251,8 @@ remains limited to `LocalSubnet`. Port and profile changes require a server rest
 | `SAVE_WHITELIST` | `name` + entries | none | Save/replace whitelist entries |
 | `SYNC_WHITELISTS` | none | none | Broadcast the saved composed whitelist revision for clients to check and repair differences |
 | `GET_CLIENT_UPDATE` | none | One JSON metadata value, or no data | Read the published client update |
-| `SET_CLIENT_UPDATE` | JSON metadata, or an empty string | none | Publish/withdraw an update reference through the administrator pipe only; persist before sending `CLIENT_UPDATE_CHANGED` |
+| `SET_CLIENT_UPDATE` | Legacy JSON metadata, or an empty string | none | Publish a single legacy reference or withdraw the entire publication |
+| `SET_CLIENT_UPDATE_BUNDLE` | One JSON value containing the release and its three compatibility references | none | Validate and persist all four references together, then broadcast `CLIENT_UPDATE_CHANGED` |
 
 Each `GET_CLIENTS_DETAILS` object contains `name`, `address`, `lastActivity`
 (RFC 3339 timestamp), `policy` (the reported object above, or `null` before the
@@ -278,9 +281,21 @@ Update metadata contains `version`, `file`, `location`, `size`, `sha256` and
 optional `release_notes`. Notes contain a selected changelog `version` and
 `sections`, each with a `kind` and string `items` array. Complete metadata is
 limited to 128 KiB; the legacy response remains below 8 KiB and omits notes.
-The client backend tries `GET_CLIENT_UPDATE_DETAILS` and falls back to
-`GET_CLIENT_UPDATE` when an older server reports an unknown command.
-The server stores the reference without opening `location`. See
+The client backend requests `GET_CLIENT_UPDATE_V2`. On an explicit unknown-command
+reply it tries `GET_CLIENT_UPDATE_DETAILS`, then `GET_CLIENT_UPDATE` if needed.
+
+A format-2 publication adds `publication_format: 2`, `legacy_bridge` (2.2.1 Update),
+`legacy_setup` (the target version's full Client Setup), and `inventory_bridge`
+(3.0.1 Update) to the current Update metadata. Each companion has its own complete
+metadata. Only the administrator pipe accepts a bundle. Each authenticated client
+request receives a single reference, with the selected artifact's size and SHA-256.
+Older clients do not report their version. The server initially offers them the
+2.2.1 bridge. A process blacklist request from the same authenticated, subscribed
+peer identifies the 13-file updater used in 3.0.0, which receives 3.0.1 instead.
+The server discards this observation when the subscription ends. The 2.2.1 bridge
+requests full Setup explicitly. All checks use the client's installed version
+before offering an update. The server stores references without opening
+`location`. See
 [CLIENT-UPDATES.md](CLIENT-UPDATES.md) for package publication and local recovery.
 
 ---

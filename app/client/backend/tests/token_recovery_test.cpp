@@ -6,9 +6,26 @@ HANDLE g_ServiceStopEvent = INVALID_HANDLE_VALUE;
 static int calls, challenges, fetches;
 static int transport_failure, wrong_identity, reject_replacement;
 
+struct UpdateReply {
+    const char* command;
+    int result;
+    const char* text;
+};
+
+static std::vector<UpdateReply> update_replies;
+static size_t update_attempt;
+
 static int token_request(const char* command, const char** args, size_t count,
                          char* response, size_t capacity) {
     response[0] = '\0';
+    if (!update_replies.empty()) {
+        assert(update_attempt < update_replies.size());
+        const auto& reply = update_replies[update_attempt++];
+        assert(strcmp(command, reply.command) == 0);
+        assert(count == 2 && strcmp(args[0], "alice") == 0 && strcmp(args[1], "old") == 0);
+        snprintf(response, capacity, "%s", reply.text);
+        return reply.result;
+    }
     if (strcmp(command, "GET_TOKEN_CHALLENGE") == 0) {
         challenges++;
         snprintf(response, capacity, "challenge");
@@ -35,7 +52,37 @@ static void reset(void) {
     set_client_token("old");
 }
 
+static void test_update_negotiation() {
+    assert(SaveUserName("alice") == 0);
+    reset();
+
+    const char* current = "GET_CLIENT_UPDATE_V2";
+    const char* detailed = "GET_CLIENT_UPDATE_DETAILS";
+    const char* legacy = "GET_CLIENT_UPDATE";
+    const UpdateReply old_server{current, -1, "unknown command: GET_CLIENT_UPDATE_V2"};
+    const UpdateReply oldest_server{detailed, -1, "unknown command: GET_CLIENT_UPDATE_DETAILS"};
+
+    const auto check = [&](std::vector<UpdateReply> replies) {
+        update_attempt = 0;
+        update_replies = replies;
+        char output[128] = {};
+        assert(ServerGetUpdate(output, sizeof(output)) == replies.back().result);
+        assert(strcmp(output, replies.back().text) == 0);
+        assert(update_attempt == replies.size());
+    };
+
+    check({{current, 0, "new release"}});
+    check({{current, 0, ""}});
+    check({old_server, {detailed, 0, "historic release"}});
+    check({old_server, oldest_server, {legacy, 0, "historic reference"}});
+    check({{current, -1, ""}});
+    check({{current, -1, "unknown command: GET_CLIENT_UPDATE_DETAILS"}});
+    check({old_server, {detailed, -1, "cannot read publication"}});
+    update_replies.clear();
+}
+
 int main(void) {
+    test_update_negotiation();
     const char* args[] = {"alice", "original"};
     char response[256], token[256];
     reset();
