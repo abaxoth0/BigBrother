@@ -76,6 +76,10 @@ future releases.
 - `BigBrother-3.0.1-Client-Update.exe` and its manifest (also the target update for 3.0.1)
 
 The build script stages the transition packages alongside the current release.
+Release builds extract those packages, run the historical validators, test a
+service migration, and compile a package with one extra component. The full
+test matrix and the Windows VM procedure are in the
+[compatibility test guide](../scripts/tests/update-compatibility/README.md).
 The first build of 2.2.1 needs the tagged 2.2.0 sources in the local Git repository
 and the .NET SDK. To reuse built packages, set `BB_UPDATE_BRIDGES` to the
 directory containing their executable/manifest pairs. Archive the 3.0.1 pair

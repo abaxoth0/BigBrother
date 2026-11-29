@@ -85,7 +85,10 @@ scripts/publish.sh Release /path/to/payload
 
 The script does not rebuild frontends. With a custom payload directory it copies
 the prebuilt executables and their five native DLLs from repository `dist` into
-that directory. It places installers in `<payload>/installers` and fails if the
+that directory. For Release, it also extracts the built update packages and runs
+the historical client validators before reporting success. This check needs Python
+3.11 or later, the .NET 10 SDK and a checkout containing the release history.
+It places installers in `<payload>/installers` and fails if the
 compiler is unavailable or either installer cannot compile. The outputs are:
 
 - `BigBrother-<version>-Client-Setup.exe` and its `.manifest.json`

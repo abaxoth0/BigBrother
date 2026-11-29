@@ -17,6 +17,12 @@ RELEASES = {
     "2.2.0": "1fa6f43753fd03ce673909562ccdb8342f3abfc0",
     "3.0.0": "b60ce1cfa6d833f3832111f9e97aedd7d63343a2",
 }
+# Pin shipped source contents independently of how the release branch is merged.
+INVENTORY_301_BLOBS = {
+    "UpdatePayload.cs": "796931d3e956262a1e762ea2c0d503fea43ad129",
+    "UpdateFiles.cs": "e6b307a46548997b77348f7653da8cd17a08c555",
+    "client-payload-v1.txt": "9a60704d91cca0f56dc3096c4c8ac74900cf7a6e",
+}
 FILE_ERROR = "The update payload is incomplete or contains unexpected files."
 PACKAGE_CASES = [
     ("BB_COMPAT_BRIDGE_UPDATE", "bridge", "2.2.1", "2.2.0"),
@@ -53,14 +59,17 @@ def build_validators(directory):
         files = re.findall(r'^Source: "[^"]+\\([^"\\]+)"; DestDir: "\{app\}([^"]*)"', installer, re.MULTILINE)
         layouts[version] = {PureWindowsPath(destination.lstrip("\\"), name).as_posix() for name, destination in files}
 
-    # All four releases shipped the same SafePath implementation.
+    # These releases share the same snapshot and path handling code.
     safe_paths = {
         archived_source(version, ("app/" if version == "3.0.0" else "") + "client/frontend/Services/UpdateFiles.cs")
         for version in RELEASES
     }
+    for name, blob in INVENTORY_301_BLOBS.items():
+        (directory / name).write_bytes(subprocess.check_output(["git", "cat-file", "blob", blob], cwd=ROOT))
+    safe_paths.add((directory / "UpdateFiles.cs").read_text())
     if len(safe_paths) != 1:
         raise AssertionError("The pinned clients need separate UpdateFiles.cs sources.")
-    (directory / "UpdateFiles.cs").write_text(safe_paths.pop())
+    dispatch.append('case "3.0.1": UpdatePayload.Read(args[1], args[2]); break;')
     main = """
 using frontend.Services;
 try {
@@ -85,6 +94,9 @@ try {
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="client-payload-v1.txt" LogicalName="BigBrother.Update.LegacyFiles" />
+  </ItemGroup>
 </Project>
 """)
     build = subprocess.run(
@@ -154,8 +166,9 @@ class UpdateCompatibilityTests(unittest.TestCase):
             prefix.mkdir()
             env = dict(os.environ, WINEPREFIX=str(prefix), WINEDEBUG="-all", WINEDLLOVERRIDES="mscoree,mshtml=")
 
-            def run(*args, check=True):
-                return subprocess.run(args, env=env, check=check, timeout=120, stdout=subprocess.DEVNULL)
+            def run(*args, check=True, capture=False):
+                return subprocess.run(args, env=env, check=check, timeout=120,
+                                      stdout=subprocess.PIPE if capture else subprocess.DEVNULL)
 
             def extract(package, name, *options, accepted=True):
                 copied = prefix / "drive_c" / (name + ".exe")
@@ -190,25 +203,69 @@ class UpdateCompatibilityTests(unittest.TestCase):
                                 self.check_client(version, payload, self.layouts[version] == actual)
                         else:
                             self.check_inventory(payload)
+                            self.check_first_inventory_reader(payload, metadata["version"])
                             self.check_evolved_package(payload, metadata["version"], run, extract)
+                if os.environ.get("BB_COMPAT_BRIDGE_UPDATE") and os.environ.get("BB_CLIENT_SETUP"):
+                    self.check_service_migration(prefix / "drive_c/bridge", Path(os.environ["BB_CLIENT_SETUP"]), run)
             finally:
                 subprocess.run(["wineserver", "-k"], env=env, check=False)
                 subprocess.run(["wineserver", "-w"], env=env, check=False, timeout=30)
 
-    def check_inventory(self, payload):
+    def check_first_inventory_reader(self, payload, version):
+        subprocess.run(["dotnet", str(self.validators), "3.0.1", str(payload), version], check=True)
+
+    def check_service_migration(self, installation, setup, run):
+        metadata = manifest_for(setup)
+        self.assertEqual((installation / "client-version.txt").read_text().strip(), "2.2.1")
+        run("wine", "sc", "create", "BigBrother Firewall", "binPath=", r'"C:\bridge\BigBrother Firewall.exe"',
+            "start=", "demand")
+        state = {
+            "client_sigkey.key": b"existing client identity",
+            "config/config.ini": b"[server]\r\naddress=classroom.example\r\n",
+            "whitelist.txt": b"classroom.example\r\n",
+        }
+        for name, content in state.items():
+            path = installation / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+
+        run("wine", str(setup.resolve()), "/SP-", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+            r"/DIR=C:\bridge", "/TASKS=servicemanual")
+        for name, content in state.items():
+            self.assertEqual((installation / name).read_bytes(), content, name)
+        self.assertEqual((installation / "client-version.txt").read_text().strip(), metadata["version"])
+        installed = self.check_inventory(installation, installed=True)
+        update_inventory = installation.parent / "current" / "client-payload-v2.txt"
+        if update_inventory.exists():
+            self.assertEqual(installed, self.read_inventory(update_inventory))
+        for service, executable in (("BigBrother Client", "BigBrother Client Daemon.exe"),
+                                    ("BigBrother Firewall", "BigBrother Firewall.exe")):
+            key = rf"HKLM\SYSTEM\CurrentControlSet\Services\{service}"
+            image = run("wine", "reg", "query", key, "/v", "ImagePath", capture=True)
+            self.assertIn(("C:\\bridge\\" + executable).encode(), image.stdout)
+            mode = run("wine", "reg", "query", key, "/v", "Start", capture=True)
+            self.assertRegex(mode.stdout, rb"REG_DWORD\s+0x3\b")
+
+    def read_inventory(self, inventory):
         hashes = {}
-        inventory = payload / "client-payload-v2.txt"
         for line in inventory.read_text(encoding="utf-8-sig").splitlines():
             digest, name = line.split("\t")
             self.assertNotIn(name, hashes)
             hashes[name] = digest
-        expected = {}
-        for path in payload.rglob("*"):
-            if path.is_file() and path != inventory:
-                with path.open("rb") as stream:
-                    expected[path.relative_to(payload).as_posix()] = hashlib.file_digest(stream, "sha256").hexdigest()
-        self.assertEqual(hashes, expected)
+        return hashes
+
+    def check_inventory(self, payload, installed=False):
+        inventory = payload / "client-payload-v2.txt"
+        hashes = self.read_inventory(inventory)
         self.assertTrue({"GUI/BigBrother Client.exe", "BigBrother Client Daemon.exe", "client-version.txt"} <= hashes.keys())
+        for name, digest in hashes.items():
+            with (payload / name).open("rb") as stream:
+                self.assertEqual(hashlib.file_digest(stream, "sha256").hexdigest(), digest, name)
+        if not installed:
+            actual = {path.relative_to(payload).as_posix() for path in payload.rglob("*")
+                      if path.is_file() and path != inventory}
+            self.assertEqual(hashes.keys(), actual)
+        return hashes
 
     def check_evolved_package(self, extracted, version, run, extract):
         # Keep the release binaries; change only the installer's file declarations and compiler inputs.
@@ -237,6 +294,7 @@ class UpdateCompatibilityTests(unittest.TestCase):
         updated = extract(evolved, "future", "/PAYLOADFORMAT=2")
         self.assertEqual((updated / extra).read_bytes(), (inputs / extra).read_bytes())
         self.check_inventory(updated)
+        self.check_first_inventory_reader(updated, version)
         subprocess.run([
             "dotnet", "run", "--project", str(ROOT / "app/client/updates.tests"),
             "-p:NuGetAudit=false", "--", "--verify-payload", str(updated), version,
