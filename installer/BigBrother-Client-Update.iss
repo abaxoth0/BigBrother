@@ -1,4 +1,5 @@
 #define Product "Client"
+#define UpdatePayload
 #include "version.iss"
 #ifndef PayloadDir
   #define PayloadDir SourcePath + "..\dist"
@@ -25,20 +26,7 @@ DisableReadyPage=yes
 CloseApplications=no
 RestartApplications=no
 
-[Files]
-Source: "{#PayloadDir}\BigBrother Notifications.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\BigBrother Client Daemon.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\BigBrother Firewall.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\BigBrother Process Monitor.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\WinDivert.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\WinDivert64.sys"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\client-version.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\client-frontend\BigBrother Client.exe"; DestDir: "{app}\GUI"; Flags: ignoreversion
-Source: "{#PayloadDir}\client-frontend\D3DCompiler_47_cor3.dll"; DestDir: "{app}\GUI"; Flags: ignoreversion
-Source: "{#PayloadDir}\client-frontend\PenImc_cor3.dll"; DestDir: "{app}\GUI"; Flags: ignoreversion
-Source: "{#PayloadDir}\client-frontend\PresentationNative_cor3.dll"; DestDir: "{app}\GUI"; Flags: ignoreversion
-Source: "{#PayloadDir}\client-frontend\vcruntime140_cor3.dll"; DestDir: "{app}\GUI"; Flags: ignoreversion
-Source: "{#PayloadDir}\client-frontend\wpfgfx_cor3.dll"; DestDir: "{app}\GUI"; Flags: ignoreversion
+#include "client-payload.iss"
 
 [Code]
 function GetDriveType(RootPath: String): LongWord;
@@ -60,8 +48,21 @@ begin
 end;
 
 function InitializeSetup(): Boolean;
+var
+  Format: String;
 begin
+  Format := ExpandConstant('{param:PAYLOADFORMAT|}');
   Result := IsAdmin and LocalPath(ExpandConstant('{srcexe}')) and
     (ExpandConstant('{param:EXTRACTONLY|}') = '1') and
     LocalPath(ExpandConstant('{param:DIR|}'));
+  if Result and (Format <> '') and (Format <> '2') then
+  begin
+    Log('Unsupported update payload format: ' + Format);
+    Result := False;
+  end;
+  if Result and (Format = '') and not SupportsUnversionedExtraction() then
+  begin
+    Log('The installed updater needs the compatibility release before it can extract this package.');
+    Result := False;
+  end;
 end;

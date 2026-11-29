@@ -1,0 +1,13 @@
+client-version.txt
+BigBrother Client Daemon.exe
+BigBrother Firewall.exe
+BigBrother Notifications.exe
+BigBrother Process Monitor.exe
+WinDivert.dll
+WinDivert64.sys
+GUI/BigBrother Client.exe
+GUI/D3DCompiler_47_cor3.dll
+GUI/PenImc_cor3.dll
+GUI/PresentationNative_cor3.dll
+GUI/vcruntime140_cor3.dll
+GUI/wpfgfx_cor3.dll

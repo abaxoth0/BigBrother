@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- Client updates use the target package’s file inventory to validate added, changed and retired components across releases. The updater verifies file hashes before stopping services and preserves configuration and unmanaged files.
+
 ## [3.0.0] - Unreleased
 
 ### Added

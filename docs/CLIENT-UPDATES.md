@@ -190,3 +190,28 @@ under Wine. Real Windows validation is still needed for UAC, DACL enforcement,
 mapped drives, locked files, service restart/rollback, interruption and WinDivert
 driver replacement. An in-use driver that cannot be replaced causes rollback;
 the updater never schedules untracked replacements for reboot.
+
+## Package file inventory
+
+Full Client Setup and the client update package use the same file declarations in
+`installer/client-payload-files.iss`. Add a component there so both installation
+paths deploy it. The compiler calculates each file’s SHA-256 from the build
+payload. A client that requests `/PAYLOADFORMAT=2` receives those hashes in
+`client-payload-v2.txt` inside the extracted, hash-verified package. Each line
+contains the SHA-256, a tab and the relative installed path with slash separators.
+
+The updater verifies the package version marker and every inventory entry before
+stopping services. Packages can add or retire components between any two inventory
+releases, including resources with new names, extensions and directories.
+The updater reserves the installation’s configuration, identity, whitelist,
+data, logs, uninstaller and update working files. The installed inventory
+identifies files eligible for retirement by their original hashes. Unmanaged
+files, retired files without a known original hash, and locally modified retired
+components are preserved. A verified backup covers additions, replacements,
+retirements and the installed inventory for rollback.
+
+`installer/client-payload-v1.txt` records the fixed 13-file layout understood by
+the first process-monitor clients. Keep this historical list intact. Without
+format negotiation, an update package only extracts when its layout matches
+that contract. Older unversioned packages with that layout can also be read by
+the inventory-aware updater.

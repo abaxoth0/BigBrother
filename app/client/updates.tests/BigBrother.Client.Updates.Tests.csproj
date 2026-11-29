@@ -6,7 +6,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../../installer/client-payload-v1.txt" LogicalName="BigBrother.Update.LegacyFiles" />
     <Compile Include="../frontend/Services/ClientStartup.cs" Link="ClientStartup.cs" />
+    <Compile Include="../frontend/Services/UpdatePayload.cs" Link="UpdatePayload.cs" />
     <Compile Include="../frontend/Services/UpdateFiles.cs" Link="UpdateFiles.cs" />
     <Compile Include="../frontend/Services/UpdateMetadata.cs" Link="UpdateMetadata.cs" />
     <Compile Include="../frontend/ViewModels/UpdatesViewModel.cs" Link="UpdatesViewModel.cs" />
