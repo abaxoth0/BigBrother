@@ -15,6 +15,7 @@
 [Setup]
 AppId={{23D8A0D8-6A0C-4D53-80D8-050C4CD2C1AB}
 AppName={#ProductName}
+SetupMutex=Global\BigBrother.Client.Setup
 AppVersion={#ProductVersion}
 DefaultDirName={code:DefaultInstallDir}
 DefaultGroupName={#ProductName}
@@ -31,20 +32,7 @@ WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
 
-[Files]
-Source: "{#PayloadDir}\client-version.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\BigBrother Notifications.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\{#DaemonName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\BigBrother Firewall.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\BigBrother Process Monitor.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\WinDivert.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\WinDivert64.sys"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\client-frontend\BigBrother Client.exe"; DestDir: "{app}\GUI"; Flags: ignoreversion
-Source: "{#PayloadDir}\client-frontend\D3DCompiler_47_cor3.dll"; DestDir: "{app}\GUI"; Flags: ignoreversion
-Source: "{#PayloadDir}\client-frontend\PenImc_cor3.dll"; DestDir: "{app}\GUI"; Flags: ignoreversion
-Source: "{#PayloadDir}\client-frontend\PresentationNative_cor3.dll"; DestDir: "{app}\GUI"; Flags: ignoreversion
-Source: "{#PayloadDir}\client-frontend\vcruntime140_cor3.dll"; DestDir: "{app}\GUI"; Flags: ignoreversion
-Source: "{#PayloadDir}\client-frontend\wpfgfx_cor3.dll"; DestDir: "{app}\GUI"; Flags: ignoreversion
+#include "client-payload.iss"
 
 [Dirs]
 Name: "{userappdata}\BigBrother\logs"
@@ -58,6 +46,7 @@ Type: files; Name: "{app}\uninstall.exe"
 Type: filesandordirs; Name: "{app}\GUI"
 
 [UninstallDelete]
+Type: files; Name: "{app}\client-payload-v2.txt"
 Type: filesandordirs; Name: "{app}\config"
 Type: filesandordirs; Name: "{app}\logs"
 Type: files; Name: "{app}\client_sigkey.key"

@@ -14,22 +14,28 @@ must resolve on every target client. Clients only execute their verified local
 copies. UNC paths, mapped network drives, junctions and symbolic links are
 rejected for the installation and local staging locations.
 
-## Upgrading a 2.2.0 client to 3.0.0
+## Upgrade paths
 
-Run `BigBrother-3.0.0-Client-Setup.exe` as administrator over the existing
-installation on each 2.2.0 machine. Setup installs the process monitor and
-registers the BigBrother Client backend service. After this one-time migration,
-use the **Обновления** tab for subsequent updates. The same migration is required
-for other older builds whose updater predates the process monitor or whose
-firewall launches the backend.
+Install the new server backend and frontend first. Publish the desired release once.
+On the client, open **Обновления**, check and install the version offered. If the
+first update is a transition release, reopen the client, check again and install
+the target release. Both installations require the usual explicit approval.
 
-If that tab reports “The update payload is incomplete or contains unexpected
-files” during this upgrade, the installed 2.2.0 updater expects exactly 12
-files. The 3.0.0 update contains all 12 plus `BigBrother Process Monitor.exe`.
-The check runs before the updater stops services or replaces installed files.
-For other version pairs, check the extracted files in the failed transaction’s
-`%ProgramData%\BigBrotherClientUpdates\<transaction-id>\payload` directory
-and its adjacent `extract.log`. See [client backend architecture](CLIENT-BACKEND.md).
+| Installed client | What the server offers |
+| --- | --- |
+| Shipped 2.1.0, 2.1.1 or 2.2.0 | 2.2.1, a transition release with the same 12-file payload and firewall-owned service. Its Updates tab then installs the selected full Client Setup, including new files and service definitions. |
+| 2.2.1 transition release | The selected release's Client Setup. The client verifies the approved local copy and starts it in the existing installation directory. |
+| 3.0.0 with the process monitor | 3.0.1, which has the expected 13 files. For a later target, check again from 3.0.1. |
+| 3.0.1 or later | The selected release, including package-owned files introduced since the installed version. |
+| Releases predating the Updates tab | Run the selected Client Setup over the existing installation, interactively or through the usual Windows software deployment tool. |
+
+A stock 2.2.0 client checking an old single-package publication of 3.0.0 can
+report “The update payload is incomplete or contains unexpected files”.
+It recognizes 12 files and the process monitor is the thirteenth. That check
+runs before service shutdown or file replacement. Upgrade the server and publish
+the release set described below. For other payload errors, the failed transaction's
+`%ProgramData%\BigBrotherClientUpdates\<transaction-id>\extract.log` and
+`payload` directory record the extraction.
 
 ## Build and publish
 
@@ -41,7 +47,7 @@ Then run:
 scripts/build-installers.sh Release /path/to/payload /path/to/output
 ```
 
-The package version comes from repository `VERSION` (currently `2.0.0`); every
+The package version comes from repository `VERSION`. Every
 application must be rebuilt with that version. Visual Studio Build and Publish
 read it automatically, including when building the frontends in a Windows VM.
 See [VERSIONING.md](VERSIONING.md).
@@ -59,31 +65,41 @@ preserved; common inline Markdown is converted to plain text. The server retains
 these notes when publishing, and the client displays translated section headings.
 Older manifests without notes still work and show that no description was supplied.
 
-Alongside the two normal installers this produces:
+Copy the following files from the installer output directory to the **same
+shared folder**. Keep the filenames and the companion `.manifest.json` for each
+executable. An administrator can reuse the two transition packages across
+future releases.
 
-- `BigBrother-2.0.0-Client-Update.exe`
-- `BigBrother-2.0.0-Client-Update.manifest.json`
+- `BigBrother-<target>-Client-Update.exe` and its manifest
+- `BigBrother-<target>-Client-Setup.exe` and its manifest
+- `BigBrother-2.2.1-Client-Update.exe` and its manifest
+- `BigBrother-3.0.1-Client-Update.exe` and its manifest (also the target update for 3.0.1)
 
-The update EXE includes all client executables, native WPF DLLs, WinDivert files,
-and `client-version.txt`. Its Inno instructions extract this fixed payload into
-local staging; it does not change services, registry entries or uninstall data.
-The independent updater handles replacement and recovery. This package requires
-the updater-capable client installed by the normal installer; older clients need
-that initial manual upgrade.
+The build script stages the transition packages alongside the current release.
+Release builds extract those packages, run the historical validators, test a
+service migration, and compile a package with one extra component. The full
+test matrix and the Windows VM procedure are in the
+[compatibility test guide](../scripts/tests/update-compatibility/README.md).
+The first build of 2.2.1 needs the tagged 2.2.0 sources in the local Git repository
+and the .NET SDK. To reuse built packages, set `BB_UPDATE_BRIDGES` to the
+directory containing their executable/manifest pairs. Archive the 3.0.1 pair
+from the 3.0.1 build for later releases.
 
-Copy the update file and its `.manifest.json` to the already configured shared
-directory. The manifest name replaces `.exe` with `.manifest.json`; when renaming
-the update file, rename its manifest to match. In the server frontend,
+The target update contains the current executables, native DLLs, version marker
+and a package-generated file inventory. An inventory-capable updater requests
+it during extraction and verifies its contents before stopping services. The
+inventory also records which shipped files can be retired on subsequent updates.
+
+In the server frontend,
 open **Настройки → Обновления**, click **Обзор…** under
-**Обновления клиентов**, select the EXE, then click
+**Обновления клиентов**, select the target **Client-Update** EXE, then click
 **Опубликовать**. The path can still be edited when needed. The frontend converts
 mapped drives to UNC paths before publication: `Y:\release\update.exe` becomes,
 for example, `\\fileserver\updates\release\update.exe`. Clients use that UNC
 path directly, regardless of whether they map the share as `Z:`, another letter,
 or do not map it at all. Local disk paths cannot be published; select the file
 through its shared UNC path even when the share is hosted on the server itself.
-The server frontend reads the adjacent `.manifest.json` and checks the executable's size
-and SHA-256 before publishing the location, version, size and hash. The server
+The server frontend checks the size and SHA-256 of each artifact before submitting the release. All routes are published or withdrawn together. The server
 service never needs access to the mapped drive. Metadata is saved through the
 administrator frontend pipe and delivered to authenticated clients over pinned
 TLS. Remote clients cannot publish an update. **Убрать обновление** stops
@@ -190,3 +206,28 @@ under Wine. Real Windows validation is still needed for UAC, DACL enforcement,
 mapped drives, locked files, service restart/rollback, interruption and WinDivert
 driver replacement. An in-use driver that cannot be replaced causes rollback;
 the updater never schedules untracked replacements for reboot.
+
+## Package file inventory
+
+Full Client Setup and the client update package use the same file declarations in
+`installer/client-payload-files.iss`. Add a component there so both installation
+paths deploy it. The compiler calculates each file’s SHA-256 from the build
+payload. A client that requests `/PAYLOADFORMAT=2` receives those hashes in
+`client-payload-v2.txt` inside the extracted, hash-verified package. Each line
+contains the SHA-256, a tab and the relative installed path with slash separators.
+
+The updater verifies the package version marker and every inventory entry before
+stopping services. Packages can add or retire components between any two inventory
+releases, including resources with new names, extensions and directories.
+The updater reserves the installation’s configuration, identity, whitelist,
+data, logs, uninstaller and update working files. The installed inventory
+identifies files eligible for retirement by their original hashes. Unmanaged
+files, retired files without a known original hash, and locally modified retired
+components are preserved. A verified backup covers additions, replacements,
+retirements and the installed inventory for rollback.
+
+`installer/client-payload-v1.txt` records the fixed 13-file layout understood by
+the first process-monitor clients. Keep this historical list intact. Without
+format negotiation, an update package only extracts when its layout matches
+that contract. Older unversioned packages with that layout can also be read by
+the inventory-aware updater.

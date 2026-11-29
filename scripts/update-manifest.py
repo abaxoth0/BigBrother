@@ -64,13 +64,15 @@ def select_notes(text, version, selector=None):
     return parse_changelog(text, version if version in headings else "Unreleased")
 
 
-def create_manifest(package, version, notes):
+def create_manifest(package, version, notes, *, routed=False):
     digest = hashlib.sha256()
     with package.open("rb") as source:
         for block in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(block)
     manifest = {"version": version, "file": package.name, "size": package.stat().st_size,
                 "sha256": digest.hexdigest(), "release_notes": notes}
+    if routed:
+        manifest["publication_format"] = 2
     encoded = json.dumps(manifest, ensure_ascii=False, separators=(",", ":"))
     if len(encoded.encode("utf-8")) >= MAX_METADATA_SIZE - 16384:
         raise ValueError("Release notes are too large for the update manifest.")
@@ -84,6 +86,7 @@ def main():
     parser.add_argument("--changelog", type=Path, required=True)
     parser.add_argument("--notes-version")
     parser.add_argument("--validate-only", action="store_true")
+    parser.add_argument("--routed", action="store_true", help="mark a client update as a multi-generation publication")
     args = parser.parse_args()
     try:
         from version import read_version
@@ -95,7 +98,7 @@ def main():
             return
         if args.package is None:
             parser.error("--package is required unless --validate-only is used")
-        manifest = create_manifest(args.package, version, notes)
+        manifest = create_manifest(args.package, version, notes, routed=args.routed)
         args.package.with_suffix(".manifest.json").write_text(manifest + "\n", encoding="utf-8")
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")

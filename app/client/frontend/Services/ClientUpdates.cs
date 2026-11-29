@@ -23,14 +23,6 @@ public static class ClientUpdates
 {
     private const string PrivateAcl = "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
     public static string Root => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "BigBrotherClientUpdates");
-    private static readonly string[] PayloadFiles = {
-        "BigBrother Notifications.exe", "BigBrother Client Daemon.exe", "BigBrother Firewall.exe", "BigBrother Process Monitor.exe",
-        "WinDivert.dll", "WinDivert64.sys", "client-version.txt", Path.Combine("GUI", "BigBrother Client.exe"),
-        Path.Combine("GUI", "D3DCompiler_47_cor3.dll"), Path.Combine("GUI", "PenImc_cor3.dll"),
-        Path.Combine("GUI", "PresentationNative_cor3.dll"), Path.Combine("GUI", "vcruntime140_cor3.dll"),
-        Path.Combine("GUI", "wpfgfx_cor3.dll")
-    };
-
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern uint GetDriveType(string root);
     [StructLayout(LayoutKind.Sequential)]
@@ -161,7 +153,7 @@ public static class ClientUpdates
             AssertPrivate(directory, true);
             AssertPrivate(journal, false);
             var transaction = JsonSerializer.Deserialize<UpdateTransaction>(System.IO.File.ReadAllText(journal));
-            if (transaction?.Phase is "backing-up" or "applying" or "restoring") return directory;
+            if (transaction?.Phase is "backing-up" or "applying" or "restoring" or "legacy-setup") return directory;
         }
         return null;
     }
@@ -356,7 +348,7 @@ public static class ClientUpdates
         using (var extraction = Process.Start(new ProcessStartInfo(package) {
             UseShellExecute = false, WorkingDirectory = work,
             Environment = { ["TEMP"] = temporary, ["TMP"] = temporary },
-            Arguments = $"/EXTRACTONLY=1 /DIR=\"{payload}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG=\"{Path.Combine(work, "extract.log")}\""
+            Arguments = $"/EXTRACTONLY=1 /PAYLOADFORMAT=2 /DIR=\"{payload}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG=\"{Path.Combine(work, "extract.log")}\""
         }) ?? throw new IOException("Could not extract the update."))
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
@@ -364,19 +356,17 @@ public static class ClientUpdates
             catch (OperationCanceledException) { extraction.Kill(true); extraction.WaitForExit(); throw new IOException("Update extraction timed out."); }
             if (extraction.ExitCode != 0) throw new IOException("Update extraction failed: " + extraction.ExitCode);
         }
-        var files = Directory.GetFiles(payload, "*", SearchOption.AllDirectories);
-        if (files.Length != PayloadFiles.Length || PayloadFiles.Any(f => !System.IO.File.Exists(UpdateSnapshot.SafePath(payload, f))))
-            throw new IOException("The update payload is incomplete or contains unexpected files.");
-        foreach (var directory in Directory.EnumerateDirectories(payload, "*", SearchOption.AllDirectories))
+        var updatePayload = UpdatePayload.Read(payload, transaction.Update.Version, (path, directory) =>
         {
-            AssertPrivate(directory, true, false);
-            var security = new DirectorySecurity();
-            security.SetSecurityDescriptorSddlForm(PrivateAcl);
-            new DirectoryInfo(directory).SetAccessControl(security);
-        }
-        foreach (var file in files) { AssertPrivate(file, false, false); PrivateFile(file); }
-        if (System.IO.File.ReadAllText(Path.Combine(payload, "client-version.txt")).Trim() != transaction.Update.Version)
-            throw new IOException("Update payload version mismatch.");
+            AssertPrivate(path, directory, false);
+            if (directory)
+            {
+                var security = new DirectorySecurity();
+                security.SetSecurityDescriptorSddlForm(PrivateAcl);
+                new DirectoryInfo(path).SetAccessControl(security);
+            }
+            else PrivateFile(path);
+        });
         if (transaction.ParentPid != 0)
         {
             try
@@ -404,22 +394,16 @@ public static class ClientUpdates
             transaction.Phase = "applying";
             Save();
             progress("Установка обновления…");
-            foreach (var name in PayloadFiles)
+            updatePayload.Install(transaction.Install, transaction.Snapshot, CreatePrivateFile, (path, previous) =>
             {
-                var target = UpdateSnapshot.SafePath(transaction.Install, name);
-                var previous = transaction.Snapshot.Files.FirstOrDefault(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-                if (previous != null && previous.Hash == UpdateSnapshot.Hash(UpdateSnapshot.SafePath(payload, name))) continue;
-                UpdateSnapshot.Replace(UpdateSnapshot.SafePath(payload, name), target, CreatePrivateFile,
-                    path => {
-                        if (previous != null) RestoreSecurity(path, false, previous.Security);
-                        else
-                        {
-                            var security = new FileSecurity();
-                            security.SetSecurityDescriptorSddlForm("O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;BU)");
-                            new FileInfo(path).SetAccessControl(security);
-                        }
-                    });
-            }
+                if (previous != null) RestoreSecurity(path, false, previous.Security);
+                else
+                {
+                    var security = new FileSecurity();
+                    security.SetSecurityDescriptorSddlForm("O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;BU)");
+                    new FileInfo(path).SetAccessControl(security);
+                }
+            });
             progress("Проверка запуска…");
             service.Start();
             WaitForService(service, ServiceControllerStatus.Running);

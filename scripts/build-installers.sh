@@ -60,5 +60,24 @@ for product in Client Server Client-Update; do
         "--output-dir=$OUTPUT_WINDOWS" "$SCRIPT_WINDOWS"
 done
 python3 "$SCRIPT_DIR/update-manifest.py" --changelog "$CHANGELOG_FILE" \
-    --package "$INSTALLER_OUTPUT_DIR/BigBrother-$VERSION-Client-Update.exe"
+    --package "$INSTALLER_OUTPUT_DIR/BigBrother-$VERSION-Client-Update.exe" --routed
+python3 "$SCRIPT_DIR/update-manifest.py" --changelog "$CHANGELOG_FILE" \
+    --package "$INSTALLER_OUTPUT_DIR/BigBrother-$VERSION-Client-Setup.exe"
+python3 "$SCRIPT_DIR/stage-update-bridges.py" "$INSTALLER_OUTPUT_DIR"
+if [[ "$BUILD_CONFIGURATION" == Release ]]; then
+    if ! command -v dotnet >/dev/null; then
+        echo "Release compatibility checks require the .NET SDK." >&2
+        exit 1
+    fi
+    test_runner=(python3)
+    if [[ -z "${DISPLAY:-}" ]]; then
+        test_runner=(xvfb-run -a python3)
+    fi
+    BB_COMPAT_BRIDGE_UPDATE="$INSTALLER_OUTPUT_DIR/BigBrother-2.2.1-Client-Update.exe" \
+    BB_COMPAT_FIXED_UPDATE="$INSTALLER_OUTPUT_DIR/BigBrother-3.0.1-Client-Update.exe" \
+    BB_COMPAT_MODERN_UPDATE="$INSTALLER_OUTPUT_DIR/BigBrother-$VERSION-Client-Update.exe" \
+    BB_CLIENT_SETUP="$INSTALLER_OUTPUT_DIR/BigBrother-$VERSION-Client-Setup.exe" \
+        "${test_runner[@]}" -m unittest discover -s "$SCRIPT_DIR/tests" -p update_compatibility_test.py -v
+fi
+
 echo "Installers and client update built in $INSTALLER_OUTPUT_DIR"

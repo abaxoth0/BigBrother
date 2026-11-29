@@ -161,19 +161,23 @@ func (h *FrontendHandler) handle(conn net.Conn) {
 				Data: map[string]string{"name": args[0], "enabled": args[1]}})
 			writeOK(conn)
 
-		case "SET_CLIENT_UPDATE":
+		case "SET_CLIENT_UPDATE", "SET_CLIENT_UPDATE_BUNDLE":
 			if len(args) != 1 {
 				writeErrorTLV(conn, "Expected update metadata")
 				continue
 			}
 			data := args[0]
-			if data != "" {
-				manifest, err := updates.Parse(data)
+			if data != "" || cmd == "SET_CLIENT_UPDATE_BUNDLE" {
+				publication, err := updates.ParsePublication(data)
 				if err != nil {
 					writeErrorTLV(conn, err.Error())
 					continue
 				}
-				canonical, _ := json.Marshal(manifest)
+				if (publication.PublicationFormat == 2) != (cmd == "SET_CLIENT_UPDATE_BUNDLE") {
+					writeErrorTLV(conn, "incorrect publication command for this update format")
+					continue
+				}
+				canonical, _ := json.Marshal(publication)
 				data = string(canonical)
 			}
 			if err := h.db.SetSetting("client_update", data); err != nil {
@@ -193,7 +197,13 @@ func (h *FrontendHandler) handle(conn net.Conn) {
 				writeOK(conn)
 				continue
 			}
-			writeTLVResponse(conn, data)
+			publication, err := updates.ParsePublication(data)
+			if err != nil {
+				writeErrorTLV(conn, err.Error())
+				continue
+			}
+			metadata, _ := json.Marshal(publication.Package)
+			writeTLVResponse(conn, string(metadata))
 
 		case "GET_COMPOSED_WHITELIST_DETAILS":
 			composition, err := whitelistapplication.Compose(h.db)

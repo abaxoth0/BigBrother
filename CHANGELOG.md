@@ -7,8 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-## [3.0.0] - Unreleased
-
 ### Added
 
 - Administrators can edit the application blacklist under **Списки → Приложения** on the server. Clients can view the synchronized list on the same tab. Firewall whitelists are under **Списки → Firewall** on both frontends.
@@ -24,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Clients on 2.1.0, 2.1.1 and 2.2.0 can upgrade from the Updates tab through the 2.2.1 transition release. The next check offers the selected Client Setup and migrates the existing Windows services. Administrators publish the release once for all clients.
+- The 3.0.1 updater verifies the file inventory shipped with each update. Future releases can add or retire application files without requiring the previous client to know their names. A 3.0.0 client first receives the compatible 3.0.1 package.
+- Release packaging checks each upgrade route against historical client validators and builds a test package with an additional file to catch future layout regressions.
 - Visual Studio includes folder publish profiles for both frontend applications. Each writes its executable and native WPF DLLs to the checkout’s installer payload directory. Publishing the shared library directly identifies the application project to select.
 - Server connections and discovery now work on Public, Private and Domain Windows Firewall profiles by default, including on existing installations. Administrators can disable Public access under **Settings → Network** and restart the server to apply the change.
 - clangd uses the native build flags, repository version and detected MinGW headers across the C/C++ applications. Notification watchdog captures compile with C++17.

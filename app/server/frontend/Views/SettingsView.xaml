@@ -73,7 +73,7 @@
                                 <Button DockPanel.Dock="Right" Content="Сетевая папка…" Command="{Binding OpenUpdateShareCommand}" Margin="8,0,0,0"/>
                                 <TextBox Text="{Binding ClientUpdateLocation, UpdateSourceTrigger=PropertyChanged}" VerticalContentAlignment="Center"/>
                             </DockPanel>
-                            <TextBlock Text="Буква сетевого диска преобразуется в путь к общей папке. Если диск недоступен в «Обзоре», нажмите «Сетевая папка…». Рядом с файлом обновления должен находиться манифест (.manifest.json) из сборки. Клиенты копируют пакет локально перед установкой."
+                            <TextBlock Text="Выберите Client-Update нужной версии. В той же общей папке разместите Client-Setup этой версии, переходные обновления 2.2.1 и 3.0.1 и их манифесты (.manifest.json). Если диск недоступен в «Обзоре», нажмите «Сетевая папка…»."
                                        TextWrapping="Wrap" Foreground="{StaticResource TextDim}"/>
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
                                 <Button Content="Убрать обновление" Command="{Binding ClearClientUpdateCommand}" Margin="0,0,8,0"/>

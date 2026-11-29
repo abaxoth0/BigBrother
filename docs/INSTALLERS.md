@@ -85,12 +85,17 @@ scripts/publish.sh Release /path/to/payload
 
 The script does not rebuild frontends. With a custom payload directory it copies
 the prebuilt executables and their five native DLLs from repository `dist` into
-that directory. It places installers in `<payload>/installers` and fails if the
+that directory. For Release, it also extracts the built update packages and runs
+the historical client validators before reporting success. This check needs Python
+3.11 or later, the .NET 10 SDK and a checkout containing the release history.
+It places installers in `<payload>/installers` and fails if the
 compiler is unavailable or either installer cannot compile. The outputs are:
 
-- `BigBrother-<version>-Client-Setup.exe`
+- `BigBrother-<version>-Client-Setup.exe` and its `.manifest.json`
 - `BigBrother-<version>-Server-Setup.exe`
 - `BigBrother-<version>-Client-Update.exe` and `BigBrother-<version>-Client-Update.manifest.json`
+- The 2.2.1 and 3.0.1 compatibility update packages and their manifests. For
+  later releases, set `BB_UPDATE_BRIDGES` to the archived package directory.
 
 Client update publication, local staging, elevation and rollback are described
 in [CLIENT-UPDATES.md](CLIENT-UPDATES.md).
@@ -199,8 +204,8 @@ either startup type. The firewall requires a running backend and stops when the
 backend stops or crashes. If setup leaves the backend stopped, use
 **Клиентская служба → Старт** or Windows Services to start both.
 See [client backend architecture](CLIENT-BACKEND.md).
-For the initial migration from the firewall-owned backend, use the full Client
-Setup installer rather than an update-only payload.
+Clients with the old firewall-owned backend can migrate through the Updates tab
+using the 2.2.1 transition release, or by running Client Setup directly.
 
 For unattended installs, select the startup mode with `/TASKS="servicemanual"`
 or `/TASKS="serviceautomatic"`. Include `firewallautomatic` to configure Automatic
