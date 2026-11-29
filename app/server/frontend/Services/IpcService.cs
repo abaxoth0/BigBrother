@@ -849,7 +849,7 @@ public class IpcService : IDisposable
         }
     }
 
-    public async Task<string> ClientUpdateAsync(string? metadata = null)
+    public async Task<string> ClientUpdateAsync(string? metadata = null, bool bundle = false)
     {
         await _connectionLock.WaitAsync();
         try
@@ -858,7 +858,8 @@ public class IpcService : IDisposable
             try
             {
                 var (status, data) = await Task.Run(() => metadata == null
-                    ? SendCommand("GET_CLIENT_UPDATE") : SendCommand("SET_CLIENT_UPDATE", metadata));
+                    ? SendCommand("GET_CLIENT_UPDATE")
+                    : SendCommand(bundle ? "SET_CLIENT_UPDATE_BUNDLE" : "SET_CLIENT_UPDATE", metadata));
                 if (status != "OK") throw new IOException(data.FirstOrDefault() ?? "Не удалось изменить обновление клиентов.");
                 return data.FirstOrDefault() ?? "";
             }

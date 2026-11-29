@@ -15,6 +15,7 @@
 [Setup]
 AppId={{23D8A0D8-6A0C-4D53-80D8-050C4CD2C1AB}
 AppName={#ProductName}
+SetupMutex=Global\BigBrother.Client.Setup
 AppVersion={#ProductVersion}
 DefaultDirName={code:DefaultInstallDir}
 DefaultGroupName={#ProductName}

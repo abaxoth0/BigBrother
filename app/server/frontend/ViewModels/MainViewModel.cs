@@ -2,8 +2,6 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
-using System.Text.Json;
-using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Input;
@@ -632,17 +630,9 @@ public class MainViewModel : ViewModelBase
             if (!location.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Укажите сетевой путь к файлу обновления.");
             ClientUpdateStatus = "Проверка пакета…";
-            var metadata = await NetworkShareAccess.ReadAsync(location, () => {
-                var manifest = JsonNode.Parse(File.ReadAllText(Path.ChangeExtension(location, ".manifest.json")))
-                    ?? throw new IOException("Отсутствует манифест обновления.");
-                using var package = File.OpenRead(location);
-                if (package.Length != manifest["size"]?.GetValue<long>() ||
-                    Convert.ToHexStringLower(SHA256.HashData(package)) != manifest["sha256"]?.GetValue<string>())
-                    throw new IOException("Размер или SHA-256 пакета не совпадает с манифестом.");
-                manifest["location"] = location;
-                return manifest.ToJsonString(new JsonSerializerOptions { WriteIndented = false, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
-            }, NetworkShareDialog.ConnectAsync);
-            await _ipcService.ClientUpdateAsync(metadata);
+            var publication = await NetworkShareAccess.ReadAsync(location,
+                () => ClientUpdatePublication.Read(location), NetworkShareDialog.ConnectAsync);
+            await _ipcService.ClientUpdateAsync(publication.Metadata, publication.IsBundle);
             await LoadClientUpdateAsync();
         }
         catch (Exception ex) { ClientUpdateStatus = "Ошибка публикации: " + ex.Message; }

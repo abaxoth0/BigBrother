@@ -3,6 +3,8 @@ using System.IO.Pipes;
 using System.Text;
 using frontend.Services;
 
+ClientUpdatePublicationTests.Run();
+
 static void Check(bool condition, string message)
 {
     if (!condition) throw new Exception(message);

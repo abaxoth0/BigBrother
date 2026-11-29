@@ -63,6 +63,10 @@ class UpdateManifestTests(unittest.TestCase):
             self.assertEqual(manifest["size"], package.stat().st_size)
             self.assertEqual(manifest["release_notes"], notes)
             self.assertIn("Ошибка исправлена", encoded)
+            self.assertNotIn("publication_format", manifest)
+            routed = json.loads(module.create_manifest(package, "1.4.0", notes, routed=True))
+            self.assertEqual(routed.pop("publication_format"), 2)
+            self.assertEqual(routed, manifest)
             with self.assertRaisesRegex(ValueError, "too large"):
                 module.create_manifest(package, "1.4.0", {"version": "Unreleased", "sections": [{"kind": "fixed", "items": ["a" * module.MAX_METADATA_SIZE]}]})
 

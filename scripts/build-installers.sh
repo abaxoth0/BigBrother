@@ -60,5 +60,8 @@ for product in Client Server Client-Update; do
         "--output-dir=$OUTPUT_WINDOWS" "$SCRIPT_WINDOWS"
 done
 python3 "$SCRIPT_DIR/update-manifest.py" --changelog "$CHANGELOG_FILE" \
-    --package "$INSTALLER_OUTPUT_DIR/BigBrother-$VERSION-Client-Update.exe"
+    --package "$INSTALLER_OUTPUT_DIR/BigBrother-$VERSION-Client-Update.exe" --routed
+python3 "$SCRIPT_DIR/update-manifest.py" --changelog "$CHANGELOG_FILE" \
+    --package "$INSTALLER_OUTPUT_DIR/BigBrother-$VERSION-Client-Setup.exe"
+python3 "$SCRIPT_DIR/stage-update-bridges.py" "$INSTALLER_OUTPUT_DIR"
 echo "Installers and client update built in $INSTALLER_OUTPUT_DIR"

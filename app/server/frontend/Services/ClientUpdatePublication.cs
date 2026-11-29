@@ -1,0 +1,55 @@
+using System.IO;
+using System.Security.Cryptography;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace frontend.Services;
+
+internal sealed record ClientUpdatePublication(string Metadata, bool IsBundle)
+{
+    public static ClientUpdatePublication Read(string location)
+    {
+        var primary = ReadVerified(location);
+        bool bundle = primary.ContainsKey("publication_format");
+        if (bundle)
+        {
+            var version = primary["version"]?.GetValue<string>() ?? "";
+            if (primary["publication_format"]?.GetValue<int>() != 2 ||
+                !Regex.IsMatch(version, @"\A[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\z") ||
+                !string.Equals(Path.GetFileName(location), $"BigBrother-{version}-Client-Update.exe", StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Выберите пакет Client-Update с исходным именем из каталога сборки.");
+
+            var directory = Path.GetDirectoryName(location)!;
+            var inventoryBridge = version == "3.0.1"
+                ? primary.DeepClone()
+                : ReadVerified(Path.Combine(directory, "BigBrother-3.0.1-Client-Update.exe"));
+            primary["legacy_bridge"] = ReadVerified(Path.Combine(directory, "BigBrother-2.2.1-Client-Update.exe"));
+            primary["legacy_setup"] = ReadVerified(Path.Combine(directory, $"BigBrother-{version}-Client-Setup.exe"));
+            primary["inventory_bridge"] = inventoryBridge;
+        }
+        else if (Path.GetFileName(location).EndsWith("-Client-Setup.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new IOException("Выберите Client-Update. Установщик Client-Setup будет проверен вместе с ним.");
+        }
+
+        return new(primary.ToJsonString(new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }), bundle);
+    }
+
+    private static JsonObject ReadVerified(string path)
+    {
+        var manifest = new FileInfo(Path.ChangeExtension(path, ".manifest.json"));
+        if (!manifest.Exists || manifest.Length >= 128 * 1024)
+            throw new IOException($"Манифест отсутствует или слишком велик: {manifest.Name}");
+        if (JsonNode.Parse(File.ReadAllText(manifest.FullName)) is not JsonObject data ||
+            data.ContainsKey("legacy_bridge") || data.ContainsKey("legacy_setup") || data.ContainsKey("inventory_bridge"))
+            throw new IOException($"Некорректный манифест: {manifest.Name}");
+        using var package = File.OpenRead(path);
+        if (package.Length != data["size"]?.GetValue<long>() ||
+            Convert.ToHexStringLower(SHA256.HashData(package)) != data["sha256"]?.GetValue<string>())
+            throw new IOException($"Размер или SHA-256 пакета не совпадает с манифестом: {Path.GetFileName(path)}");
+        data["location"] = path;
+        return data;
+    }
+}
