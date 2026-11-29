@@ -7,21 +7,29 @@ before downloading. It exits if its original backend stops. The separately
 staged replacement executor can run while the backend is stopped and preserves
 both backend and firewall running states.
 
-Use full Client Setup once when upgrading from a client without the process
-monitor. Its embedded updater requires the older fixed payload and rejects the
-additional executable. Subsequent update packages include the monitor.
-
-Migrating from a firewall-launched backend requires the full Client Setup
-installer once; the legacy update executor cannot create BigBrother Client.
-See [client backend architecture](CLIENT-BACKEND.md).
-
-
 The server publishes a package location; it does not configure a Windows share,
 copy the package, or serve the executable. The source can be a UNC path or a
 mapped drive, for example `Z:\shared\tmp\BigBrother Updater.exe`. The same path
 must resolve on every target client. Clients only execute their verified local
 copies. UNC paths, mapped network drives, junctions and symbolic links are
 rejected for the installation and local staging locations.
+
+## Upgrading a 2.2.0 client to 3.0.0
+
+Run `BigBrother-3.0.0-Client-Setup.exe` as administrator over the existing
+installation on each 2.2.0 machine. Setup installs the process monitor and
+registers the BigBrother Client backend service. After this one-time migration,
+use the **Обновления** tab for subsequent updates. The same migration is required
+for other older builds whose updater predates the process monitor or whose
+firewall launches the backend.
+
+If that tab reports “The update payload is incomplete or contains unexpected
+files” during this upgrade, the installed 2.2.0 updater expects exactly 12
+files. The 3.0.0 update contains all 12 plus `BigBrother Process Monitor.exe`.
+The check runs before the updater stops services or replaces installed files.
+For other version pairs, check the extracted files in the failed transaction’s
+`%ProgramData%\BigBrotherClientUpdates\<transaction-id>\payload` directory
+and its adjacent `extract.log`. See [client backend architecture](CLIENT-BACKEND.md).
 
 ## Build and publish
 
