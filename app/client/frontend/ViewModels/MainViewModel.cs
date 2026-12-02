@@ -896,7 +896,7 @@ public class MainViewModel : ViewModelBase, IDisposable
         var servers = await _ipcService.DiscoverServersAsync();
         if (servers.Count == 0)
         {
-            AddLog("ERROR", "Серверы не найдены в сети");
+            AddLog("ERROR", "Ответов на запрос обнаружения нет. Укажите адрес и порт в настройках сервера и проверьте сертификат.");
             return;
         }
 

@@ -142,3 +142,5 @@ remain separate. Actual WinDivert driver operation requires Windows.
 The WPF regression project tests broker-backed history loading and UI
 responsiveness alongside existing frontend checks, including offline service controls,
 backend/firewall command routing and control-panel layout at supported font sizes.
+
+UDP discovery uses the responding interface address and the advertised TCP port. If broadcasts are unavailable, enter the endpoint in the client server settings and verify the certificate using the normal trust workflow. The session supervisor closes monitor jobs for disconnected desktops and recreates them when their sessions become active again.

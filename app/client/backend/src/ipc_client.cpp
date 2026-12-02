@@ -600,10 +600,6 @@ static DWORD handle_client(LPVOID param) {
         {
             char response[8192] = {};
             int count = DiscoverServers(bcast_list, 42069, timeout_ms, response, sizeof(response));
-            if (count == 0) {
-                LOGF("[Discovery] UDP returned 0, trying TCP subnet scan...");
-                count = DiscoverServersTCP(response, sizeof(response), timeout_ms);
-            }
 
             if (count > 0) {
                 LOGF("[Discovery] local_ip='%s', first result: %s", local_ip, response);
