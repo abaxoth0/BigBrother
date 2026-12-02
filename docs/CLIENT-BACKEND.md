@@ -110,6 +110,14 @@ start-firewall, stop-firewall and restart-firewall provide explicit controls.
 The -d option runs a console backend for development; installed dependent
 applications use the Windows service lifecycle.
 
+### TLS dependency inventory
+
+The Windows client statically links Mbed TLS 3.6.8 from the upstream source release. The vendored `include/`, `library/` and license are upstream files. The archive SHA-256 is `bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b`. Verify this against the release asset before updating these directories. [Upstream archive](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8)
+
+The MinGW x64 build uses the default `mbedtls_config.h` and every `library/*.c` translation unit except ARM-specific `aesce.c` (108 objects at this version). The application selects TLS 1.2 client mode and pins the SHA-256 fingerprint of the peer certificate. For this x64 TLS 1.2 client, review fixes to certificate parsing, the TLS handshake and x86 AES-NI (including the 3.6.4 changes). TLS 1.3 and server-only advisory paths are outside the configured connection mode. The TLS 1.2 renegotiation advisories involving variable buffers require `MBEDTLS_SSL_VARIABLE_BUFFER_LENGTH`, disabled in this build. The ECJPAKE key exchange is also disabled. The library still includes cryptographic primitives used across those modes, so take upstream maintenance updates as complete releases. [Upstream change history](https://github.com/Mbed-TLS/mbedtls/blob/mbedtls-3.6.8/ChangeLog)
+
+Rebuild both client configurations, run `certificate-test-build`, then run the certificate-state executable and `tests/certificate_probe_test.py` against local TLS fixtures. Exercise old and new peers before publication. Qualify the 4.1 LTS migration before 3.6 support ends on 28 March 2027. [Upstream support window](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8)
+
 ## Verification
 
 ~~~sh

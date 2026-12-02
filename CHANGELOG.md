@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Updated the Windows client TLS library to Mbed TLS 3.6.8, including upstream handshake and certificate-processing fixes.
+
 - Server startup preserves established TLS identities on credential loss or damage. Administrators can stage a verified replacement pair for deliberate rotation.
 
 - Clients on 2.1.0, 2.1.1 and 2.2.0 can upgrade from the Updates tab through the 2.2.1 transition release. The next check offers the selected Client Setup and migrates the existing Windows services. Administrators publish the release once for all clients.
