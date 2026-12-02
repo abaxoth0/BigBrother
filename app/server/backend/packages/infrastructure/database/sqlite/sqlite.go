@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ncruces/go-sqlite3"
@@ -13,12 +14,14 @@ import (
 )
 
 type Database struct {
-	isConnected bool
-	conn        *sql.DB
-	path        string
-	timerMu     sync.Mutex
-	timers      map[string]*whitelistTimer
-	now         func() time.Time
+	isConnected      bool
+	conn             *sql.DB
+	path             string
+	policyGeneration atomic.Uint64
+	policyRevision   policyRevision
+	timerMu          sync.Mutex
+	timers           map[string]*whitelistTimer
+	now              func() time.Time
 }
 
 func New(path string) *Database {
@@ -45,6 +48,7 @@ func (db *Database) Connect() error {
 
 	db.conn = conn
 	db.isConnected = true
+	db.policyGeneration.Add(1)
 
 	if err := db.initTables(); err != nil {
 		db.Disconnect()

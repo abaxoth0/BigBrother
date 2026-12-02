@@ -30,12 +30,13 @@ func (t *whitelistTimer) left(now time.Time) time.Duration {
 	return remaining
 }
 
-func (db *Database) applyWhitelistTimer(wl *entity.Whitelist) {
+func (db *Database) applyWhitelistTimer(wl *entity.Whitelist, now time.Time) {
 	if timer, ok := db.timers[wl.ID]; ok {
-		wl.IsActive = timer.active
+		remaining := timer.left(now)
+		wl.IsActive = timer.active && remaining > 0
 		wl.Temporary = &entity.WhitelistTimer{
 			DurationSeconds:  int64(timer.duration / time.Second),
-			RemainingSeconds: timer.left(db.now()).Seconds(),
+			RemainingSeconds: remaining.Seconds(),
 			AutoDelete:       timer.autoDelete,
 		}
 	}
@@ -171,6 +172,7 @@ func (db *Database) UpdateWhitelistTimer(name string, durationSeconds int64, rem
 	} else {
 		db.timers[id] = &next
 	}
+	db.policyGeneration.Add(1)
 	return nil
 }
 
@@ -193,6 +195,7 @@ func (db *Database) ResetWhitelistTimers(names []string) error {
 		timer := db.timers[id]
 		timer.remaining, timer.updated = timer.duration, now
 	}
+	db.policyGeneration.Add(1)
 	return nil
 }
 
@@ -247,5 +250,6 @@ func (db *Database) ExpireWhitelistTimers() (bool, error) {
 			delete(db.timers, id)
 		}
 	}
+	db.policyGeneration.Add(1)
 	return true, nil
 }

@@ -3,6 +3,8 @@ package whitelistapplication
 import "bigbrother_server_backend/packages/domain/entity"
 
 type QueryHandler interface {
+	GetWhitelistSnapshot(activeOnly bool) (*entity.WhitelistSnapshot, error)
+	GetWhitelistRevision() (string, error)
 	GetWhitelists() ([]*entity.Whitelist, error)
 	GetWhitelistByID(id string) (*entity.Whitelist, error)
 	GetWhitelistByName(name string) (*entity.Whitelist, error)

@@ -238,7 +238,7 @@ remains limited to `LocalSubnet`. Port and profile changes require a server rest
 | `SET_CLIENT_IPV6_BLOCK` | `name`, `0` or `1` | none | Request a persisted IPv6 blocking preference for a connected client supporting remote control |
 | `GET_PENDING` | optional `registration-ids` | `name:addr:unix_time` lines or versioned registration fields | Get pending users |
 | `GET_WHITELISTS` | none | `name:count:active` lines | Get all regular and temporary whitelists (legacy response) |
-| `GET_WHITELISTS_DETAILS` | none | JSON array | Get names, active flags and optional `temporary` timer metadata (`durationSeconds`, `remainingSeconds`, `autoDelete`) |
+| `GET_WHITELISTS_DETAILS` | none | JSON array | Get names, active flags, parsed rule counts (`entryCount`, including inherited rules, optional on older servers) and optional `temporary` timer metadata (`durationSeconds`, `remainingSeconds`, `autoDelete`) |
 | `CREATE_TEMPORARY_WHITELIST` | name, durationSeconds, autoDelete (0/1) | OK | Create an inactive temporary whitelist with a positive duration |
 | `UPDATE_WHITELIST_TIMER` | name, durationSeconds, remainingSeconds or `unchanged`, autoDelete (0/1) | OK | Apply the initial-duration delta to remaining time, or set remaining time explicitly; zero expires immediately |
 | `RESET_WHITELIST_TIMERS` | one or more names | OK | Reset temporary countdowns to their initial durations without changing activity |

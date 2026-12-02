@@ -83,7 +83,7 @@ foreach (var (reply, expected) in new[]
 }
 static async Task<T> WhitelistReply<T>(string name, Func<IpcService, Task<T>> action,
     string[] expectedRequest, string[] data, string status = "OK",
-    (string[] Request, string[] Data, string Status)[]? followupReplies = null)
+    (string[] Request, string[] Data, string Status)[]? followupReplies = null, Action<int>? recordExchange = null)
 {
     using var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1,
         PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
@@ -98,6 +98,7 @@ static async Task<T> WhitelistReply<T>(string name, Func<IpcService, Task<T>> ac
             Check(await reader.ReadLineAsync(timeout.Token) == line, "Unexpected whitelist request");
         Check(await reader.ReadLineAsync(timeout.Token) == "", "Missing whitelist request terminator");
         var response = replyStatus + "\n" + string.Concat(values.Select(v => $"{Encoding.UTF8.GetByteCount(v)}\n{v}\n")) + "\n";
+        recordExchange?.Invoke(Encoding.UTF8.GetByteCount(string.Join("\n", expected) + "\n\n" + response));
         await pipe.WriteAsync(Encoding.UTF8.GetBytes(response), timeout.Token);
         await pipe.FlushAsync(timeout.Token);
     }
@@ -234,6 +235,31 @@ catch (IOException ex)
 {
     Check(ex.Message.Contains("line 1"), "Process rule validation message lost");
 }
+
+foreach (var listCount in new[] { 1, 25, 100 })
+{
+    string[] entries = ["# notes", "[10]", "example.org", "!private.org", "example.org:443"];
+    var names = Enumerable.Range(0, listCount).Select(index => $"list-{index}").ToArray();
+    foreach (var legacy in new[] { true, false })
+    {
+        var metadata = legacy
+            ? System.Text.Json.JsonSerializer.Serialize(names.Select(n => new { Name = n }))
+            : System.Text.Json.JsonSerializer.Serialize(names.Select(n => new { Name = n, entryCount = 3 }));
+        var exchanges = 0;
+        var bytes = 0;
+        var elapsed = Stopwatch.StartNew();
+        var rows = await WhitelistReply(name, service => service.GetWhitelistsAsync(),
+            ["GET_WHITELISTS_DETAILS"], [metadata], followupReplies: legacy
+                ? names.Select(n => (new[] { "GET_WHITELIST", n.Length.ToString(), n }, entries, "OK")).ToArray() : [],
+            recordExchange: size => { exchanges++; bytes += size; });
+        Check(rows.Count == listCount && rows.All(row => row.EntryCount == 3), "Rule counts changed");
+        Check(exchanges == (legacy ? 1 + listCount : 1), "Unexpected number of list refresh requests");
+        Console.WriteLine($"List refresh ({(legacy ? "legacy" : "batched")}, {listCount} lists) {exchanges} requests, {bytes} bytes, {elapsed.Elapsed.TotalMilliseconds:F2} ms");
+    }
+}
+Check((await WhitelistReply(name, service => service.GetWhitelistsAsync(),
+    ["GET_WHITELISTS_DETAILS"], ["""[{"Name":"empty","entryCount":0}]"""])).Single().EntryCount == 0,
+    "Zero count in metadata must not require another request");
 
 var whitelists = await WhitelistReply(name, service => service.GetWhitelistsAsync(),
     ["GET_WHITELISTS_DETAILS"], ["""[{"Name":"Работа:основной","IsActive":true},{"Name":"Второй","IsActive":false}]"""], followupReplies:

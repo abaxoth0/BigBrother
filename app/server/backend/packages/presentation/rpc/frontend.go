@@ -487,12 +487,11 @@ func (h *FrontendHandler) handle(conn net.Conn) {
 			writeTLVResponse(conn, string(data))
 
 		case "GET_CLIENTS_DETAILS":
-			composition, err := whitelistapplication.Compose(h.db)
+			revision, err := h.db.GetWhitelistRevision()
 			if err != nil {
 				writeErrorTLV(conn, err.Error())
 				continue
 			}
-			revision := whitelistapplication.Revision(composition.Entries)
 			type clientDetails struct {
 				Name             string                   `json:"name"`
 				Address          string                   `json:"address"`
@@ -533,12 +532,12 @@ func (h *FrontendHandler) handle(conn net.Conn) {
 			writeTLVResponse(conn, data...)
 
 		case "GET_WHITELISTS_DETAILS":
-			wls, err := h.db.GetWhitelists()
+			snapshot, err := h.db.GetWhitelistSnapshot(false)
 			if err != nil {
 				writeErrorTLV(conn, err.Error())
 				continue
 			}
-			data, err := json.Marshal(wls)
+			data, err := json.Marshal(whitelistapplication.Details(snapshot))
 			if err != nil {
 				writeErrorTLV(conn, err.Error())
 				continue
