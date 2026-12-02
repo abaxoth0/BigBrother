@@ -19,32 +19,104 @@ import (
 	"time"
 )
 
+// LoadServerIdentity runs before SQLite opens or creates the active database.
+func LoadServerIdentity(dbPath string) (tls.Certificate, error) {
+	dir := filepath.Join(filepath.Dir(dbPath), "tls")
+	certPath, keyPath := filepath.Join(dir, "server.crt"), filepath.Join(dir, "server.key")
+	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
+		return LoadOrCreateCert(certPath, keyPath)
+	} else if err != nil {
+		return tls.Certificate{}, err
+	}
+	return tls.LoadX509KeyPair(certPath, keyPath)
+}
+
 // LoadOrCreateCert returns a server TLS certificate, generating a long-lived
 // self-signed one if none exists yet. The private key is written with
 // owner-only permissions.
 func LoadOrCreateCert(certPath, keyPath string) (tls.Certificate, error) {
-	if data, err := os.ReadFile(certPath); err == nil {
-		key, kerr := os.ReadFile(keyPath)
-		if kerr == nil {
-			if cert, cerr := tls.X509KeyPair(data, key); cerr == nil {
-				return cert, nil
+	return provision(certPath, keyPath, writeNewPair)
+}
+
+// MigratePair stages and validates a complete legacy identity before publishing it.
+func MigratePair(sourceDir, dir string) error {
+	_, err := provision(filepath.Join(dir, "server.crt"), filepath.Join(dir, "server.key"), func(cert, key string) error {
+		for _, dest := range []string{cert, key} {
+			data, err := os.ReadFile(filepath.Join(sourceDir, filepath.Base(dest)))
+			if err != nil {
+				return err
+			}
+			if err := writeCredential(dest, data); err != nil {
+				return err
 			}
 		}
-		// Fall through to regenerate if either file is invalid.
-	}
+		return nil
+	})
+	return err
+}
 
-	if err := os.MkdirAll(filepath.Dir(certPath), 0o700); err != nil {
+func provision(certPath, keyPath string, populate func(string, string) error) (tls.Certificate, error) {
+	_, certErr := os.Lstat(certPath)
+	_, keyErr := os.Lstat(keyPath)
+	if !os.IsNotExist(certErr) || !os.IsNotExist(keyErr) {
+		cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+		if err != nil {
+			return tls.Certificate{}, fmt.Errorf("restore the existing TLS certificate and matching private key: %w", err)
+		}
+		return cert, nil
+	}
+	dir := filepath.Dir(certPath)
+	if dir != filepath.Dir(keyPath) || dir == "." {
+		return tls.Certificate{}, fmt.Errorf("TLS provisioning requires a dedicated identity directory")
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
 		return tls.Certificate{}, err
 	}
-
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	stage, err := os.MkdirTemp(filepath.Dir(dir), ".tls-stage-")
 	if err != nil {
 		return tls.Certificate{}, err
+	}
+	defer os.RemoveAll(stage)
+	stagedCert := filepath.Join(stage, filepath.Base(certPath))
+	stagedKey := filepath.Join(stage, filepath.Base(keyPath))
+	if err := populate(stagedCert, stagedKey); err != nil {
+		return tls.Certificate{}, err
+	}
+	cert, err := tls.LoadX509KeyPair(stagedCert, stagedKey)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	// Older installers created an empty TLS directory. Remove only an empty directory.
+	if info, err := os.Lstat(dir); err == nil && info.IsDir() {
+		if err := os.Remove(dir); err != nil {
+			if existing, readErr := tls.LoadX509KeyPair(certPath, keyPath); readErr == nil {
+				return existing, nil
+			}
+			if !os.IsNotExist(err) {
+				return tls.Certificate{}, err
+			}
+		}
+	} else if err == nil || !os.IsNotExist(err) {
+		return tls.Certificate{}, fmt.Errorf("cannot provision TLS directory %s", dir)
+	}
+	if err := os.Rename(stage, dir); err != nil {
+		if existing, readErr := tls.LoadX509KeyPair(certPath, keyPath); readErr == nil {
+			return existing, nil
+		}
+		return tls.Certificate{}, err
+	}
+	return cert, nil
+}
+
+func writeNewPair(certPath, keyPath string) error {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
 	}
 
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
-		return tls.Certificate{}, err
+		return err
 	}
 
 	now := time.Now()
@@ -65,24 +137,40 @@ func LoadOrCreateCert(certPath, keyPath string) (tls.Certificate, error) {
 
 	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &key.PublicKey, key)
 	if err != nil {
-		return tls.Certificate{}, err
+		return err
 	}
 
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	keyDER, err := x509.MarshalECPrivateKey(key)
 	if err != nil {
-		return tls.Certificate{}, err
+		return err
 	}
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
 
-	if err := os.WriteFile(certPath, certPEM, 0o644); err != nil {
-		return tls.Certificate{}, err
+	if err := writeCredential(certPath, certPEM); err != nil {
+		return err
 	}
-	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
-		return tls.Certificate{}, err
+	if err := writeCredential(keyPath, keyPEM); err != nil {
+		return err
 	}
 
-	return tls.X509KeyPair(certPEM, keyPEM)
+	return nil
+}
+
+func writeCredential(path string, data []byte) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err := file.Write(data); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		file.Close()
+		return err
+	}
+	return file.Close()
 }
 
 func localIPv4() net.IP {

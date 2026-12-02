@@ -16,7 +16,7 @@ COMMON_FLAGS = $(BB_VERSION_FLAGS) -Wall -Wextra -mconsole \
 DEBUG_FLAGS = -DDEBUG -g3 -O0
 RELEASE_FLAGS = -DNDEBUG -O2
 
-t-units = src/backend_client.cpp src/runtime.cpp src/process_monitors.cpp src/hub.cpp src/firewall.cpp src/logs.cpp src/updates.cpp src/main.cpp src/common.cpp src/ipc_daemon.cpp src/ipc_client.cpp src/net_client.cpp src/tls_client.cpp src/client_key.cpp src/certificate_pin.cpp $(BB_ROOT)/lib/common/encoding/encoding.c $(BB_ROOT)/lib/common/log/log.c
+t-units = src/backend_client.cpp src/runtime.cpp src/process_monitors.cpp src/hub.cpp src/firewall.cpp src/logs.cpp src/updates.cpp src/main.cpp src/ini_file.cpp src/common.cpp src/ipc_daemon.cpp src/ipc_client.cpp src/net_client.cpp src/tls_client.cpp src/client_key.cpp src/certificate_pin.cpp $(BB_ROOT)/lib/common/encoding/encoding.c $(BB_ROOT)/lib/common/log/log.c
 OBJECTS = $(addprefix build/$(BUILD_MODE)/,$(patsubst %.cpp,%.o,$(patsubst %.c,%.o,$(patsubst $(BB_ROOT)/lib/%,%,$(t-units)))))
 CXXFLAGS = $(COMMON_FLAGS) $(if $(filter release,$(BUILD_MODE)),$(RELEASE_FLAGS),$(DEBUG_FLAGS)) -std=c++20
 
@@ -46,8 +46,10 @@ release: $(CB_EXE)
 $(NOTIFY_A): $(NOTIFY_DIR)/src/notify.cpp $(BB_ROOT)/lib/common/notify.h $(wildcard $(NOTIFY_DIR)/include/*.h) $(BB_BUILD_DEPS)
 	$(MAKE) -C $(NOTIFY_DIR) $(BUILD_MODE)
 
-$(MBED_A): $(MB_OBJECTS)
-	$(AR) rcs $@ $^
+$(MBED_A): $(MB_OBJECTS) $(MBEDTLS_DIR)/library Makefile
+	$(RM) $@.tmp
+	$(AR) rcs $@.tmp $(MB_OBJECTS)
+	mv $@.tmp $@
 
 build/mbedtls/obj/%.o: $(MBEDTLS_DIR)/library/%.c
 	mkdir -p $(@D)
@@ -98,7 +100,7 @@ certificate-test-build: $(MBED_A) $(NOTIFY_A) $(SHARED_OBJECTS)
 
 ini-test-build: $(MBED_A) $(NOTIFY_A) $(SHARED_OBJECTS)
 	mkdir -p build/ini-sections-test
-	$(CXX) $(COMMON_FLAGS) $(DEBUG_FLAGS) -std=c++20 -static-libgcc -static-libstdc++ -o build/ini-sections-test/test.exe tests/ini_sections_test.cpp $(filter %.cpp,$(filter-out src/main.cpp src/ipc_daemon.cpp,$(t-units))) $(SHARED_OBJECTS) $(CLIENT_LIBS)
+	$(CXX) $(COMMON_FLAGS) $(DEBUG_FLAGS) -std=c++20 -static-libgcc -static-libstdc++ -o build/ini-sections-test/test.exe tests/ini_sections_test.cpp $(filter %.cpp,$(filter-out src/main.cpp src/ipc_daemon.cpp src/ini_file.cpp,$(t-units))) $(SHARED_OBJECTS) $(CLIENT_LIBS)
 
 .PHONY: ini-test-build
 

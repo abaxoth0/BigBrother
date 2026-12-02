@@ -11,9 +11,24 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 
 namespace client {
+
+/** @brief Keep one live worker per active session after a successful Windows session enumeration. */
+template<typename Worker, typename Alive, typename Start>
+void reconcile_session_workers(std::map<DWORD, Worker>& workers, const std::set<DWORD>& active,
+                               Alive alive, Start start) {
+    std::erase_if(workers, [&](const auto& entry) {
+        return !active.contains(entry.first) || !alive(entry.second);
+    });
+    for (DWORD id : active) {
+        if (!workers.contains(id)) {
+            if (auto worker = start(id)) workers.emplace(id, std::move(*worker));
+        }
+    }
+}
 
 /** @brief Owns a separate kill-on-close job for each active desktop session. */
 class ProcessMonitors {

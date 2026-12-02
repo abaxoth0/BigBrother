@@ -166,10 +166,6 @@ void ProcessMonitors::refresh() {
         return;
     }
 
-    std::erase_if(children_, [](const auto& child) {
-        return WaitForSingleObject(child.second.process.get(), 0) != WAIT_TIMEOUT;
-    });
-
     WTS_SESSION_INFOW* sessions = nullptr;
     DWORD count = 0;
 
@@ -177,13 +173,17 @@ void ProcessMonitors::refresh() {
         return;
     }
 
+    std::set<DWORD> active;
     for (DWORD i = 0; i < count; ++i) {
-        DWORD id = sessions[i].SessionId;
-
-        if (!id || sessions[i].State != WTSActive || children_.contains(id)) {
-            continue;
+        if (sessions[i].SessionId && sessions[i].State == WTSActive) {
+            active.insert(sessions[i].SessionId);
         }
+    }
+    WTSFreeMemory(sessions);
 
+    reconcile_session_workers(children_, active, [](const Worker& worker) {
+        return WaitForSingleObject(worker.process.get(), 0) == WAIT_TIMEOUT;
+    }, [this](DWORD id) -> std::optional<Worker> {
         Handle job(CreateJobObjectW(nullptr, nullptr));
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -191,19 +191,17 @@ void ProcessMonitors::refresh() {
         if (!job ||
             !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
             LOGF("[Process Monitor] Could not configure supervisor job: %lu", GetLastError());
-            continue;
+            return std::nullopt;
         }
 
         auto process = start_session(id, job.get(), channel_);
 
         if (process) {
-            children_.emplace(id, Worker{std::move(process), std::move(job)});
-        } else {
-            LOGF("[Process Monitor] Could not start monitor for session %lu", id);
+            return Worker{std::move(process), std::move(job)};
         }
-    }
-
-    WTSFreeMemory(sessions);
+        LOGF("[Process Monitor] Could not start monitor for session %lu", id);
+        return std::nullopt;
+    });
 }
 
 ProcessMonitorControl::ProcessMonitorControl() {

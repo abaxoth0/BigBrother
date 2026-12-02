@@ -15,6 +15,25 @@ type Whitelist struct {
 	Temporary *WhitelistTimer `json:"temporary,omitempty"`
 }
 
+type WhitelistSnapshot struct {
+	Lists         []*Whitelist
+	EntriesByList map[string][]*WhitelistEntry
+}
+
+// Entries returns local entries followed by those inherited from the direct parent.
+func (s *WhitelistSnapshot) Entries(wl *Whitelist) []*WhitelistEntry {
+	own := s.EntriesByList[wl.ID]
+	if wl.ParentID == "" || wl.ParentID == wl.ID {
+		return own
+	}
+	return append(own[:len(own):len(own)], s.EntriesByList[wl.ParentID]...)
+}
+
+type WhitelistDetails struct {
+	*Whitelist
+	EntryCount int `json:"entryCount"`
+}
+
 type WhitelistPreset struct {
 	Name             string   `json:"name"`
 	ActiveWhitelists []string `json:"activeWhitelists"`

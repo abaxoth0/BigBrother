@@ -1,6 +1,36 @@
 #include "../src/ipc_daemon.cpp"
 #include <assert.h>
 
+#include <filesystem>
+#include <fstream>
+
+enum class Fault { none, allocation, read, write, flush, close };
+static Fault fault;
+
+static int read_byte(FILE* input) {
+    if (fault == Fault::allocation) throw std::bad_alloc();
+    if (fault == Fault::read) return EOF;
+    return fgetc(input);
+}
+static int read_error(FILE* input) { return fault == Fault::read || ferror(input); }
+static BOOL write_bytes(HANDLE file, LPCVOID data, DWORD size, LPDWORD count, LPOVERLAPPED overlap) {
+    if (fault == Fault::write) size = 0;
+    return WriteFile(file, data, size, count, overlap);
+}
+static BOOL flush(HANDLE file) { return fault != Fault::flush && FlushFileBuffers(file); }
+static BOOL close_output(HANDLE file) { return CloseHandle(file) && fault != Fault::close; }
+#define fgetc read_byte
+#define ferror read_error
+#define WriteFile write_bytes
+#define FlushFileBuffers flush
+#define CloseHandle close_output
+#include "../src/ini_file.cpp"
+#undef CloseHandle
+#undef FlushFileBuffers
+#undef WriteFile
+#undef ferror
+#undef fgetc
+
 HANDLE g_ServiceStopEvent = INVALID_HANDLE_VALUE;
 static const char* fingerprint = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 static const char* token = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -62,6 +92,37 @@ int main(void) {
     value("server", "fingerprint", "AMBIGUOUS_MISPLACED_CREDENTIAL");
     fixture("[server]\n[network]\nfingerprint=bad-pin\n");
     value("server", "fingerprint", "INVALID_MISPLACED_CREDENTIAL");
+    fixture("[server]\naddress=old\n[client]\ntoken=keep\n");
+    char path[MAX_PATH];
+    build_ini_path(path, sizeof(path));
+    auto contents = [&] {
+        std::ifstream input(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    const auto original = contents();
+    for (auto failure : {Fault::allocation, Fault::read, Fault::write, Fault::flush, Fault::close}) {
+        fault = failure;
+        assert(ini_set_string("server", "address", "new") != 0);
+        fault = Fault::none;
+        assert(contents() == original);
+    }
+    load_server_ip();
+    HANDLE locked = CreateFileA(path, GENERIC_READ, FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    assert(locked != INVALID_HANDLE_VALUE);
+    assert(SetServerIp("new") != 0 && strcmp(GetServerIp(), "old") == 0);
+    value("client", "token", "UNREADABLE_CONFIGURATION");
+    CloseHandle(locked);
+    assert(contents() == original);
+    assert(ini_set_string("server", "address", "first\nsecond=other") != 0);
+    assert(contents() == original);
+    assert(SetServerIp("new") == 0);
+    value("server", "address", "new");
+    value("client", "token", "keep");
+    assert(SetFallbackWhitelistEnabled(0) == 0);
+    g_fallback_whitelist_enabled = 1;
+    LoadFallbackWhitelistPreference();
+    assert(!IsFallbackWhitelistEnabled());
+
     puts("INI section and misplaced-credential repair tests passed");
     return 0;
 }

@@ -3,6 +3,8 @@ package whitelistapplication
 import "bigbrother_server_backend/packages/domain/entity"
 
 type QueryHandler interface {
+	GetWhitelistSnapshot(activeOnly bool) (*entity.WhitelistSnapshot, error)
+	GetWhitelistRevision() (string, error)
 	GetWhitelists() ([]*entity.Whitelist, error)
 	GetWhitelistByID(id string) (*entity.Whitelist, error)
 	GetWhitelistByName(name string) (*entity.Whitelist, error)
@@ -13,6 +15,7 @@ type QueryHandler interface {
 }
 
 type CommandHandler interface {
+	SaveWhitelistEdit(originalName, name string, entries []string, temporary bool) error
 	CreateWhitelist(name string, parentID string) error
 	CreateTemporaryWhitelist(name string, durationSeconds int64, autoDelete bool) error
 	UpdateWhitelistTimer(name string, durationSeconds int64, remainingSeconds *int64, autoDelete bool) error

@@ -1,6 +1,7 @@
 #define BB_CERTIFICATE_TEST
 #include "../src/ipc_daemon.cpp"
 #include <assert.h>
+#include <mbedtls/version.h>
 
 HANDLE g_ServiceStopEvent = INVALID_HANDLE_VALUE;
 static char remote_fingerprint[65];
@@ -20,6 +21,7 @@ static void check_pin(const char* expected) {
     assert(strcmp(stored, expected) == 0);
 }
 int main(void) {
+    assert(mbedtls_version_get_number() == MBEDTLS_VERSION_NUMBER);
     char old[65], next[65], other[65], address[64], pinned[65], observed[65], normalized[65];
     pin(old, 'A'); pin(next, 'B'); pin(other, 'C');
     strcpy(remote_fingerprint, next);

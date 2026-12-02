@@ -1,7 +1,9 @@
 #include "../include/ipc_daemon.h"
 #include "../include/ipc_client.h"
 #include "process_monitors.h"
+#include "runtime.h"
 #include <assert.h>
+#include <filesystem>
 #include <stdio.h>
 #include <string.h>
 
@@ -96,11 +98,31 @@ int main(void) {
         assert(frontend_request("GET_WHITELIST\n\n") == cases[i].frontend);
     }
 
+    assert(frontend_request("SET_SERVER_PORT\n4\n1984\n\n") == "OK\n\n");
+    wchar_t executable[MAX_PATH]{};
+    assert(GetModuleFileNameW(nullptr, executable, MAX_PATH));
+    auto config = std::filesystem::path(executable).parent_path() / "config" / "config.ini";
+    {
+        client::Handle locked(CreateFileW(config.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+        assert(locked);
+        for (auto request : {"SET_SERVER_PORT\n4\n1234\n\n", "SET_USERNAME\n3\nbob\n\n",
+                             "SET_FALLBACK_WHITELIST\n1\n0\n\n", "SET_FILTRATION_AUTO_DISABLE\n1\n0\n\n",
+                             "SET_NETWORK_AUTO\n1\n0\n\n", "SET_DISCOVERY_ENABLED\n1\n0\n\n"})
+            assert(frontend_request(request).starts_with("ERROR\n"));
+        assert(frontend_request("GET_SERVER_PORT\n\n") == "OK\n4\n1984\n\n");
+    }
+    assert(frontend_request("SET_SERVER_PORT\n4\n1234\n\n") == "OK\n\n");
+    assert(frontend_request("GET_SERVER_PORT\n\n") == "OK\n4\n1234\n\n");
+
     auto& monitors = client::process_monitor_control();
     assert(monitors.set_enabled(false));
     auto revision = monitors.revision();
     assert(monitors.publish(revision, false, "a.exe\n!игра.exe"));
     assert(frontend_request("GET_PROCESS_BLACKLIST\n\n") == "OK\n5\na.exe\n13\n!игра.exe\n\n");
+    backend_startup_complete = false;
+    assert(frontend_request("GET_STATUS\n\n").find("8\nstarting\n") != std::string::npos);
+    backend_startup_complete = true;
     assert(frontend_request("GET_STATUS\n\n").ends_with("1\n0\n1\n0\n\n"));
 
     assert(monitors.publish(revision, true, ""));

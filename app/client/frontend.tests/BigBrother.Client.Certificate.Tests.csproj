@@ -13,6 +13,7 @@
     <Compile Include="../updates.tests/CommandManagerStub.cs" Link="CommandManagerStub.cs" />
     <Compile Include="../frontend/Services/IpcService.cs" Link="IpcService.cs" />
     <Compile Include="../frontend/Services/CertificateInspection.cs" Link="CertificateInspection.cs" />
+    <Compile Include="../frontend/ViewModels/SettingsDraft.cs" Link="SettingsDraft.cs" />
     <Compile Include="../frontend/ViewModels/Ipv6BlockPreference.cs" Link="Ipv6BlockPreference.cs" />
     <Compile Include="../../../lib/cs/BigBrother.Frontend.Shared/Models/SharedModels.cs" Link="SharedModels.cs" />
     <Compile Include="../../../lib/cs/BigBrother.Frontend.Shared/Lib/LogParser.cs" Link="LogParser.cs" />

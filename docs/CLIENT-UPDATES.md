@@ -5,7 +5,14 @@ backend launches a preparation worker in that user's session. The worker gets
 its approval through GET_APPROVED_UPDATE and rechecks the server publication
 before downloading. It exits if its original backend stops. The separately
 staged replacement executor can run while the backend is stopped and preserves
-both backend and firewall running states.
+both backend and firewall running states. It verifies those states after install
+and rollback, including a running backend with a manually stopped firewall.
+
+An inventory update can add or retire files. If a new file needs to replace an
+existing directory, or needs a directory at an existing file path, choose a new
+component path or deliver the change with full Client Setup. Release packaging
+checks the shipped 3.0.1 layout, and the executor checks the local installation
+before stopping the services. A pending rollback retries from its saved journal.
 
 The server publishes a package location; it does not configure a Windows share,
 copy the package, or serve the executable. The source can be a UNC path or a
@@ -39,12 +46,10 @@ the release set described below. For other payload errors, the failed transactio
 
 ## Build and publish
 
-Build/publish both updated frontends first; `scripts/publish.sh` continues to use the
-prebuilt self-contained frontends in `dist`, as described in `INSTALLERS.md`.
-Then run:
+Build a release candidate with the verified historical archive and matching frontend provenance. Qualify its exact bytes before selecting the release in the server frontend. [Release packaging](INSTALLERS.md#qualifying-and-promoting-a-release)
 
 ```sh
-scripts/build-installers.sh Release /path/to/payload /path/to/output
+scripts/publish.sh Release /path/to/payload
 ```
 
 The package version comes from repository `VERSION`. Every
@@ -80,10 +85,7 @@ Release builds extract those packages, run the historical validators, test a
 service migration, and compile a package with one extra component. The full
 test matrix and the Windows VM procedure are in the
 [compatibility test guide](../scripts/tests/update-compatibility/README.md).
-The first build of 2.2.1 needs the tagged 2.2.0 sources in the local Git repository
-and the .NET SDK. To reuse built packages, set `BB_UPDATE_BRIDGES` to the
-directory containing their executable/manifest pairs. Archive the 3.0.1 pair
-from the 3.0.1 build for later releases.
+Keep the original 2.2.1 and 3.0.1 executables and manifests in the immutable release archive with their SHA-256 index. The checked-in compatibility tests retrieve the pinned validator source from Git. Reuse those exact historical inputs for later releases.
 
 The target update contains the current executables, native DLLs, version marker
 and a package-generated file inventory. An inventory-capable updater requests

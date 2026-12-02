@@ -3,6 +3,7 @@
  */
 
 #include <assert.h>
+#include <errno.h>
 #include <errhandlingapi.h>
 #include <handleapi.h>
 #include <libloaderapi.h>
@@ -27,7 +28,8 @@
 
 SERVICE_STATUS g_ServiceStatus = {0};
 SERVICE_STATUS_HANDLE g_StatusHandle = NULL;
-HANDLE g_ServiceStopEvent = INVALID_HANDLE_VALUE;
+HANDLE g_ServiceStopEvent = NULL;
+static SRWLOCK service_status_lock = SRWLOCK_INIT;
 
 Whitelist g_Whitelist = {0};
 // Exception (!domain) rules. Checked separately from g_Whitelist so allow-rule
@@ -181,16 +183,20 @@ void PreResolveWhitelist(void) {
     int blocked = 0;
 
     for (size_t i = 0; i < dom_count; i++) {
-        struct addrinfo hints;
+        if (g_ServiceStopEvent && WaitForSingleObject(g_ServiceStopEvent, 0) == WAIT_OBJECT_0) break;
+        ADDRINFOEXW hints;
         memset(&hints, 0, sizeof(hints));
         hints.ai_family = AF_INET;
         hints.ai_socktype = SOCK_STREAM;
 
-        struct addrinfo* result = NULL;
-        int ret = getaddrinfo(doms[i].domain, NULL, &hints, &result);
+        wchar_t host[MAX_DOMAIN_LEN];
+        if (!MultiByteToWideChar(CP_ACP, 0, doms[i].domain, -1, host, MAX_DOMAIN_LEN)) continue;
+        PADDRINFOEXW result = NULL;
+        struct timeval timeout = {2, 0};
+        int ret = GetAddrInfoExW(host, NULL, NS_ALL, NULL, &hints, &result, &timeout, NULL, NULL, NULL);
         if (ret != 0 || !result) continue;
 
-        for (struct addrinfo* rp = result; rp; rp = rp->ai_next) {
+        for (PADDRINFOEXW rp = result; rp; rp = rp->ai_next) {
             if (rp->ai_family == AF_INET) {
                 struct sockaddr_in* sin = (struct sockaddr_in*)rp->ai_addr;
                 uint32_t ip = ntohl(sin->sin_addr.s_addr);
@@ -198,7 +204,10 @@ void PreResolveWhitelist(void) {
                 if (ip_count == ip_cap) {
                     size_t new_cap = ip_cap > 0 ? ip_cap * 2 : 64;
                     PreResolvedIp* tmp = realloc(ips, new_cap * sizeof(PreResolvedIp));
-                    if (!tmp) goto done;
+                    if (!tmp) {
+                        FreeAddrInfoExW(result);
+                        goto done;
+                    }
                     ips = tmp;
                     ip_cap = new_cap;
                 }
@@ -210,7 +219,7 @@ void PreResolveWhitelist(void) {
                 if (doms[i].is_exception) blocked++; else resolved++;
             }
         }
-        freeaddrinfo(result);
+        FreeAddrInfoExW(result);
     }
 
     // Apply resolved IPs under the exclusive lock (cheap, non-blocking).
@@ -271,22 +280,10 @@ int LoadWhiteList(char* path) {
     if (!path) path = g_WhitelistPath;
     LOGF("[INFO] Reading whitelist at: %s", path);
 
-    FILE *f = fopen(path, "r");
+    FILE *f = fopen(path, "rb");
     if (!f) {
-        // Create empty whitelist file so service doesn't fail on missing file
-        f = fopen(path, "w");
-        if (f) {
-            fprintf(f, "; BigBrother whitelist - add domains one per line\n");
-            fclose(f);
-            LOGF("[INFO] Created empty whitelist file: %s", path);
-        } else {
-            LOGF("[WARN] Could not create whitelist file: %s, continuing with empty whitelist", path);
-        }
-        WhitelistClear(&g_Whitelist);
-        WhitelistClear(&g_Blacklist);
-        IpAllowlistClear(&g_IpAllowlist);
-        IpAllowlistClear(&g_IpBlocklist);
-        return STATUS_OK;
+        LOGE("Cannot open firewall whitelist: %s (errno %d)", path, errno);
+        return STATUS_FAILED_TO_READ_WHITELIST;
     }
 
     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return STATUS_FAILED_TO_READ_WHITELIST; }
@@ -295,7 +292,7 @@ int LoadWhiteList(char* path) {
     char* data = malloc((size_t)length + 1);
     if (!data) { fclose(f); return STATUS_FAILED_TO_READ_WHITELIST; }
     size_t size = fread(data, 1, (size_t)length, f);
-    int failed = ferror(f);
+    int failed = ferror(f) || size != (size_t)length || memchr(data, 0, size) != NULL;
     fclose(f);
     data[size] = '\0';
     int loaded = failed ? -1 : size ? WhitelistLoadFromData(&g_Whitelist, &g_Blacklist, data, size) : 0;
@@ -312,6 +309,19 @@ int LoadWhiteList(char* path) {
           g_Whitelist.count, g_Blacklist.count, g_IpAllowlist.count);
 
     return STATUS_OK;
+}
+
+/** @brief Create the first empty policy without ever replacing an existing policy file. */
+static int load_initial_policy(void) {
+    HANDLE file = CreateFileA(g_WhitelistPath, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                              CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file != INVALID_HANDLE_VALUE) {
+        CloseHandle(file);
+    } else if (GetLastError() != ERROR_FILE_EXISTS && GetLastError() != ERROR_ALREADY_EXISTS) {
+        // An existing read-only or locked file still needs an ordinary read attempt.
+        LOGF("[Firewall] Checking existing whitelist after create returned %lu", GetLastError());
+    }
+    return LoadWhiteList(NULL);
 }
 
 #define PACKET_SIZE WINDIVERT_MTU_MAX
@@ -399,7 +409,7 @@ static int should_log_block(uint32_t dest_ip) {
  * Opens WinDivert handle and processes network packets,
  * filtering based on whitelist and IP allowlist.
  *
- * @param[in] lpParam Unused thread parameter.
+ * @param[in] lpParam Optional borrowed event signaled when packet processing is ready.
  *
  * @return Thread exit status.
  */
@@ -407,6 +417,7 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
     WINDIVERT_ADDRESS addr;
     UINT recv_len;
     char* packet = NewPacketBuffer();
+    if (!packet) return ERROR_NOT_ENOUGH_MEMORY;
     HANDLE handle = WinDivertOpen(WINDIVERT_FILTER, WINDIVERT_LAYER_NETWORK, 0, 0);
 
     if (handle == INVALID_HANDLE_VALUE) {
@@ -439,6 +450,7 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
     void* payload_ptr = NULL;
     UINT payload_len = 0;
 
+    if (lpParam) SetEvent((HANDLE)lpParam);
     DLOGF("Firewall started");
 
     // Backoff counter: if WinDivertRecv keeps failing (e.g. driver detach), avoid
@@ -446,12 +458,6 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
     int recv_failures = 0;
 
     while (WaitForSingleObject(g_ServiceStopEvent, 0) != WAIT_OBJECT_0) {
-        if (packet == NULL) {
-            // Allocation failed earlier — wait for stop instead of dereferencing NULL.
-            Sleep(1000);
-            continue;
-        }
-
         OVERLAPPED recv_io = {0};
         recv_io.hEvent = recv_event;
         ResetEvent(recv_event);
@@ -729,29 +735,16 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
  * @param[in] CtrlCode Control code from service manager.
  */
 void WINAPI ServiceControlHandler(DWORD CtrlCode) {
-    DLOGF("[ServiceControlHandler] Received control: %lu", CtrlCode);
-
-    switch (CtrlCode) {
-        case SERVICE_CONTROL_STOP:
-            DLOGF("[ServiceControlHandler] STOP received");
-            if (g_ServiceStatus.dwCurrentState != SERVICE_RUNNING) {
-                DLOGF("[ServiceControlHandler] Not running, ignoring");
-                break;
-            }
-
-            g_ServiceStatus.dwControlsAccepted = 0;
-            g_ServiceStatus.dwCurrentState = SERVICE_STOP_PENDING;
-            g_ServiceStatus.dwWaitHint = 2000;
-            SetServiceStatus(g_StatusHandle, &g_ServiceStatus);
-
-            DLOGF("[ServiceControlHandler] Setting stop event");
-            SetEvent(g_ServiceStopEvent);
-            DLOGF("[ServiceControlHandler] Stop event set");
-            break;
-        default:
-            DLOGF("[ServiceControlHandler] Unknown control: %lu", CtrlCode);
-            break;
+    if (CtrlCode != SERVICE_CONTROL_STOP) return;
+    AcquireSRWLockExclusive(&service_status_lock);
+    if (g_ServiceStatus.dwCurrentState == SERVICE_RUNNING) {
+        g_ServiceStatus.dwControlsAccepted = 0;
+        g_ServiceStatus.dwCurrentState = SERVICE_STOP_PENDING;
+        g_ServiceStatus.dwWaitHint = 5000;
+        SetServiceStatus(g_StatusHandle, &g_ServiceStatus);
+        SetEvent(g_ServiceStopEvent);
     }
+    ReleaseSRWLockExclusive(&service_status_lock);
 }
 
 #define SERVICE_NAME "BigBrother Firewall"
@@ -777,65 +770,66 @@ void WINAPI ServiceMain(DWORD argc, LPTSTR *argv) {
     DLOGF("[ServiceMain] Handler registered");
     g_ServiceStatus.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
     g_ServiceStatus.dwCurrentState = SERVICE_START_PENDING;
-    g_ServiceStatus.dwControlsAccepted = SERVICE_ACCEPT_STOP;
+    g_ServiceStatus.dwControlsAccepted = 0;
     g_ServiceStatus.dwWin32ExitCode = NO_ERROR;
     g_ServiceStatus.dwServiceSpecificExitCode = 0;
     g_ServiceStatus.dwCheckPoint = 1;
     g_ServiceStatus.dwWaitHint = 5000;
     UpdateServiceStatus();
 
-    DLOGF("[ServiceMain] Creating stop event");
+    DWORD error = ERROR_SERVICE_SPECIFIC_ERROR;
+    HANDLE monitor = NULL;
+    HANDLE packet = NULL;
+    HANDLE ready = CreateEvent(NULL, TRUE, FALSE, NULL);
     g_ServiceStopEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
-    if (!g_ServiceStopEvent) {
-        DLOGF("[ServiceMain] CreateEvent failed");
-        g_ServiceStatus.dwCurrentState = SERVICE_STOPPED;
-        UpdateServiceStatus();
-        return;
+    if (!ready || !g_ServiceStopEvent) goto stopped;
+    if (load_initial_policy() != STATUS_OK) {
+        g_ServiceStatus.dwServiceSpecificExitCode = STATUS_FAILED_TO_READ_WHITELIST;
+        goto stopped;
     }
 
-    HANDLE monitor_thread = CreateThread(NULL, 0, bb_watch_backend, g_ServiceStopEvent, 0, NULL);
-    if (!monitor_thread) {
-        SetEvent(g_ServiceStopEvent);
-        g_ServiceStatus.dwCurrentState = SERVICE_STOPPED;
-        UpdateServiceStatus();
-        CloseHandle(g_ServiceStopEvent);
-        return;
-    }
-    IpcStart(g_ServiceStopEvent);
+    monitor = CreateThread(NULL, 0, bb_watch_backend, g_ServiceStopEvent, 0, NULL);
+    if (!monitor || IpcStart(g_ServiceStopEvent) != 0) goto stopped;
+    packet = CreateThread(NULL, 0, FirewallServiceThread, ready, 0, NULL);
+    if (!packet) goto stopped;
+    HANDLE init[] = {g_ServiceStopEvent, packet, ready};
+    DWORD state = WaitForMultipleObjects(3, init, FALSE, INFINITE);
+    if (state != WAIT_OBJECT_0 + 2) goto stopped;
 
-    HANDLE hThread = CreateThread(NULL, 0, FirewallServiceThread, NULL, 0, NULL);
-    if (!hThread) {
-        DLOGF("[ServiceMain] CreateThread failed");
-        SetEvent(g_ServiceStopEvent);
-        WaitForSingleObject(monitor_thread, INFINITE);
-        CloseHandle(monitor_thread);
-        CloseHandle(g_ServiceStopEvent);
-        g_ServiceStatus.dwCurrentState = SERVICE_STOPPED;
-        UpdateServiceStatus();
-        return;
-    }
-
-    DLOGF("[ServiceMain] Setting RUNNING state");
+    AcquireSRWLockExclusive(&service_status_lock);
+    g_ServiceStatus.dwControlsAccepted = SERVICE_ACCEPT_STOP;
     g_ServiceStatus.dwCurrentState = SERVICE_RUNNING;
     g_ServiceStatus.dwCheckPoint = 0;
     g_ServiceStatus.dwWaitHint = 0;
     UpdateServiceStatus();
-    DLOGF("[ServiceMain] Running");
+    ReleaseSRWLockExclusive(&service_status_lock);
+    PreResolveWhitelist();
+    WaitForSingleObject(packet, INFINITE);
+    GetExitCodeThread(packet, &error);
 
-    // Join both workers before closing their shared stop event.
-    WaitForSingleObject(hThread, INFINITE);
-    CloseHandle(hThread);
-    SetEvent(g_ServiceStopEvent);
-
-    if (monitor_thread) {
-        WaitForSingleObject(monitor_thread, INFINITE);
-        CloseHandle(monitor_thread);
+stopped:
+    if (g_ServiceStopEvent) SetEvent(g_ServiceStopEvent);
+    DWORD ipc_error = IpcStop();
+    if (ipc_error != ERROR_SUCCESS) error = ipc_error;
+    if (packet) {
+        WaitForSingleObject(packet, INFINITE);
+        CloseHandle(packet);
     }
-
-    CloseHandle(g_ServiceStopEvent);
-
+    if (monitor) {
+        WaitForSingleObject(monitor, INFINITE);
+        CloseHandle(monitor);
+    }
+    if (ready) CloseHandle(ready);
+    AcquireSRWLockExclusive(&service_status_lock);
+    g_ServiceStatus.dwControlsAccepted = 0;
     g_ServiceStatus.dwCurrentState = SERVICE_STOPPED;
+    g_ServiceStatus.dwWin32ExitCode = error;
+    if (error == ERROR_SERVICE_SPECIFIC_ERROR && !g_ServiceStatus.dwServiceSpecificExitCode)
+        g_ServiceStatus.dwServiceSpecificExitCode = STATUS_INITIALIZATION_FAILED;
+    if (g_ServiceStopEvent) CloseHandle(g_ServiceStopEvent);
+    g_ServiceStopEvent = NULL;
     UpdateServiceStatus();
+    ReleaseSRWLockExclusive(&service_status_lock);
 }
 
 /**
@@ -854,11 +848,6 @@ int main(int argc, char** argv) {
     
     LOGF("[Firewall] Started, version %s", BB_VERSION);
     
-    LoadWhiteList(NULL);
-    PreResolveWhitelist();
-    LOGF("[Firewall] Started with %zu whitelisted domains, %zu exception rules, and %zu allowed IPs",
-          g_Whitelist.count, g_Blacklist.count, g_IpAllowlist.count);
-
     SERVICE_TABLE_ENTRY serviceTable[] = {
         {SERVICE_NAME, ServiceMain},
         {NULL, NULL}

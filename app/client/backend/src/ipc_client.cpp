@@ -155,6 +155,13 @@ static void write_ok(HANDLE pipe) {
     write_response_tlv(pipe, "OK", NULL, 0);
 }
 
+/** @brief Acknowledge a configuration setter only after its write succeeded. */
+static void write_save_result(HANDLE pipe, int status) {
+    if (status == 0) write_ok(pipe);
+    else write_error_tlv(pipe, "failed to save setting");
+}
+
+
 /** @brief Buffered reader borrowing a synchronous pipe; unread bytes occupy buf[pos..len). */
 typedef struct {
     HANDLE pipe;
@@ -435,7 +442,7 @@ static DWORD handle_client(LPVOID param) {
             client_name[0] ? client_name : "unknown",
             "127.0.0.1",
             daemon_ok ? "running" : "not_running",
-            "running",
+            backend_startup_complete ? "running" : "starting",
             rev_str,
             pid_str,
             server_ok ? "running" : "not_running",
@@ -477,8 +484,7 @@ static DWORD handle_client(LPVOID param) {
         } else if (ServerRegister(args[0]) != 0) {
             write_error_tlv(pipe, "failed to register");
         } else {
-            SaveUserName(args[0]);
-            write_ok(pipe);
+            write_save_result(pipe, SaveUserName(args[0]));
         }
 
     } else if (strcmp(buffer, "CONNECT") == 0) {
@@ -527,13 +533,10 @@ static DWORD handle_client(LPVOID param) {
                 char local_ip[64] = {};
                 GetLocalIp(new_ip, local_ip, sizeof(local_ip));
                 if (local_ip[0] && strcmp(new_ip, local_ip) == 0) {
-                    SetServerIp(".");
-                    write_ok(pipe);
-                    return 0;
+                    new_ip = ".";
                 }
             }
-            SetServerIp(args[0]);
-            write_ok(pipe);
+            write_save_result(pipe, SetServerIp(new_ip));
         }
 
     } else if (strcmp(buffer, "GET_SERVER_ADDR") == 0) {
@@ -545,8 +548,7 @@ static DWORD handle_client(LPVOID param) {
         if (arg_count < 1 || !args[0] || strlen(args[0]) == 0) {
             write_error_tlv(pipe, "missing username");
         } else {
-            SaveUserName(args[0]);
-            write_ok(pipe);
+            write_save_result(pipe, SaveUserName(args[0]));
         }
 
     } else if (strcmp(buffer, "GET_USERNAME") == 0) {
@@ -562,8 +564,7 @@ static DWORD handle_client(LPVOID param) {
         if (arg_count < 1 || !args[0]) {
             write_error_tlv(pipe, "missing token");
         } else {
-            ini_set_string("client", "token", args[0]);
-            write_ok(pipe);
+            write_save_result(pipe, ini_set_string("client", "token", args[0]));
         }
 
     } else if (strcmp(buffer, "GET_TOKEN") == 0) {
@@ -600,10 +601,6 @@ static DWORD handle_client(LPVOID param) {
         {
             char response[8192] = {};
             int count = DiscoverServers(bcast_list, 42069, timeout_ms, response, sizeof(response));
-            if (count == 0) {
-                LOGF("[Discovery] UDP returned 0, trying TCP subnet scan...");
-                count = DiscoverServersTCP(response, sizeof(response), timeout_ms);
-            }
 
             if (count > 0) {
                 LOGF("[Discovery] local_ip='%s', first result: %s", local_ip, response);
@@ -657,8 +654,7 @@ static DWORD handle_client(LPVOID param) {
         if (arg_count < 1 || !args[0] || strlen(args[0]) == 0) {
             write_error_tlv(pipe, "missing port number");
         } else {
-            ini_set_string("server", "port", args[0]);
-            write_ok(pipe);
+            write_save_result(pipe, ini_set_string("server", "port", args[0]));
         }
 
     } else if (strcmp(buffer, "GET_SERVER_PORT") == 0) {
@@ -672,8 +668,7 @@ static DWORD handle_client(LPVOID param) {
         if (arg_count < 1 || !args[0]) {
             write_error_tlv(pipe, "missing value (0 or 1)");
         } else {
-            ini_set_string("discovery", "enabled", args[0]);
-            write_ok(pipe);
+            write_save_result(pipe, ini_set_string("discovery", "enabled", args[0]));
         }
 
     } else if (strcmp(buffer, "GET_DISCOVERY_ENABLED") == 0) {
@@ -685,8 +680,7 @@ static DWORD handle_client(LPVOID param) {
         if (arg_count < 1 || !args[0]) {
             write_error_tlv(pipe, "missing value (0 or 1)");
         } else {
-            ini_set_string("network", "auto", args[0]);
-            write_ok(pipe);
+            write_save_result(pipe, ini_set_string("network", "auto", args[0]));
         }
 
     } else if (strcmp(buffer, "GET_NETWORK_AUTO") == 0) {
@@ -701,8 +695,7 @@ static DWORD handle_client(LPVOID param) {
         if (arg_count < 1 || !args[0] || strlen(args[0]) == 0) {
             write_error_tlv(pipe, "missing gateway address");
         } else {
-            ini_set_string("network", "gateway", args[0]);
-            write_ok(pipe);
+            write_save_result(pipe, ini_set_string("network", "gateway", args[0]));
         }
 
     } else if (strcmp(buffer, "GET_NETWORK_GATEWAY") == 0) {
@@ -715,8 +708,7 @@ static DWORD handle_client(LPVOID param) {
         if (arg_count < 1 || !args[0] || strlen(args[0]) == 0) {
             write_error_tlv(pipe, "missing subnet mask");
         } else {
-            ini_set_string("network", "mask", args[0]);
-            write_ok(pipe);
+            write_save_result(pipe, ini_set_string("network", "mask", args[0]));
         }
 
     } else if (strcmp(buffer, "GET_NETWORK_MASK") == 0) {
@@ -760,8 +752,7 @@ static DWORD handle_client(LPVOID param) {
         if (arg_count < 1 || !args[0] || strlen(args[0]) == 0) {
             write_error_tlv(pipe, "missing server name");
         } else {
-            ini_set_string("server", "name", args[0]);
-            write_ok(pipe);
+            write_save_result(pipe, ini_set_string("server", "name", args[0]));
         }
 
     } else if (strcmp(buffer, "GET_SERVER_NAME") == 0) {
@@ -783,8 +774,8 @@ static DWORD handle_client(LPVOID param) {
             } else if (ServerChangeName(old_name, args[0]) != 0) {
                 write_error_tlv(pipe, "failed to change name");
             } else {
-                SaveUserName(args[0]);
-                write_ok(pipe);
+                if (SaveUserName(args[0]) == 0) write_ok(pipe);
+                else write_error_tlv(pipe, "name changed on server but local save failed");
             }
         }
 

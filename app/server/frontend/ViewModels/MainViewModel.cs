@@ -37,6 +37,7 @@ public class MainViewModel : ViewModelBase
     private readonly ServiceManager _serviceManager;
     private readonly ServerLogTailer _logTailer;
     private readonly DispatcherLogQueue<ServerLogEntry> _logUpdates;
+    private readonly WhitelistDocuments _whitelistDocuments;
     private readonly IWhitelistDialogService _whitelistDialog;
     private System.Timers.Timer? _refreshTimer;
     private System.Timers.Timer? _serviceStatusTimer;
@@ -174,6 +175,7 @@ public class MainViewModel : ViewModelBase
         _logTailer = new ServerLogTailer();
         _logTailer.EntriesRead += OnLogEntriesRead;
         _whitelistDialog = new WhitelistDialogService();
+        _whitelistDocuments = new WhitelistDocuments(_ipcService);
 
         ConnectedClients = new ObservableCollection<ConnectedClient>();
         PendingRegistrations = new ObservableCollection<PendingRegistration>();
@@ -1099,7 +1101,7 @@ public class MainViewModel : ViewModelBase
             {
                 if (_disposed || !IsConnected) return;
                 // Update in place to keep DataGrid rows stable (preserves context menu focus)
-                var toRemove = PendingRegistrations.Where(p => !pending.Any(n => n.Name == p.Name)).ToList();
+                var toRemove = PendingRegistrations.Where(p => !pending.Any(n => n.Name == p.Name && n.RegistrationId == p.RegistrationId)).ToList();
                 foreach (var p in toRemove)
                 {
                     p.PropertyChanged -= OnUserSelectionChanged;
@@ -1233,7 +1235,7 @@ public class MainViewModel : ViewModelBase
         ClearUserSelection(targets);
         foreach (var user in targets)
         {
-            var ok = await _ipcService.ApproveUserAsync(user.Name);
+            var ok = await _ipcService.ApproveUserAsync(user.Name, user.RegistrationId);
             AddLog(ok ? "INFO" : "ERROR", ok
                 ? $"Пользователь {user.Name} одобрен — токен будет доставлен клиенту автоматически"
                 : $"Ошибка одобрения {user.Name}");
@@ -1281,7 +1283,7 @@ public class MainViewModel : ViewModelBase
         ClearUserSelection(targets);
         foreach (var user in targets)
         {
-            var ok = await _ipcService.RejectUserAsync(user.Name);
+            var ok = await _ipcService.RejectUserAsync(user.Name, user.RegistrationId);
             AddLog(ok ? "INFO" : "ERROR", ok ? $"Пользователь {user.Name} отклонен" : $"Ошибка отклонения {user.Name}");
         }
         await RefreshPendingAsync();
@@ -1573,61 +1575,30 @@ public class MainViewModel : ViewModelBase
 
     private Task OpenCreateWhitelistAsync() => ShowWhitelistEditorAsync();
 
-    private async Task OpenEditWhitelistAsync(WhitelistInfo? whitelist)
-    {
-        if (whitelist == null) return;
+    private Task OpenEditWhitelistAsync(WhitelistInfo? whitelist) =>
+        whitelist == null ? Task.CompletedTask : ShowWhitelistEditorAsync(whitelist.Name);
 
-        List<string> initialEntries;
-        try
-        {
-            initialEntries = await _ipcService.GetWhitelistEntriesAsync(whitelist.Name);
-        }
-        catch
-        {
-            initialEntries = new List<string>();
-        }
-
-        await ShowWhitelistEditorAsync(whitelist.Name, initialEntries);
-    }
-
-    private async Task ShowWhitelistEditorAsync(string? initialName = null, List<string>? initialEntries = null)
+    private async Task ShowWhitelistEditorAsync(string? name = null)
     {
         if (_openingWhitelistEditor) return;
         _openingWhitelistEditor = true;
         CommandManager.InvalidateRequerySuggested();
-        var savedName = initialName;
-        var temporary = initialName == null && ShowTemporaryWhitelists;
         try
         {
-            await _whitelistDialog.ShowDialogAsync(
-                initialName == null ? WhitelistDialogMode.Create : WhitelistDialogMode.Edit,
-                async result =>
+            await _whitelistDocuments.OpenAsync(_whitelistDialog, name, ShowTemporaryWhitelists,
+                async (previous, current) =>
                 {
-                    var ok = true;
-                    if (savedName == null)
-                    {
-                        if (temporary)
-                        {
-                            await _ipcService.TemporaryWhitelistCommandAsync("CREATE_TEMPORARY_WHITELIST", result.Name, "900", "0");
-                        }
-                        else ok = await _ipcService.CreateWhitelistAsync(result.Name);
-                        if (ok) savedName = result.Name;
-                    }
-                    else if (savedName != result.Name)
-                    {
-                        ok = await _ipcService.RenameWhitelistAsync(savedName, result.Name);
-                        if (ok)
-                        {
-                            _whitelistActivation.Rename(savedName, result.Name);
-                            savedName = result.Name;
-                        }
-                    }
-
-                    if (ok) ok = await _ipcService.SaveWhitelistAsync(result.Name, result.Entries);
-                    AddLog(ok ? "INFO" : "ERROR", ok ? $"Список {result.Name} сохранен" : $"Ошибка сохранения списка {result.Name}");
+                    if (previous != null && previous != current)
+                        _whitelistActivation.Rename(previous, current);
+                    AddLog("INFO", $"Список {current} сохранен");
                     await RefreshWhitelistsAsync();
-                    return ok;
-                }, initialName, initialEntries);
+                });
+        }
+        catch (Exception ex)
+        {
+            AddLog("ERROR", $"Ошибка открытия списка: {ex.Message}");
+            MessageDialog.Show($"Не удалось открыть список.\n{ex.Message}", "Редактирование списка",
+                MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -1743,21 +1714,9 @@ public class MainViewModel : ViewModelBase
                 errors.Add($"{name}: список с таким именем уже существует");
                 return;
             }
-            var ok = true;
-            if (temporary)
-                await _ipcService.TemporaryWhitelistCommandAsync("CREATE_TEMPORARY_WHITELIST", name, "900", "0");
-            else ok = await _ipcService.CreateWhitelistAsync(name);
-            if (ok && entries.Count > 0)
-            {
-                ok = await _ipcService.SaveWhitelistAsync(name, entries);
-            }
-            if (ok)
-            {
-                imported.Add(name);
-                existingNames.Add(name);
-            }
-            else
-                errors.Add($"{name}: не удалось создать список");
+            await _ipcService.CommitWhitelistAsync(null, name, temporary, entries);
+            imported.Add(name);
+            existingNames.Add(name);
         }
         catch (Exception ex)
         {
@@ -1790,20 +1749,7 @@ public class MainViewModel : ViewModelBase
 
         try
         {
-            var lines = new List<string>();
-
-            foreach (var wl in selected)
-            {
-                lines.Add($"# Whitelist: {wl.Name}");
-                var entries = await _ipcService.GetWhitelistEntriesAsync(wl.Name);
-                foreach (var entry in entries)
-                {
-                    lines.Add(entry);
-                }
-                lines.Add("");
-            }
-
-            File.WriteAllLines(dialog.FileName, lines);
+            await _whitelistDocuments.ExportAsync(dialog.FileName, selected.Select(wl => wl.Name));
             AddLog("INFO", $"Экспортировано списков: {selected.Count} в {dialog.FileName}");
         }
         catch (Exception ex)

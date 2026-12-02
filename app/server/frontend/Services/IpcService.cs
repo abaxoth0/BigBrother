@@ -17,10 +17,15 @@ public class IpcService : IDisposable
 
     public IpcService() : this(PipeName) { }
 
-    internal IpcService(string pipeName)
+    internal IpcService(string pipeName, int commandTimeoutMs = 10000)
     {
         _pipeName = pipeName;
+        _commandTimeout = TimeSpan.FromMilliseconds(commandTimeoutMs);
+        _closed = _lifetime.Token;
     }
+    private readonly TimeSpan _commandTimeout;
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly CancellationToken _closed;
     private NamedPipeClientStream? _pipe;
     private bool _isConnected;
     private string _lastError = "";
@@ -38,7 +43,7 @@ public class IpcService : IDisposable
 
     public void StartEventSubscription()
     {
-        if (_eventSubCts != null) return;
+        if (_closed.IsCancellationRequested || _eventSubCts != null) return;
         _eventSubCts = new CancellationTokenSource();
         _ = SubscribeLoopAsync(_eventSubCts.Token);
     }
@@ -59,42 +64,35 @@ public class IpcService : IDisposable
         {
             try
             {
-                using var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut);
-                // Non-blocking probe: fails instantly when the server is not running
-                // (a timed ConnectAsync busy-waits for the full timeout, burning CPU).
-                await pipe.ConnectAsync(0, ct);
-                var writer = new StreamWriter(pipe) { AutoFlush = true };
-                var reader = new StreamReader(pipe);
-
-                // SUBSCRIBE\n\n (no username needed)
-                await writer.WriteAsync("SUBSCRIBE\n\n").ConfigureAwait(false);
-                await writer.FlushAsync().ConfigureAwait(false);
-
-                var status = await reader.ReadLineAsync(ct).ConfigureAwait(false);
-                if (status != "OK")
+                using var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+                await pipe.ConnectAsync(0, ct).ConfigureAwait(false);
+                var reader = new FrameReader(pipe);
+                using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 {
-                    await Task.Delay(1000, ct).ConfigureAwait(false);
-                    continue;
+                    handshake.CancelAfter(_commandTimeout);
+                    await pipe.WriteAsync("SUBSCRIBE\n\n"u8.ToArray(), handshake.Token).ConfigureAwait(false);
+                    if (await reader.LineAsync(16, handshake.Token) != "OK" ||
+                        await reader.LineAsync(0, handshake.Token) != "")
+                        throw new InvalidDataException("Invalid subscription response");
                 }
-                // consume empty line terminator
-                await reader.ReadLineAsync(ct).ConfigureAwait(false);
 
-                // Subscribed — signal UI to refresh once (covers reconnects)
                 Resubscribed?.Invoke();
-
-                while (!ct.IsCancellationRequested)
+                while (await reader.LineAsync(16, ct) == "EVENT")
                 {
-                    var line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
-                    if (line == null) break; // pipe closed
-                    if (line == "EVENT")
+                    using var frame = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    frame.CancelAfter(_commandTimeout);
+                    var fields = await reader.FieldsAsync(frame.Token);
+                    if (fields.Count == 0) throw new InvalidDataException("Missing event type");
+                    var data = new Dictionary<string, string>();
+                    foreach (var field in fields.Skip(1))
                     {
-                        var ev = ReadEvent(reader, ct);
-                        if (ev != null)
-                            EventReceived?.Invoke(ev.Value.type, ev.Value.data);
+                        var index = field.IndexOf('=');
+                        if (index > 0) data[field[..index]] = field[(index + 1)..];
                     }
+                    EventReceived?.Invoke(fields[0], data);
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 return;
             }
@@ -110,182 +108,134 @@ public class IpcService : IDisposable
         }
     }
 
-    /// <summary>Reads a single event pushed by the server, or null if the connection closed.</summary>
-    private (string type, Dictionary<string, string> data)? ReadEvent(StreamReader reader, CancellationToken ct)
+    private const int MaxFrameBytes = 16 * 1024 * 1024;
+    private const int MaxValueBytes = 4 * 1024 * 1024 - 1;
+    private const int MaxFields = 65536;
+
+    private sealed class FrameReader(Stream stream)
     {
-        var lenLine = reader.ReadLine();
-        if (lenLine == null) return null;
-        if (!int.TryParse(lenLine, out var typeLen) || typeLen < 0) return null;
+        private readonly StreamReader _reader = new(stream, new UTF8Encoding(false, true), true, leaveOpen: true);
+        private readonly char[] _buffer = new char[4096];
+        private int _position;
+        private int _count;
 
-        var type = reader.ReadLine();
-        if (type == null || Encoding.UTF8.GetByteCount(type) != typeLen) return null;
-
-        var data = new Dictionary<string, string>();
-        while (true)
+        public async ValueTask<string> LineAsync(int limit, CancellationToken token)
         {
-            var l = reader.ReadLine();
-            if (l == null) return null;
-            if (l.Length == 0) break; // empty line terminates event
-
-            if (!int.TryParse(l, out var dataLen) || dataLen < 0) return null;
-            var kv = reader.ReadLine();
-            if (kv == null || Encoding.UTF8.GetByteCount(kv) != dataLen) return null;
-
-            var idx = kv.IndexOf('=');
-            if (idx > 0)
-                data[kv.Substring(0, idx)] = kv.Substring(idx + 1);
+            var line = new StringBuilder();
+            while (true)
+            {
+                if (_position == _count)
+                {
+                    _count = await _reader.ReadAsync(_buffer.AsMemory(), token).ConfigureAwait(false);
+                    _position = 0;
+                    if (_count == 0) throw new EndOfStreamException();
+                }
+                var end = Array.IndexOf(_buffer, '\n', _position, _count - _position);
+                var length = (end < 0 ? _count : end) - _position;
+                if (line.Length + length > limit + 1)
+                    throw new InvalidDataException("Pipe response line exceeds its limit");
+                line.Append(_buffer, _position, length);
+                _position += length;
+                if (end < 0) continue;
+                _position++;
+                if (line.Length > 0 && line[^1] == '\r') line.Length--;
+                if (line.Length > limit) throw new InvalidDataException("Pipe response line exceeds its limit");
+                return line.ToString();
+            }
         }
 
-        return (type, data);
+        public async Task<List<string>> FieldsAsync(CancellationToken token)
+        {
+            var remaining = MaxFrameBytes;
+            var fields = new List<string>();
+            while (true)
+            {
+                string header = await LineAsync(10, token).ConfigureAwait(false);
+                if (header.Length == 0) return fields;
+                if (fields.Count >= MaxFields || !int.TryParse(header, out int length) ||
+                    length < 0 || length > MaxValueBytes || length > remaining)
+                    throw new InvalidDataException("Invalid pipe response length");
+                string value = await LineAsync(length, token).ConfigureAwait(false);
+                if (Encoding.UTF8.GetByteCount(value) != length)
+                    throw new InvalidDataException("Incomplete pipe response");
+                remaining -= length;
+                fields.Add(value);
+            }
+        }
     }
 
     public async Task<bool> ConnectAsync(int timeoutMs = 1000)
     {
-        // IMPORTANT: use a non-blocking probe (ConnectAsync(0)). When the pipe
-        // server is absent, a timed ConnectAsync busy-waits (SpinWait) for the
-        // full timeout, burning CPU on every retry while the service is down.
-        try
+        Disconnect();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_closed);
+        timeout.CancelAfter(timeoutMs);
+        for (int attempt = 0; attempt < MaxRetries; attempt++)
         {
-            if (_pipe != null)
+            try
             {
-                try { _pipe.Dispose(); } catch { }
-                _pipe = null;
-                _isConnected = false;
+                var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+                _pipe = pipe;
+                await pipe.ConnectAsync(0, timeout.Token).ConfigureAwait(false);
+                timeout.Token.ThrowIfCancellationRequested();
+                _isConnected = true;
+                _lastError = "";
+                return true;
             }
-
-            for (int attempt = 0; attempt < MaxRetries; attempt++)
+            catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException or UnauthorizedAccessException)
             {
-                try
-                {
-                    _pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut);
-                    await _pipe.ConnectAsync(0);
-                    _isConnected = true;
-                    _lastError = "";
-                    return true;
-                }
-                catch (TimeoutException)
-                {
-                    // Server not running — fail fast instead of busy-waiting.
-                    _isConnected = false;
-                    if (_pipe != null)
-                    {
-                        try { _pipe.Dispose(); } catch { }
-                        _pipe = null;
-                    }
-                    if (attempt < MaxRetries - 1)
-                    {
-                        await Task.Delay(50 * (attempt + 1));
-                    }
-                }
-                catch (Exception)
-                {
-                    _isConnected = false;
-                    if (_pipe != null)
-                    {
-                        try { _pipe.Dispose(); } catch { }
-                        _pipe = null;
-                    }
-
-                    if (attempt < MaxRetries - 1)
-                    {
-                        await Task.Delay(50 * (attempt + 1));
-                    }
-                }
+                Disconnect();
+                _lastError = ex.Message;
+                if (timeout.IsCancellationRequested || attempt + 1 == MaxRetries) return false;
+                await Task.Delay(50 * (attempt + 1), timeout.Token).ConfigureAwait(false);
             }
-
-            _lastError = "Failed to connect after " + MaxRetries + " attempts";
-            return false;
         }
-        finally { }
+        return false;
     }
 
     private void Disconnect()
     {
-        try
-        {
-            if (_pipe != null)
-            {
-                _pipe.Flush();
-                _pipe.Close();
-                _pipe.Dispose();
-            }
-        }
-        catch { }
-        finally
-        {
-            _pipe = null;
-            _isConnected = false;
-        }
+        Interlocked.Exchange(ref _pipe, null)?.Dispose();
+        _isConnected = false;
     }
 
-    private (string status, List<string> data) SendCommand(string cmd, params string[] args)
+    private async Task<(string status, List<string> data)> SendCommandAsync(string cmd, params string[] args)
     {
-        if (_pipe == null || !_isConnected)
+        var pipe = _pipe;
+        if (pipe == null || !_isConnected)
         {
             _lastError = "Not connected";
-            return ("", new List<string>());
+            return ("", []);
         }
-
         try
         {
-            var writer = new StreamWriter(_pipe) { AutoFlush = true };
-            var reader = new StreamReader(_pipe);
-
-            // Write TLV request: command\n<byte_len>\n<arg>\n...\n (empty line terminates)
-            // Use Write() with explicit \n to avoid \r\n on Windows
-            // Length is UTF-8 byte count to match Go's len() (protocol.go)
-            writer.Write(cmd + "\n");
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_closed);
+            timeout.CancelAfter(_commandTimeout);
+            var token = timeout.Token;
+            var request = new StringBuilder(cmd).Append('\n');
+            var remaining = MaxFrameBytes;
+            if (args.Length > MaxFields) throw new InvalidDataException("Too many request fields");
             foreach (var arg in args)
             {
-                writer.Write(Encoding.UTF8.GetByteCount(arg) + "\n");
-                writer.Write(arg + "\n");
+                var size = Encoding.UTF8.GetByteCount(arg);
+                if (size > MaxValueBytes || size > remaining || arg.Contains('\n'))
+                    throw new InvalidDataException("Invalid pipe request field");
+                remaining -= size;
+                request.Append(size).Append('\n').Append(arg).Append('\n');
             }
-            writer.Write("\n"); // empty line terminates request
-
-            // Read response: status\n[TLV data...\n] (empty line terminates)
-            var status = reader.ReadLine();
-            if (string.IsNullOrEmpty(status)) return ("", new List<string>());
-
-            var data = new List<string>();
-            if (status == "OK")
-            {
-                // Read TLV data until empty line
-                while (true)
-                {
-                    var lenLine = reader.ReadLine();
-                    if (lenLine == null) throw new EndOfStreamException();
-                    if (lenLine.Length == 0) break;
-
-                    if (!int.TryParse(lenLine, out int len) || len < 0)
-                    {
-                        throw new InvalidDataException("Некорректная длина ответа сервера");
-                    }
-
-                    var value = reader.ReadLine();
-                    if (value == null || Encoding.UTF8.GetByteCount(value) != len)
-                        throw new InvalidDataException("Неполный ответ сервера");
-
-                    data.Add(value);
-                }
-            }
-            else if (status == "ERROR")
-            {
-                // Read error message as TLV
-                var lenLine = reader.ReadLine();
-                if (!string.IsNullOrEmpty(lenLine) && int.TryParse(lenLine, out int len))
-                {
-                    var errorMsg = reader.ReadLine();
-                    _lastError = errorMsg ?? "Unknown error";
-                }
-            }
-
-            return (status, data);
+            request.Append('\n');
+            await pipe.WriteAsync(Encoding.UTF8.GetBytes(request.ToString()), token).ConfigureAwait(false);
+            var reader = new FrameReader(pipe);
+            var status = await reader.LineAsync(16, token).ConfigureAwait(false);
+            if (status is not ("OK" or "ERROR")) throw new InvalidDataException("Invalid pipe response");
+            var fields = await reader.FieldsAsync(token).ConfigureAwait(false);
+            if (status == "ERROR") _lastError = fields.FirstOrDefault() ?? "Server error";
+            return (status, fields);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidDataException or DecoderFallbackException or ObjectDisposedException)
         {
             _lastError = ex.Message;
-            _isConnected = false;
-            return ("", new List<string>());
+            Disconnect();
+            return ("", []);
         }
     }
 
@@ -301,17 +251,17 @@ public class IpcService : IDisposable
             using var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
             await pipe.ConnectAsync(0, ct).ConfigureAwait(false);
             using var writer = new StreamWriter(pipe, leaveOpen: true);
-            using var reader = new StreamReader(pipe, leaveOpen: true);
+            var reader = new FrameReader(pipe);
             await writer.WriteAsync("GET_SERVER_STATUS\n\n".AsMemory(), ct).ConfigureAwait(false);
             await writer.FlushAsync(ct).ConfigureAwait(false);
-            if (await reader.ReadLineAsync(ct).ConfigureAwait(false) != "OK") return status;
+            if (await reader.LineAsync(16, ct).ConfigureAwait(false) != "OK") return status;
 
-            var lengthLine = await reader.ReadLineAsync(ct).ConfigureAwait(false);
+            var lengthLine = await reader.LineAsync(10, ct).ConfigureAwait(false);
             if (!int.TryParse(lengthLine, out int length) || length <= 0 || length > 65536)
                 return status;
-            var value = await reader.ReadLineAsync(ct).ConfigureAwait(false);
+            var value = await reader.LineAsync(length, ct).ConfigureAwait(false);
             if (value == null || Encoding.UTF8.GetByteCount(value) != length ||
-                await reader.ReadLineAsync(ct).ConfigureAwait(false) != "")
+                await reader.LineAsync(0, ct).ConfigureAwait(false) != "")
                 return status;
 
             var parts = value.Split(':');
@@ -327,7 +277,7 @@ public class IpcService : IDisposable
             status.PendingCount = pending;
             status.FiltrationEnabled = parts[7] == "1";
         }
-        catch (Exception ex) when (ex is IOException || ex is TimeoutException || ex is OperationCanceledException)
+        catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException or InvalidDataException or DecoderFallbackException)
         {
             // An absent, stalled, or closed pipe means the backend is unavailable.
         }
@@ -338,7 +288,7 @@ public class IpcService : IDisposable
     {
         var clients = new List<ConnectedClient>();
 
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync())
@@ -348,7 +298,7 @@ public class IpcService : IDisposable
 
             try
             {
-                var (status, data) = SendCommand("GET_CLIENTS_DETAILS");
+                var (status, data) = await SendCommandAsync("GET_CLIENTS_DETAILS");
                 if (status != "OK" || data.Count != 1) throw new IOException("Не удалось загрузить клиентов");
                 clients = JsonSerializer.Deserialize<List<ConnectedClient>>(data[0],
                     new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
@@ -371,13 +321,13 @@ public class IpcService : IDisposable
 
     public async Task<List<ConnectedClient>> GetRegisteredUsersAsync()
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) throw new IOException(_lastError);
             try
             {
-                var (status, data) = SendCommand("GET_REGISTERED_USERS");
+                var (status, data) = await SendCommandAsync("GET_REGISTERED_USERS");
                 if (status != "OK" || data.Count != 1) throw new IOException("Не удалось загрузить всех пользователей");
                 return JsonSerializer.Deserialize<List<ConnectedClient>>(data[0],
                     new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
@@ -392,7 +342,7 @@ public class IpcService : IDisposable
     {
         var pending = new List<PendingRegistration>();
 
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync())
@@ -402,7 +352,21 @@ public class IpcService : IDisposable
 
             try
             {
-                var (status, data) = SendCommand("GET_PENDING");
+                var (status, data) = await SendCommandAsync("GET_PENDING", "registration-ids");
+                if (status == "OK" && data.FirstOrDefault() == "registration-ids")
+                {
+                    if ((data.Count - 1) % 4 != 0) throw new InvalidDataException("Incomplete registration details");
+                    for (int i = 1; i < data.Count; i += 4)
+                    {
+                        pending.Add(new PendingRegistration
+                        {
+                            Name = data[i], Address = data[i + 1],
+                            CreatedAt = DateTimeOffset.FromUnixTimeSeconds(long.Parse(data[i + 2])).LocalDateTime,
+                            RegistrationId = data[i + 3]
+                        });
+                    }
+                    return pending;
+                }
                 if (status == "OK")
                 {
                     foreach (var line in data)
@@ -437,15 +401,15 @@ public class IpcService : IDisposable
         return pending;
     }
 
-    public async Task<bool> ApproveUserAsync(string name)
+    public async Task<bool> ApproveUserAsync(string name, string? registrationId = null)
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) return false;
             try
             {
-                var (status, _) = SendCommand("APPROVE", name);
+                var (status, _) = await SendCommandAsync("APPROVE", registrationId == null ? [name] : [name, registrationId]);
                 return status == "OK";
             }
             finally
@@ -461,13 +425,13 @@ public class IpcService : IDisposable
 
     public async Task<string> GetUserTokenAsync(string name)
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) return "";
             try
             {
-                var (status, data) = SendCommand("GET_USER_TOKEN", name);
+                var (status, data) = await SendCommandAsync("GET_USER_TOKEN", name);
                 return status == "OK" && data.Count > 0 ? data[0] : "";
             }
             finally
@@ -483,13 +447,13 @@ public class IpcService : IDisposable
 
     public async Task<string> RegenerateUserTokenAsync(string name)
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) return "";
             try
             {
-                var (status, data) = SendCommand("REGENERATE_TOKEN", name);
+                var (status, data) = await SendCommandAsync("REGENERATE_TOKEN", name);
                 return status == "OK" && data.Count > 0 ? data[0] : "";
             }
             finally
@@ -503,15 +467,15 @@ public class IpcService : IDisposable
         }
     }
 
-    public async Task<bool> RejectUserAsync(string name)
+    public async Task<bool> RejectUserAsync(string name, string? registrationId = null)
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) return false;
             try
             {
-                var (status, _) = SendCommand("REJECT", name);
+                var (status, _) = await SendCommandAsync("REJECT", registrationId == null ? [name] : [name, registrationId]);
                 return status == "OK";
             }
             finally
@@ -527,13 +491,13 @@ public class IpcService : IDisposable
 
     public async Task<bool> DisconnectUserAsync(string name)
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) return false;
             try
             {
-                var (status, _) = SendCommand("DISCONNECT", name);
+                var (status, _) = await SendCommandAsync("DISCONNECT", name);
                 return status == "OK";
             }
             finally
@@ -549,13 +513,13 @@ public class IpcService : IDisposable
 
     public async Task SetClientIpv6BlockAsync(string name, bool enabled)
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) throw new IOException(_lastError);
             try
             {
-                var (status, _) = await Task.Run(() => SendCommand("SET_CLIENT_IPV6_BLOCK", name, enabled ? "1" : "0"));
+                var (status, _) = await SendCommandAsync("SET_CLIENT_IPV6_BLOCK", name, enabled ? "1" : "0");
                 if (status != "OK") throw new IOException(string.IsNullOrEmpty(_lastError)
                     ? "Не удалось изменить блокировку IPv6" : _lastError);
             }
@@ -566,9 +530,7 @@ public class IpcService : IDisposable
 
     public async Task<List<WhitelistInfo>> GetWhitelistsAsync()
     {
-        var whitelists = new List<WhitelistInfo>();
-
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync())
@@ -578,18 +540,19 @@ public class IpcService : IDisposable
 
             try
             {
-                var (status, data) = SendCommand("GET_WHITELISTS_DETAILS");
+                var (status, data) = await SendCommandAsync("GET_WHITELISTS_DETAILS");
                 if (status != "OK" || data.Count != 1) throw new IOException("Не удалось загрузить белые списки");
                 var rows = JsonSerializer.Deserialize<List<WhitelistInfo>>(data[0],
                     new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new();
-                foreach (var row in rows) row.UpdateTimer(row.Temporary, row.IsActive);
                 foreach (var row in rows)
                 {
-                    var (entriesStatus, entries) = SendCommand("GET_WHITELIST", row.Name);
+                    row.UpdateTimer(row.Temporary, row.IsActive);
+                    if (row.HasEntryCount) continue;
+                    var (entriesStatus, entries) = await SendCommandAsync("GET_WHITELIST", row.Name);
                     if (entriesStatus != "OK") throw new IOException($"Не удалось загрузить записи списка «{row.Name}»");
                     row.EntryCount = WhitelistRules.Analyze(string.Join("\n", entries)).Rules.Count;
-                    whitelists.Add(row);
                 }
+                return rows;
             }
             finally
             {
@@ -600,8 +563,6 @@ public class IpcService : IDisposable
         {
             _connectionLock.Release();
         }
-
-        return whitelists;
     }
 
     public async Task<List<WhitelistPreset>> GetWhitelistPresetsAsync()
@@ -618,20 +579,20 @@ public class IpcService : IDisposable
 
     public Task LoadWhitelistPresetAsync(string name) => PolicyCommandAsync("LOAD_WHITELIST_PRESET", name);
     public Task DeleteWhitelistPresetAsync(string name) => PolicyCommandAsync("DELETE_WHITELIST_PRESET", name);
-    public Task<List<string>> GetWhitelistPreviewEntriesAsync(string name) => PolicyCommandAsync("GET_WHITELIST", name);
+    public Task<List<string>> GetWhitelistPreviewEntriesAsync(string name) => GetWhitelistEntriesAsync(name);
 
     public Task<List<string>> GetProcessBlacklistAsync() => PolicyCommandAsync("GET_PROCESS_BLACKLIST");
     public Task SaveProcessBlacklistAsync(string[] lines) => PolicyCommandAsync("SAVE_PROCESS_BLACKLIST", lines);
 
     private async Task<List<string>> PolicyCommandAsync(string command, params string[] args)
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) throw new IOException(_lastError);
             try
             {
-                var (status, data) = await Task.Run(() => SendCommand(command, args));
+                var (status, data) = await SendCommandAsync(command, args);
                 if (status != "OK") throw new IOException(string.IsNullOrEmpty(_lastError) ? "Не удалось выполнить команду сервера" : _lastError);
                 return data;
             }
@@ -642,13 +603,13 @@ public class IpcService : IDisposable
 
     public async Task<List<string>> TemporaryWhitelistCommandAsync(string command, params string[] args)
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) throw new IOException(_lastError);
             try
             {
-                var (status, data) = await Task.Run(() => SendCommand(command, args));
+                var (status, data) = await SendCommandAsync(command, args);
                 if (status != "OK") throw new IOException(string.IsNullOrEmpty(_lastError) ? "Не удалось изменить временный список" : _lastError);
                 return data;
             }
@@ -657,48 +618,36 @@ public class IpcService : IDisposable
         finally { _connectionLock.Release(); }
     }
 
-    public async Task<List<string>> GetWhitelistEntriesAsync(string whitelistName)
-    {
-        var entries = new List<string>();
+    public Task<List<string>> GetWhitelistEntriesAsync(string name) => PolicyCommandAsync("GET_WHITELIST", name);
 
-        await _connectionLock.WaitAsync();
+    public async Task CommitWhitelistAsync(string? originalName, string name, bool temporary, IEnumerable<string> entries)
+    {
+        if (originalName == name)
+        {
+            await PolicyCommandAsync("SAVE_WHITELIST", new[] { name }.Concat(entries).ToArray());
+            return;
+        }
+
+        var mode = originalName != null ? "edit" : temporary ? "temporary" : "create";
         try
         {
-            if (!await ConnectAsync())
-            {
-                return entries;
-            }
-
-            try
-            {
-                var (status, data) = SendCommand("GET_WHITELIST", whitelistName);
-                if (status == "OK")
-                {
-                    entries.AddRange(data);
-                }
-            }
-            finally
-            {
-                Disconnect();
-            }
+            await PolicyCommandAsync("EDIT_WHITELIST", new[] { mode, originalName ?? "", name }.Concat(entries).ToArray());
         }
-        finally
+        catch (IOException ex) when (ex.Message == "unknown command: EDIT_WHITELIST")
         {
-            _connectionLock.Release();
+            throw new IOException("Для создания или переименования списка обновите службу сервера.", ex);
         }
-
-        return entries;
     }
 
     public async Task<List<ComposedWhitelistEntry>> GetComposedWhitelistAsync()
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) throw new IOException(_lastError);
             try
             {
-                var (status, data) = SendCommand("GET_COMPOSED_WHITELIST_DETAILS");
+                var (status, data) = await SendCommandAsync("GET_COMPOSED_WHITELIST_DETAILS");
                 if (status != "OK" || data.Count != 1) throw new IOException("Не удалось загрузить общий белый список");
                 return JsonSerializer.Deserialize<List<ComposedWhitelistEntry>>(data[0],
                     new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new();
@@ -716,13 +665,13 @@ public class IpcService : IDisposable
 
     public async Task<bool> CreateWhitelistAsync(string name)
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) return false;
             try
             {
-                var (status, _) = SendCommand("CREATE_WHITELIST", name);
+                var (status, _) = await SendCommandAsync("CREATE_WHITELIST", name);
                 return status == "OK";
             }
             finally
@@ -738,13 +687,13 @@ public class IpcService : IDisposable
 
     public async Task<bool> DeleteWhitelistAsync(string name)
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) return false;
             try
             {
-                var (status, _) = SendCommand("DELETE_WHITELIST", name);
+                var (status, _) = await SendCommandAsync("DELETE_WHITELIST", name);
                 return status == "OK";
             }
             finally
@@ -760,13 +709,13 @@ public class IpcService : IDisposable
 
     public async Task<bool> SyncWhitelistsAsync()
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) return false;
             try
             {
-                var (status, _) = SendCommand("SYNC_WHITELISTS");
+                var (status, _) = await SendCommandAsync("SYNC_WHITELISTS");
                 return status == "OK";
             }
             finally
@@ -782,13 +731,13 @@ public class IpcService : IDisposable
 
     public async Task<bool> SetWhitelistsActiveAsync(IReadOnlyDictionary<string, bool> states)
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) return false;
             try
             {
-                var (status, _) = SendCommand("SET_WHITELISTS_ACTIVE",
+                var (status, _) = await SendCommandAsync("SET_WHITELISTS_ACTIVE",
                     states.SelectMany(pair => new[] { pair.Key, pair.Value ? "1" : "0" }).ToArray());
                 return status == "OK";
             }
@@ -807,13 +756,13 @@ public class IpcService : IDisposable
     {
         var args = new List<string> { name };
         args.AddRange(entries.Where(e => !string.IsNullOrWhiteSpace(e)));
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) return false;
             try
             {
-                var (status, _) = SendCommand("SAVE_WHITELIST", args.ToArray());
+                var (status, _) = await SendCommandAsync("SAVE_WHITELIST", args.ToArray());
                 return status == "OK";
             }
             finally
@@ -829,13 +778,13 @@ public class IpcService : IDisposable
 
     public async Task<bool> RenameWhitelistAsync(string oldName, string newName)
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) return false;
             try
             {
-                var (status, _) = SendCommand("RENAME_WHITELIST", oldName, newName);
+                var (status, _) = await SendCommandAsync("RENAME_WHITELIST", oldName, newName);
                 return status == "OK";
             }
             finally
@@ -851,15 +800,15 @@ public class IpcService : IDisposable
 
     public async Task<string> ClientUpdateAsync(string? metadata = null, bool bundle = false)
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) throw new IOException("Нет соединения с сервером.");
             try
             {
-                var (status, data) = await Task.Run(() => metadata == null
-                    ? SendCommand("GET_CLIENT_UPDATE")
-                    : SendCommand(bundle ? "SET_CLIENT_UPDATE_BUNDLE" : "SET_CLIENT_UPDATE", metadata));
+                var (status, data) = metadata == null
+                    ? await SendCommandAsync("GET_CLIENT_UPDATE")
+                    : await SendCommandAsync(bundle ? "SET_CLIENT_UPDATE_BUNDLE" : "SET_CLIENT_UPDATE", metadata);
                 if (status != "OK") throw new IOException(data.FirstOrDefault() ?? "Не удалось изменить обновление клиентов.");
                 return data.FirstOrDefault() ?? "";
             }
@@ -870,13 +819,13 @@ public class IpcService : IDisposable
 
     public async Task<string> GetServerPortAsync()
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) return "";
             try
             {
-                var (status, data) = SendCommand("GET_SERVER_PORT");
+                var (status, data) = await SendCommandAsync("GET_SERVER_PORT");
                 return status == "OK" && data.Count > 0 ? data[0] : "1984";
             }
             finally
@@ -892,13 +841,13 @@ public class IpcService : IDisposable
 
     public async Task<bool> SetServerPortAsync(string port)
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) return false;
             try
             {
-                var (status, _) = SendCommand("SET_SERVER_PORT", port);
+                var (status, _) = await SendCommandAsync("SET_SERVER_PORT", port);
                 return status == "OK";
             }
             finally
@@ -914,13 +863,13 @@ public class IpcService : IDisposable
 
     public async Task<List<WhitelistConflict>> GetWhitelistConflictsAsync()
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) throw new IOException(_lastError);
             try
             {
-                var (status, data) = SendCommand("GET_WHITELIST_CONFLICTS");
+                var (status, data) = await SendCommandAsync("GET_WHITELIST_CONFLICTS");
                 if (status != "OK" || data.Count != 1) throw new IOException("Не удалось загрузить конфликты списков");
                 return JsonSerializer.Deserialize<List<WhitelistConflict>>(data[0],
                     new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new();
@@ -938,13 +887,13 @@ public class IpcService : IDisposable
 
     public async Task<string> GetServerNameAsync()
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) return "";
             try
             {
-                var (status, data) = SendCommand("GET_SERVER_NAME");
+                var (status, data) = await SendCommandAsync("GET_SERVER_NAME");
                 return status == "OK" && data.Count > 0 ? data[0] : "";
             }
             finally
@@ -960,13 +909,13 @@ public class IpcService : IDisposable
 
     public async Task<bool> SetServerNameAsync(string name)
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) return false;
             try
             {
-                var (status, _) = SendCommand("SET_SERVER_NAME", name);
+                var (status, _) = await SendCommandAsync("SET_SERVER_NAME", name);
                 return status == "OK";
             }
             finally
@@ -982,13 +931,13 @@ public class IpcService : IDisposable
 
     public async Task<string> GetLogPathAsync()
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) return "";
             try
             {
-                var (status, data) = SendCommand("GET_LOG_PATH");
+                var (status, data) = await SendCommandAsync("GET_LOG_PATH");
                 return status == "OK" && data.Count > 0 ? data[0] : "";
             }
             finally
@@ -1022,13 +971,13 @@ public class IpcService : IDisposable
 
     public async Task<bool?> GetFirewallPublicAsync()
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) return null;
             try
             {
-                var (status, data) = SendCommand("GET_FIREWALL_PUBLIC");
+                var (status, data) = await SendCommandAsync("GET_FIREWALL_PUBLIC");
                 return status == "OK" && data.Count > 0 && (data[0] == "0" || data[0] == "1")
                     ? data[0] == "1" : null;
             }
@@ -1045,13 +994,13 @@ public class IpcService : IDisposable
 
     public async Task<bool> SetFirewallPublicAsync(bool enabled)
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) return false;
             try
             {
-                var (status, _) = SendCommand("SET_FIREWALL_PUBLIC", enabled ? "1" : "0");
+                var (status, _) = await SendCommandAsync("SET_FIREWALL_PUBLIC", enabled ? "1" : "0");
                 return status == "OK";
             }
             finally
@@ -1067,13 +1016,13 @@ public class IpcService : IDisposable
 
     public async Task<bool?> GetWindowsNotificationsAsync()
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) return null;
             try
             {
-                var (status, data) = SendCommand("GET_WINDOWS_NOTIFICATIONS");
+                var (status, data) = await SendCommandAsync("GET_WINDOWS_NOTIFICATIONS");
                 return status == "OK" && data.Count > 0 && (data[0] == "0" || data[0] == "1")
                     ? data[0] == "1" : null;
             }
@@ -1090,13 +1039,13 @@ public class IpcService : IDisposable
 
     public async Task<bool> SetWindowsNotificationsAsync(bool enabled)
     {
-        await _connectionLock.WaitAsync();
+        await _connectionLock.WaitAsync(_closed);
         try
         {
             if (!await ConnectAsync()) return false;
             try
             {
-                var (status, _) = SendCommand("SET_WINDOWS_NOTIFICATIONS", enabled ? "1" : "0");
+                var (status, _) = await SendCommandAsync("SET_WINDOWS_NOTIFICATIONS", enabled ? "1" : "0");
                 return status == "OK";
             }
             finally
@@ -1119,17 +1068,17 @@ public class IpcService : IDisposable
             using var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
             await pipe.ConnectAsync(0, ct).ConfigureAwait(false);
             using var writer = new StreamWriter(pipe, leaveOpen: true);
-            using var reader = new StreamReader(pipe, leaveOpen: true);
+            var reader = new FrameReader(pipe);
             await writer.WriteAsync("GET_CERTIFICATE_FINGERPRINT\n\n".AsMemory(), ct).ConfigureAwait(false);
             await writer.FlushAsync(ct).ConfigureAwait(false);
-            if (await reader.ReadLineAsync(ct).ConfigureAwait(false) != "OK" ||
-                await reader.ReadLineAsync(ct).ConfigureAwait(false) != "64") return "";
-            var fingerprint = await reader.ReadLineAsync(ct).ConfigureAwait(false);
+            if (await reader.LineAsync(16, ct).ConfigureAwait(false) != "OK" ||
+                await reader.LineAsync(2, ct).ConfigureAwait(false) != "64") return "";
+            var fingerprint = await reader.LineAsync(64, ct).ConfigureAwait(false);
             return fingerprint?.Length == 64 && fingerprint.All(char.IsAsciiHexDigit) &&
-                await reader.ReadLineAsync(ct).ConfigureAwait(false) == ""
+                await reader.LineAsync(0, ct).ConfigureAwait(false) == ""
                 ? fingerprint.ToUpperInvariant() : "";
         }
-        catch (Exception ex) when (ex is IOException || ex is TimeoutException || ex is OperationCanceledException)
+        catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException or InvalidDataException or DecoderFallbackException)
         {
             return "";
         }
@@ -1137,18 +1086,10 @@ public class IpcService : IDisposable
 
     public void Dispose()
     {
+        if (_closed.IsCancellationRequested) return;
+        _lifetime.Cancel();
+        Disconnect();
         StopEventSubscription();
-        try
-        {
-            if (_pipe != null)
-            {
-                _pipe.Close();
-                _pipe.Dispose();
-            }
-        }
-        catch { }
-        _pipe = null;
-        _isConnected = false;
-        _connectionLock.Dispose();
+        _lifetime.Dispose();
     }
 }

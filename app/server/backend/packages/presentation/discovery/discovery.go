@@ -14,7 +14,7 @@ import (
 	"github.com/abaxoth0/Ain/logger"
 )
 
-type discLogger = *logger.Source[*logger.FileLogger]
+type discLogger = *logger.Source[*log.FileLogger]
 
 const (
 	Port           = 42069
@@ -47,7 +47,7 @@ func New(db database.DBInstance, serverPort int) *Listener {
 
 func (l *Listener) Start() error {
 	addr := &net.UDPAddr{Port: Port}
-	conn, err := net.ListenUDP("udp", addr)
+	conn, err := net.ListenUDP("udp4", addr)
 	if err != nil {
 		return fmt.Errorf("discovery listen: %w", err)
 	}
@@ -68,36 +68,6 @@ func (l *Listener) Stop() {
 	if l.conn != nil {
 		<-l.doneCh
 	}
-}
-
-func (l *Listener) getLocalIP() string {
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		return "0.0.0.0"
-	}
-	for _, iface := range interfaces {
-		if iface.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		if iface.Flags&net.FlagUp == 0 {
-			continue
-		}
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, addr := range addrs {
-			ipnet, ok := addr.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			ipv4 := ipnet.IP.To4()
-			if ipv4 != nil {
-				return ipv4.String()
-			}
-		}
-	}
-	return "0.0.0.0"
 }
 
 func (l *Listener) serve() {
@@ -133,7 +103,12 @@ func (l *Listener) serve() {
 				if serverName == "" {
 					serverName = settingsapplication.DefaultServerName
 				}
-				localIP := l.getLocalIP()
+				route, err := net.DialUDP("udp4", nil, rAddr)
+				if err != nil {
+					continue
+				}
+				localIP := route.LocalAddr().(*net.UDPAddr).IP.String()
+				route.Close()
 				response := fmt.Sprintf("%s\n%s\n%s\n%d\n", ResponseMagic, serverName, localIP, l.serverPort)
 				l.conn.WriteToUDP([]byte(response), rAddr)
 				if log.DiagnosticsEnabled {

@@ -22,10 +22,10 @@ installers use parallel LZMA2 compression. An explicit `make -jN` overrides the
 default Make job count. Installer compression follows Inno Setup's
 [block threading settings](https://jrsoftware.org/ishelp/topic_setup_lzmanumblockthreads.htm).
 
-To build both installers from already published binaries:
+To build both installers from revision-verified frontend outputs and a matching native payload:
 
 ```sh
-scripts/build-installers.sh Release
+python3 scripts/release.py frontends /path/to/payload
 scripts/build-installers.sh Release /path/to/payload /path/to/installers
 ```
 
@@ -45,6 +45,8 @@ accept `debug` and `release` targets and default to `debug`. Objects are stored
 separately for each configuration so switching modes does not reuse the other
 mode's code. Successful builds write `build-configuration.txt` into the payload;
 installer builds require that marker to match their configuration argument.
+The server writes JSON records under `logs/server` beside its executable and
+flushes its queue on shutdown and before a fatal exit.
 
 All application binaries must be rebuilt for the version in `VERSION`. The compiler
 checks their embedded product versions and rejects stale payloads. In Visual Studio
@@ -56,6 +58,7 @@ See [VERSIONING.md](VERSIONING.md) for the release workflow.
 
 The payload must contain:
 
+- `BigBrother Process Monitor.exe`
 - `BigBrother Firewall.exe`, `WinDivert.dll`, and `WinDivert64.sys`
 - `BigBrother Client Daemon.exe` and `BigBrother Server Daemon.exe`
 - `BigBrother Notifications.exe` (built by `make -C app/notifications`)
@@ -71,34 +74,54 @@ executable and these five required native WPF DLLs from the same frontend direct
 - `vcruntime140_cor3.dll`
 - `wpfgfx_cor3.dll`
 
-Missing native DLLs also fail the build. Installation replaces the managed `GUI`
-directory with this payload to remove unrelated files from older packages.
+Missing native DLLs also fail the build. Setup replaces the listed GUI files individually and preserves unrelated files.
 The WinDivert development library is not installed on target machines.
 
-To rebuild daemons and installers using the prebuilt frontend executables in
-repository `dist/{client,server}-frontend`:
+## Qualifying and promoting a release
+
+Use a clean checkout of the candidate revision with Python 3.11+, Go, MinGW, .NET 10, Wine, Xvfb, Inno Setup and the historical Git objects. On Linux, run the portable suites independently with `python3 scripts/release.py portable`. Optional tests print their skip reason. The package suite requires the historical validators and the Setup installation fixture to execute.
+
+The default archive is `dist/historical-archive`. On the first build, place the originally distributed 2.2.1 and 3.0.1 Client Updates and their manifests in `dist/installers`. Release packaging verifies the pairs and creates the archive with its hash index and historical validators. Later builds reuse and verify that archive. Keep a read-only backup and assign each new release its own version.
 
 ```sh
 scripts/publish.sh Release
-scripts/publish.sh Release /path/to/payload
 ```
 
-The script does not rebuild frontends. With a custom payload directory it copies
-the prebuilt executables and their five native DLLs from repository `dist` into
-that directory. For Release, it also extracts the built update packages and runs
-the historical client validators before reporting success. This check needs Python
-3.11 or later, the .NET 10 SDK and a checkout containing the release history.
-It places installers in `<payload>/installers` and fails if the
-compiler is unavailable or either installer cannot compile. The outputs are:
+To use an external archive, create it once with `python3 scripts/release.py archive /path/to/shipped-installers /path/to/historical-archive` and set `BB_UPDATE_BRIDGES` to that archive for the build.
 
-- `BigBrother-<version>-Client-Setup.exe` and its `.manifest.json`
-- `BigBrother-<version>-Server-Setup.exe`
-- `BigBrother-<version>-Client-Update.exe` and `BigBrother-<version>-Client-Update.manifest.json`
-- The 2.2.1 and 3.0.1 compatibility update packages and their manifests. For
-  later releases, set `BB_UPDATE_BRIDGES` to the archived package directory.
+Release builds publish both self-contained WPF applications from the checked-out revision. The frontend build record includes the .NET SDK, configuration and SHA-256 of every application and required native DLL. To supply Windows-built frontends, run `py -3 scripts/release.py frontends <payload>` from the same revision on Windows and copy both frontend directories and `frontend-build.json` together. Build the native payload with `scripts/build.sh Release <payload>`, then run `scripts/build-installers.sh Release <payload> <output>`. Debug accepts the existing Visual Studio folder-publish outputs.
 
-Client update publication, local staging, elevation and rollback are described
-in [CLIENT-UPDATES.md](CLIENT-UPDATES.md).
+The builder stages private payload files and compiles a fresh candidate beside the requested installer output directory. Its path is printed. The package and portable tests run against these exact bytes. `candidate.json` records hashes, tool versions, revision and results. The candidate contains both Setup executables, the current Client Update, the historical Client Updates, and the corresponding client manifests. A failed build leaves the previously promoted directory usable. A candidate with passing Linux and Wine tests can be copied immediately to a test VM.
+
+### Native Windows acceptance
+
+Copy the complete candidate to an isolated native Windows VM. Check out the recorded source commit. Install Python 3.11+, Git, Go, .NET 10 and OpenSSL. Build the regression executables from the same commit using MinGW, or copy their build directories from a matching cross-build into the checkout. The required targets are client backend `regression-build`, firewall `test-build lifetime-test-build`, process monitor `debug test-build` and notifications `debug test-build`. Keep VM artifacts and logs outside the source tree or under ignored `build`.
+
+```powershell
+py -3 scripts/release.py windows-template C:\qa\candidate C:\qa\acceptance.json
+```
+
+Use a clean VM snapshot for each route. Record SCM binary paths, start modes and running states, the client pin and policy file hashes, and file ACLs before and after the operation. Capture credential file hashes and ACLs without logging secret contents. For each passing scenario in `acceptance.json`, set `status` to `passed` and point `evidence` to a nonempty log file relative to the JSON. Keep this record and evidence outside the candidate directory.
+
+| Cases in the acceptance record | Pass criteria |
+| --- | --- |
+| services, interrupted-recovery, mixed-install | Verify service settings and active policy after a successful update, forced failure and repeated recovery. Install/uninstall both products in either order. The remaining product's services and scoped firewall rules still work. |
+| ntfs, driver | Exercise actual owner/access checks as administrator and ordinary user, and representative allowed and blocked flows through WinDivert. |
+| rdp, notifications, offline-profiles | Check supervised processes through disconnect/reconnect of two sessions, visible notification delivery and registration cleanup after an offline profile is reloaded. |
+| smb-2.1.0, smb-2.1.1, smb-2.2.0, smb-2.2.1 | From the historical clients, approve each routed step from a disposable SMB share. Compare identity, saved policy, service state and the installed version. Use the existing Windows migration runner. [Migration exercise](../scripts/tests/update-compatibility/README.md) |
+| update-3.0.0, update-inventory, legacy-setup | Exercise the 3.0.1 bridge, compatible inventory update and full Setup for a pre-Updates-tab client. Confirm reconnection to the pinned server. |
+
+Run the Windows suites in the test checkout with the privileges required by the native fixtures. The result binds the native environment and evidence hashes to the candidate hash.
+
+```powershell
+py -3 scripts/release.py windows C:\qa\candidate C:\qa\acceptance.json
+```
+
+Copy `windows.json` from the VM back to the original candidate. Promote locally on Linux with the candidate and output as sibling directories. On filesystems with atomic directory exchange, the prior installer set moves to a sibling `.bb-previous.*` directory. Review its original acceptance record before using it for rollback. The server publication and SMB copy are separate operator actions.
+
+```sh
+python3 scripts/release.py promote /path/to/.bb-candidate.NAME /path/to/installers
+```
 
 # Installation and upgrades
 
@@ -188,14 +211,13 @@ for the complete registration checks. The registration fixture uses its own test
 identity, protocol and shortcut; it does not replace the Client or Server registration.
 
 Upgrades reuse the previous Inno installation directory, or the directory recorded
-by the legacy NSIS uninstall entry. They stop and remove the existing service
-before replacing binaries, then recreate the service with a quoted executable
-path. Both installers offer Manual (on demand) and Automatic (when Windows
+by the legacy NSIS uninstall entry. Setup verifies the packaged files, snapshots the existing program files and service
+configuration, stops services and reconfigures their quoted executable paths in place. Both installers offer Manual (on demand) and Automatic (when Windows
 starts) startup modes. Client Setup defaults the BigBrother Client backend to
 Automatic and preselects **Start the client backend service now**. Clear the
 checkbox to leave the backend stopped when setup finishes. This choice also
 works with Manual startup. Subsequent installs remember the selected tasks.
-Server Setup defaults to Manual and leaves the server stopped after installation.
+A fresh Server Setup defaults to Manual. Upgrading a running server restarts it.
 
 Client Setup also preselects **Start BigBrother Firewall automatically when Windows
 starts**. Clearing this checkbox sets the firewall's Windows startup type to Manual.
@@ -223,12 +245,18 @@ BB_CLIENT_SETUP="dist/installers/BigBrother-$(cat VERSION)-Client-Setup.exe" \
   xvfb-run -a python3 -m unittest discover -s scripts/tests -p 'installer_service_startup_test.py'
 ```
 
-Secret permissions are secured before service creation; failures in that step
-or service setup fail installation. Legacy NSIS
-uninstall registration and `uninstall.exe` are replaced by Inno's uninstaller.
+Setup secures secret-storage permissions before configuring services. A failed
+upgrade restores the previous binaries, SCM paths, startup modes and recorded
+service states. An interrupted upgrade keeps its journal under
+`%ProgramFiles%\BigBrother Setup Recovery\Client` (or `Server`).
+Rerun the same Setup in the original installation directory to recover and retry.
+Setup removes the legacy NSIS registration and uninstaller after service setup succeeds.
 
-The client retains its existing firewall-rule setup. The server backend continues
-to synchronize firewall rules with its configured port on startup. Both server rules
+Client Setup removes the old unscoped inbound TCP and UDP rules by their legacy
+properties. The server owns its program-scoped inbound rules and synchronizes them
+with its configured port on startup. A co-installed client can be removed independently. On a clean disposable Windows VM,
+run `scripts/tests/Test-SetupCoexistence.ps1 -ClientSetup <path> -ServerSetup <path>`
+to check both install orders, legacy rule cleanup and independent uninstall. Both server rules
 default to all Windows Firewall profiles, including on upgrade. Server Settings →
 Network can disable Public-network access, retaining Private/Domain; this preference
 is stored in the server database and applied on every service or console startup.
@@ -244,3 +272,13 @@ Inno Setup compiler and download documentation:
 [downloads](https://jrsoftware.org/isdl.php),
 [download verification](https://jrsoftware.org/isdl-verify.php), and
 [compiler options](https://jrsoftware.org/ishelp/topic_compilercmdline.htm).
+
+## Server TLS identity recovery and rotation
+
+The server keeps its certificate and private key together in `data/tls` beside the private database. Back up this directory and the database with administrator-only access. New installations create and validate a complete pair before opening the database. If an established server loses an identity file or the pair fails validation, startup stops. Restore the entire original directory from a trusted backup to reconnect pinned clients.
+
+For an intentional rotation, stop the BigBrother Server service and run `"BigBrother Server Daemon.exe" --prepare-tls-rotation` as administrator from the installed application. This stages a verified pair in `data/tls-next` and prints its SHA-256 fingerprint. A repeated command reuses that staged pair. When recovering from damaged identity files, first move the damaged directory to a private backup location so storage preparation can run.
+
+1. Record the new fingerprint through a trusted channel. Retain the current identity directory by renaming it to a unique backup name inside the protected data directory.
+2. Rename the entire `tls-next` directory to `tls`. Both rename operations take place on the same volume. If interrupted between them, complete the second rename or put the backup back at `tls`.
+3. Start the server and verify the fingerprint in the server frontend. Approve the replacement pin on each client after checking it against the recorded fingerprint. To roll back, stop the service and restore the old directory and corresponding client pins.

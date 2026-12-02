@@ -27,6 +27,17 @@ int main(void) {
     assert(IpAllowlistAdd(&g_IpAllowlist, 0x02020202, "Example.Com", 300) == 0);
     assert(WhitelistAllows(&g_Whitelist, &g_Blacklist, &g_IpAllowlist, &g_IpBlocklist,
                            0x02020202, 443, time(NULL)));
+    assert(IpAllowlistAdd(&g_IpBlocklist, 0x01010101, "1.1.1.1", 300) == 0);
+    HANDLE lock = CreateFileA(path, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+    assert(lock != INVALID_HANDLE_VALUE);
+    assert(LoadWhiteList(path) == STATUS_FAILED_TO_READ_WHITELIST);
+    assert(g_Whitelist.count == 2 && g_Blacklist.count == 1 && g_IpAllowlist.count == 1);
+    assert(g_IpBlocklist.count == 1);
+    CloseHandle(lock);
+    assert(DeleteFileA(path));
+    assert(LoadWhiteList(path) == STATUS_FAILED_TO_READ_WHITELIST);
+    assert(GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES);
+    assert(g_Whitelist.count == 2 && g_Blacklist.count == 1 && g_IpAllowlist.count == 1);
     write_policy(path, "1.1.1.1:65536\n");
     assert(LoadWhiteList(path) == STATUS_FAILED_TO_READ_WHITELIST);
     assert(g_Whitelist.count == 2 && g_Blacklist.count == 1);
@@ -49,6 +60,13 @@ int main(void) {
     write_policy(path, "");
     assert(LoadWhiteList(path) == STATUS_OK);
     assert(!g_Whitelist.count && !g_Blacklist.count && !g_IpAllowlist.count);
+    assert(DeleteFileA(path));
+    snprintf(g_WhitelistPath, sizeof(g_WhitelistPath), "%s", path);
+    assert(load_initial_policy() == STATUS_OK);
+    assert(GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES);
+    write_policy(path, "example.com\n");
+    assert(load_initial_policy() == STATUS_OK);
+    assert(g_Whitelist.count == 1);
     assert(DeleteFileA(path));
     WhitelistFree(&g_Whitelist);
     WhitelistFree(&g_Blacklist);

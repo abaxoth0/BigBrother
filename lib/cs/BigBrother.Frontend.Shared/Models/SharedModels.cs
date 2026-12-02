@@ -95,6 +95,7 @@ public class PendingRegistration : ISelectableRow
     private DateTime _createdAt;
     private bool _isSelected;
 
+    public string? RegistrationId { get; init; }
     public string Name { get; set; } = "";
     public string Address
     {
@@ -121,11 +122,13 @@ public class WhitelistInfo : ISelectableRow
     private int _entryCount;
     private bool _isSelected;
     public string Name { get; set; } = "";
+    public bool HasEntryCount { get; private set; }
     public int EntryCount
     {
         get => _entryCount;
         set
         {
+            HasEntryCount = true;
             if (_entryCount != value)
             {
                 _entryCount = value;

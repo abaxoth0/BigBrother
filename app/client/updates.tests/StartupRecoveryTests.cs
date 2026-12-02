@@ -52,6 +52,30 @@ internal static class StartupRecoveryTests
             throw new Exception("Update worker ignored its unavailable backend.");
         }
         catch (IOException) { }
+        foreach (var (backendWanted, firewallWanted) in new[] { (true, false), (true, true), (false, false) })
+        {
+            bool backend = false, firewall = false, startupCompleted = false;
+            await UpdateServiceState.ReconcileAsync(backendWanted, firewallWanted,
+                running => backend = running,
+                () => {
+                    if (!backend) throw new Exception("Recovery awaited a stopped service.");
+                    firewall = true;
+                    startupCompleted = true;
+                    return Task.CompletedTask;
+                },
+                running => {
+                    if (backend && !startupCompleted) throw new Exception("Recovery raced backend startup.");
+                    firewall = running;
+                    return Task.CompletedTask;
+                },
+                () => backend == backendWanted && firewall == firewallWanted);
+        }
+        try
+        {
+            await UpdateServiceState.ReconcileAsync(true, false, _ => {}, () => Task.CompletedTask, _ => Task.CompletedTask, () => false);
+            throw new Exception("Recovery marked an unconfirmed service state as restored.");
+        }
+        catch (IOException) { }
         Console.WriteLine("PASS: offline frontend startup without service access, interrupted-update recovery and update-worker lifetime enforcement.");
     }
 }

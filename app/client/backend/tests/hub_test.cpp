@@ -1,3 +1,7 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include "net_client.h"
+#include <thread>
 #include "hub.h"
 #include "firewall.h"
 #include "logs.h"
@@ -46,7 +50,49 @@ static void test_process_monitor_control() {
     assert(!monitors.publish(current, true, "late.exe"));
 }
 
+static void test_discovery_uses_reply_endpoint() {
+    WSADATA wsa{};
+    assert(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+    SOCKET server = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    assert(server != INVALID_SOCKET);
+    sockaddr_in endpoint{};
+    endpoint.sin_family = AF_INET;
+    endpoint.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int size = sizeof(endpoint);
+    assert(bind(server, reinterpret_cast<sockaddr*>(&endpoint), size) == 0);
+    assert(getsockname(server, reinterpret_cast<sockaddr*>(&endpoint), &size) == 0);
+    DWORD timeout = 3000;
+    setsockopt(server, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+    std::thread responder([&] {
+        sockaddr_in peer{};
+        int peer_size = sizeof(peer);
+        char request[128];
+        assert(recvfrom(server, request, sizeof(request), 0,
+                        reinterpret_cast<sockaddr*>(&peer), &peer_size) > 0);
+        const char reply[] = DISCOVERY_RESPONSE_MAGIC "\nTest\n192.0.2.1\n4443\n";
+        assert(sendto(server, reply, sizeof(reply) - 1, 0,
+                      reinterpret_cast<sockaddr*>(&peer), peer_size) == sizeof(reply) - 1);
+    });
+    char records[512];
+    assert(DiscoverServers("127.0.0.1", ntohs(endpoint.sin_port), 500, records, sizeof(records)) == 1);
+    assert(std::string(records) == "Test|127.0.0.1|4443\n");
+    responder.join();
+    closesocket(server);
+    WSACleanup();
+}
+
 int main() {
+    test_discovery_uses_reply_endpoint();
+    std::map<DWORD, bool> workers{{1, true}, {2, true}, {3, false}};
+    std::set<DWORD> launched;
+    auto start = [&](DWORD id) { launched.insert(id); return std::optional<bool>(true); };
+    auto alive = [](bool running) { return running; };
+    client::reconcile_session_workers(workers, {2, 3}, alive, start);
+    assert(!workers.contains(1) && workers.at(2) && workers.at(3));
+    assert(launched == std::set<DWORD>{3});
+    launched.clear();
+    client::reconcile_session_workers(workers, {1, 2, 3}, alive, start);
+    assert(launched == std::set<DWORD>{1});
     test_process_monitor_control();
     FakeFirewall service;
     client::FirewallModule module(service);

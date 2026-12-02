@@ -40,6 +40,8 @@ explicitly stops the firewall and cancels and joins IPC handlers. Notification
 processes belong to backend-owned jobs, and notification children watch their
 parent. Restarting the backend starts a firewall instance bound to the new backend process.
 
+The firewall initializes its local pipe and WinDivert driver before reporting Running. A failed reload of `whitelist.txt` preserves the previously loaded rules and DNS caches. Restore file access and retry Reload. Saving an intentionally empty file and reloading clears the rules.
+
 Starting or restarting the firewall invalidates its cached policy state. When
 offline with fallback disabled, the backend reapplies the empty whitelist before
 refreshing filtration. Shutdown cancels unfinished pipe requests and unread
@@ -96,6 +98,12 @@ firewall commands, service operations and the firewall wire adapter. LogsModule
 reads bounded binary chunks, reporting file identities and offsets to detect
 replacement and truncation. UpdatesModule launches a preparation worker in the
 requester's Windows session and restricts approved metadata to that process.
+Client settings saves acknowledge each field after its configuration write succeeds.
+The backend flushes an administrator/SYSTEM-only temporary file before replacing
+`config.ini`. Failed writes preserve the previous file. Failed fields stay
+editable in the frontend and can be retried. The fallback whitelist preference
+is saved in `[filtration] fallback_whitelist` and defaults to enabled.
+
 Server/session and configuration operations remain behind the backend pipe.
 
 A future client application needs its adapter and command handler added as a
@@ -109,6 +117,14 @@ refresh, change-name and whoami CLI commands now use the backend pipe.
 start-firewall, stop-firewall and restart-firewall provide explicit controls.
 The -d option runs a console backend for development; installed dependent
 applications use the Windows service lifecycle.
+
+### TLS dependency inventory
+
+The Windows client statically links Mbed TLS 3.6.8 from the upstream source release. The vendored `include/`, `library/` and license are upstream files. The archive SHA-256 is `bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b`. Verify this against the release asset before updating these directories. [Upstream archive](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8)
+
+The MinGW x64 build uses the default `mbedtls_config.h` and every `library/*.c` translation unit except ARM-specific `aesce.c` (108 objects at this version). The application selects TLS 1.2 client mode and pins the SHA-256 fingerprint of the peer certificate. For this x64 TLS 1.2 client, review fixes to certificate parsing, the TLS handshake and x86 AES-NI (including the 3.6.4 changes). TLS 1.3 and server-only advisory paths are outside the configured connection mode. The TLS 1.2 renegotiation advisories involving variable buffers require `MBEDTLS_SSL_VARIABLE_BUFFER_LENGTH`, disabled in this build. The ECJPAKE key exchange is also disabled. The library still includes cryptographic primitives used across those modes, so take upstream maintenance updates as complete releases. [Upstream change history](https://github.com/Mbed-TLS/mbedtls/blob/mbedtls-3.6.8/ChangeLog)
+
+Rebuild both client configurations, run `certificate-test-build`, then run the certificate-state executable and `tests/certificate_probe_test.py` against local TLS fixtures. Exercise old and new peers before publication. Qualify the 4.1 LTS migration before 3.6 support ends on 28 March 2027. [Upstream support window](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8)
 
 ## Verification
 
@@ -142,3 +158,5 @@ remain separate. Actual WinDivert driver operation requires Windows.
 The WPF regression project tests broker-backed history loading and UI
 responsiveness alongside existing frontend checks, including offline service controls,
 backend/firewall command routing and control-panel layout at supported font sizes.
+
+UDP discovery uses the responding interface address and the advertised TCP port. If broadcasts are unavailable, enter the endpoint in the client server settings and verify the certificate using the normal trust workflow. The session supervisor closes monitor jobs for disconnected desktops and recreates them when their sessions become active again.

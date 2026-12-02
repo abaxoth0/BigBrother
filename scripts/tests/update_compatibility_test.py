@@ -11,18 +11,9 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-RELEASES = {
-    "2.1.0": "78f842862798267b9c766dd46e24e9263c3c2cb5",
-    "2.1.1": "1c66e8a1c7d9ea0daaaaa8171e06eacdc6711bd5",
-    "2.2.0": "1fa6f43753fd03ce673909562ccdb8342f3abfc0",
-    "3.0.0": "b60ce1cfa6d833f3832111f9e97aedd7d63343a2",
-}
-# Pin shipped source contents independently of how the release branch is merged.
-INVENTORY_301_BLOBS = {
-    "UpdatePayload.cs": "796931d3e956262a1e762ea2c0d503fea43ad129",
-    "UpdateFiles.cs": "e6b307a46548997b77348f7653da8cd17a08c555",
-    "client-payload-v1.txt": "9a60704d91cca0f56dc3096c4c8ac74900cf7a6e",
-}
+SOURCE_INDEX = json.loads((ROOT / "scripts/tests/update-compatibility/historical-sources.json").read_text())
+RELEASES = SOURCE_INDEX["RELEASES"]
+INVENTORY_301_BLOBS = SOURCE_INDEX["INVENTORY_301_BLOBS"]
 FILE_ERROR = "The update payload is incomplete or contains unexpected files."
 PACKAGE_CASES = [
     ("BB_COMPAT_BRIDGE_UPDATE", "bridge", "2.2.1", "2.2.0"),
@@ -115,6 +106,18 @@ def write_layout(root, files):
         path.touch()
 
 
+def check_route_layout(installed, incoming):
+    def directories(files):
+        return {parent.as_posix().casefold() for name in files for parent in PureWindowsPath(name).parents}
+
+    installed_files = {name.casefold() for name in installed}
+    incoming_files = {name.casefold() for name in incoming}
+    conflicts = (installed_files & directories(incoming)) | (incoming_files & directories(installed))
+    if conflicts:
+        raise ValueError(f"3.0.1 cannot safely roll back file/directory changes at {', '.join(sorted(conflicts))}. "
+                         "Choose a new component path or migrate with full Client Setup.")
+
+
 def manifest_for(package):
     metadata = json.loads(package.with_suffix(".manifest.json").read_text(encoding="utf-8-sig"))
     with package.open("rb") as stream:
@@ -122,6 +125,15 @@ def manifest_for(package):
     if (metadata["file"], metadata["size"], metadata["sha256"]) != (package.name, package.stat().st_size, digest):
         raise AssertionError(f"{package.name} does not match its publication manifest.")
     return metadata
+
+
+class UpdateRouteLayoutTests(unittest.TestCase):
+    def test_file_directory_conflicts(self):
+        for old, new in [("GUI/Assets", "gui/assets/icon"),
+                         ("gui/assets/icon", "GUI/Assets")]:
+            with self.subTest(old=old, new=new), self.assertRaisesRegex(ValueError, "3.0.1.*gui/assets"):
+                check_route_layout([old], [new])
+        check_route_layout(["old", "gui/client"], ["new/deep/helper", "GUI/CLIENT"])
 
 
 @unittest.skipUnless(shutil.which("dotnet"), "requires the .NET SDK")
@@ -182,6 +194,7 @@ class UpdateCompatibilityTests(unittest.TestCase):
                     self.assertEqual(list(directory.iterdir()), [])
                 return directory
 
+            installed_files = None
             try:
                 run("wineserver", "-p")
                 run("wine", "winecfg", "-v", "win11")
@@ -199,10 +212,14 @@ class UpdateCompatibilityTests(unittest.TestCase):
                         if layout:
                             actual = {f.relative_to(payload).as_posix() for f in payload.rglob("*") if f.is_file()}
                             self.assertEqual(actual, self.layouts[layout])
+                            if name == "fixed":
+                                installed_files = actual
                             for version in RELEASES:
                                 self.check_client(version, payload, self.layouts[version] == actual)
                         else:
-                            self.check_inventory(payload)
+                            inventory = self.check_inventory(payload)
+                            if installed_files is not None:
+                                check_route_layout(installed_files, inventory)
                             self.check_first_inventory_reader(payload, metadata["version"])
                             self.check_evolved_package(payload, metadata["version"], run, extract)
                 if os.environ.get("BB_COMPAT_BRIDGE_UPDATE") and os.environ.get("BB_CLIENT_SETUP"):

@@ -14,10 +14,6 @@
 #define DISCOVERY_RESPONSE_MAGIC "BIGBROTHER_DISCOVERY_RESPONSE"
 #define DISCOVERY_TIMEOUT_MS 2000
 #define DISCOVERY_BUF_SIZE 4096
-#define DISCOVERY_TCP_PORT 1984
-#define DISCOVERY_TCP_TIMEOUT_MS 100
-#define DISCOVERY_MAX_CONCURRENT 16
-#define DISCOVERY_SCAN_TIMEOUT_MS 3000
 #define DISCOVERY_MAX_SERVERS 32
 
 /** @brief Read the configured server port, falling back to 1984. */
@@ -51,14 +47,5 @@ int GetAllBroadcastAddresses(char* ip_str, size_t ip_size, char* bcast_out, size
  * @return Number of discovered servers, or zero on failure/no replies.
  */
 int DiscoverServers(const char* bcast_list, int port, int timeout_ms, char* out, size_t out_size);
-/**
- * @brief Scan local subnets for TCP discovery replies using batches of candidate connections.
- * @param out Output for newline-separated name|address|port records, terminated by NUL.
- * @param out_size Output capacity including NUL.
- * @param timeout_ms Overall scan budget, clamped to at least 5000 ms. An in-flight batch
- * may finish after the budget expires because its socket I/O has separate timeouts.
- * @return Number of records written, or zero for invalid output, no replies or setup failure.
- */
-int DiscoverServersTCP(char* out, size_t out_size, int timeout_ms);
 
 #endif

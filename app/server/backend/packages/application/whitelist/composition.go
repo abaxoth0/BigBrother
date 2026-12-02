@@ -21,10 +21,15 @@ func Revision(entries []*entity.WhitelistEntry) string {
 }
 
 func Compose(db QueryHandler) (*entity.WhitelistComposition, error) {
-	whitelists, err := db.GetWhitelists()
+	snapshot, err := db.GetWhitelistSnapshot(true)
 	if err != nil {
 		return nil, err
 	}
+	return ComposeSnapshot(snapshot)
+}
+
+func ComposeSnapshot(snapshot *entity.WhitelistSnapshot) (*entity.WhitelistComposition, error) {
+	whitelists := slices.Clone(snapshot.Lists)
 	sort.Slice(whitelists, func(i, j int) bool { return whitelists[i].Name < whitelists[j].Name })
 	type rule struct {
 		entry    *entity.WhitelistEntry
@@ -37,11 +42,7 @@ func Compose(db QueryHandler) (*entity.WhitelistComposition, error) {
 		if !wl.IsActive {
 			continue
 		}
-		entries, err := db.GetWhitelistEntries(wl.Name)
-		if err != nil {
-			return nil, err
-		}
-		entries, err = NormalizePriorities(entries)
+		entries, err := NormalizePriorities(snapshot.Entries(wl))
 		if err != nil {
 			return nil, fmt.Errorf("whitelist %q: %w", wl.Name, err)
 		}

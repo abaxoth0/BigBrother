@@ -41,10 +41,6 @@ Name: "{userappdata}\BigBrother\logs"
 Name: "{autodesktop}\{#ProductName}"; Filename: "{app}\GUI\BigBrother {#Product}.exe"; WorkingDir: "{app}\GUI"
 Name: "{group}\{#ProductName}"; Filename: "{app}\GUI\BigBrother {#Product}.exe"; WorkingDir: "{app}\GUI"; AppUserModelID: "BigBrother.{#Product}"; AppUserModelToastActivatorCLSID: "{#NotificationCLSID}"
 
-[InstallDelete]
-Type: files; Name: "{app}\uninstall.exe"
-Type: filesandordirs; Name: "{app}\GUI"
-
 [UninstallDelete]
 Type: files; Name: "{app}\client-payload-v2.txt"
 Type: filesandordirs; Name: "{app}\config"
@@ -58,6 +54,5 @@ Root: HKLM; Subkey: "Software\Classes\AppUserModelId\BigBrother.{#Product}"; Val
 Root: HKLM; Subkey: "Software\Classes\{#NotificationProtocol}"; ValueType: string; ValueData: "URL:{#ProductName}"; Flags: uninsdeletekey
 Root: HKLM; Subkey: "Software\Classes\{#NotificationProtocol}"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKLM; Subkey: "Software\Classes\{#NotificationProtocol}\shell\open\command"; ValueType: string; ValueData: """{app}\BigBrother Notifications.exe"" --open {#Product} ""%1"""
-Root: HKLM32; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{#ProductName}"; Flags: deletekey
 
 #include "service-code.iss"

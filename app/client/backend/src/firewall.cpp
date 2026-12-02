@@ -246,11 +246,11 @@ std::optional<Reply> FirewallModule::dispatch(std::string_view command, Argument
         if (command == "SET_IPV6_BLOCK" && SetIpv6BlockEnabled(value) != 0) {
             return Reply::error("failed to save IPv6 blocking preference");
         }
-        if (command == "SET_FILTRATION_AUTO_DISABLE") {
-            SetFiltrationAutoDisableEnabled(value);
+        if (command == "SET_FILTRATION_AUTO_DISABLE" && SetFiltrationAutoDisableEnabled(value) != 0) {
+            return Reply::error("failed to save firewall preference");
         }
-        if (command == "SET_FALLBACK_WHITELIST") {
-            SetFallbackWhitelistEnabled(value);
+        if (command == "SET_FALLBACK_WHITELIST" && SetFallbackWhitelistEnabled(value) != 0) {
+            return Reply::error("failed to save firewall preference");
         }
         return Reply{};
     }

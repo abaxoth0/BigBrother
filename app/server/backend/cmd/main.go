@@ -49,22 +49,12 @@ func main() {
 		fmt.Println("BigBrother Server Daemon " + productVersion)
 		return
 	}
-	app.StartInit()
 	app.InitDefaults()
-	app.EndInit()
-
-	go func() {
-		if err := log.DefaultLogger.Start(); err != nil {
-			panic(err.Error())
-		}
-	}()
 	defer func() {
-		if err := log.DefaultLogger.Stop(true); err != nil {
-			mainLogger.Error("Failed to stop logger", err.Error(), nil)
+		if err := log.DefaultLogger.Stop(); err != nil {
+			fmt.Fprintln(os.Stderr, "Failed to stop logger:", err)
 		}
 	}()
-
-	time.Sleep(time.Millisecond * 50)
 	mainLogger.Info("Version: "+productVersion, nil)
 
 	dbPath := "bb-server.db"
@@ -85,6 +75,22 @@ func main() {
 	dbPath = securePath
 	if len(os.Args) == 2 && os.Args[1] == "--secure-storage" {
 		fmt.Println("Secret storage secured: " + dbPath)
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--prepare-tls-rotation" {
+		tlsDir := filepath.Join(filepath.Dir(dbPath), "tls-next")
+		cert, err := tlsutil.LoadOrCreateCert(filepath.Join(tlsDir, "server.crt"), filepath.Join(tlsDir, "server.key"))
+		if err != nil {
+			mainLogger.Fatal("Could not stage replacement TLS identity", err.Error(), nil)
+			return
+		}
+		fingerprint, _ := tlsutil.Fingerprint(cert)
+		fmt.Println("Staged TLS identity:", tlsDir, "SHA-256:", fingerprint)
+		return
+	}
+	tlsCert, err := tlsutil.LoadServerIdentity(dbPath)
+	if err != nil {
+		mainLogger.Fatal("TLS identity unavailable. Restore data/tls or explicitly stage a replacement with --prepare-tls-rotation", err.Error(), nil)
 		return
 	}
 	mainLogger.Info("Database path: "+dbPath, nil)
@@ -149,19 +155,6 @@ func main() {
 
 	pendingUsersStorage := pending.NewUserStorage()
 
-	// TLS for the client↔server TCP channel. Self-signed cert is generated once
-	// and stored next to the database; clients pin its fingerprint.
-	tlsCert, err := tlsutil.LoadOrCreateCert(
-		filepath.Join(filepath.Dir(dbPath), "tls", "server.crt"),
-		filepath.Join(filepath.Dir(dbPath), "tls", "server.key"),
-	)
-	if err != nil {
-		mainLogger.Fatal("TLS certificate setup error", err.Error(), nil)
-	}
-	if err := secretfs.PrivateTree(filepath.Dir(dbPath)); err != nil {
-		mainLogger.Fatal("TLS permissions error", err.Error(), nil)
-		return
-	}
 	tlsConfig, err := tlsutil.ServerConfig(tlsCert)
 	if err != nil {
 		mainLogger.Fatal("TLS configuration error", err.Error(), nil)

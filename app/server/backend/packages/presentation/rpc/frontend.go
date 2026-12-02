@@ -370,7 +370,7 @@ func (h *FrontendHandler) handle(conn net.Conn) {
 				continue
 			}
 			log.Info("Approving user \""+args[0]+"\"...", nil)
-			if _, err := h.ApproveUser(args[0]); err != nil {
+			if _, err := h.ApproveUser(args[0], args[1:]...); err != nil {
 				log.Error("Approving user \""+args[0]+"\"", err.Error(), nil)
 				writeErrorTLV(conn, err.Error())
 			} else {
@@ -413,7 +413,10 @@ func (h *FrontendHandler) handle(conn net.Conn) {
 				writeErrorTLV(conn, "Missing name")
 				continue
 			}
-			h.RejectUser(args[0])
+			if err := h.RejectUser(args[0], args[1:]...); err != nil {
+				writeErrorTLV(conn, err.Error())
+				continue
+			}
 			h.bus.Publish(notification.Event{
 				Type: notification.UserRejected,
 				Data: map[string]string{"name": args[0]},
@@ -484,12 +487,11 @@ func (h *FrontendHandler) handle(conn net.Conn) {
 			writeTLVResponse(conn, string(data))
 
 		case "GET_CLIENTS_DETAILS":
-			composition, err := whitelistapplication.Compose(h.db)
+			revision, err := h.db.GetWhitelistRevision()
 			if err != nil {
 				writeErrorTLV(conn, err.Error())
 				continue
 			}
-			revision := whitelistapplication.Revision(composition.Entries)
 			type clientDetails struct {
 				Name             string                   `json:"name"`
 				Address          string                   `json:"address"`
@@ -516,18 +518,26 @@ func (h *FrontendHandler) handle(conn net.Conn) {
 
 		case "GET_PENDING":
 			var data []string
+			withIDs := len(args) == 1 && args[0] == "registration-ids"
+			if withIDs {
+				data = append(data, "registration-ids")
+			}
 			for _, user := range h.pendingUsers.GetAll() {
+				if withIDs {
+					data = append(data, user.Name, user.Addr, strconv.FormatInt(user.CreatedAt.Unix(), 10), user.RegistrationID)
+					continue
+				}
 				data = append(data, fmt.Sprintf("%s:%s:%d", user.Name, user.Addr, user.CreatedAt.Unix()))
 			}
 			writeTLVResponse(conn, data...)
 
 		case "GET_WHITELISTS_DETAILS":
-			wls, err := h.db.GetWhitelists()
+			snapshot, err := h.db.GetWhitelistSnapshot(false)
 			if err != nil {
 				writeErrorTLV(conn, err.Error())
 				continue
 			}
-			data, err := json.Marshal(wls)
+			data, err := json.Marshal(whitelistapplication.Details(snapshot))
 			if err != nil {
 				writeErrorTLV(conn, err.Error())
 				continue
@@ -687,6 +697,23 @@ func (h *FrontendHandler) handle(conn net.Conn) {
 				writeOK(conn)
 			}
 
+		case "EDIT_WHITELIST":
+			if len(args) < 3 || (args[0] != "edit" && args[0] != "create" && args[0] != "temporary") ||
+				(args[0] == "edit") != (args[1] != "") {
+				writeErrorTLV(conn, "Invalid whitelist edit")
+				continue
+			}
+			if err := validateWhitelistEntries(args[3:]); err != nil {
+				writeErrorTLV(conn, err.Error())
+				continue
+			}
+			if err := h.db.SaveWhitelistEdit(args[1], args[2], args[3:], args[0] == "temporary"); err != nil {
+				writeErrorTLV(conn, err.Error())
+				continue
+			}
+			h.bus.Publish(notification.Event{Type: notification.WhitelistChanged, Data: map[string]string{}})
+			writeOK(conn)
+
 		case "SAVE_WHITELIST":
 			if len(args) < 1 {
 				writeErrorTLV(conn, "Missing whitelist name")
@@ -814,12 +841,14 @@ func (h *FrontendHandler) handle(conn net.Conn) {
 
 		case "SUBSCRIBE":
 			sub := notification.NewSubscriber(conn, 65536)
-			if err := h.bus.Add(sub); err != nil {
+			if err := h.bus.Subscribe(sub, func() error { return writeOK(conn) }); err != nil {
+				if err != notification.ErrSubscriberLimit {
+					return
+				}
 				writeErrorTLV(conn, err.Error())
 				continue
 			}
 			log.Info("Frontend connected", nil)
-			writeOK(conn)
 			conn.SetReadDeadline(time.Time{}) // pushed events only, no request deadline
 			scanner := newScanner(conn)
 			for scanner.Scan() {
@@ -859,42 +888,34 @@ func (h *FrontendHandler) ChangeWhitelistName(oldName, newName string) error {
 }
 
 func (h *FrontendHandler) SetWhitelistEntries(name string, entries []string) error {
+	if err := validateWhitelistEntries(entries); err != nil {
+		return err
+	}
+	return h.db.ReplaceWhitelistEntries(entries, name)
+}
+
+func validateWhitelistEntries(entries []string) error {
 	rules := make([]*entity.WhitelistEntry, 0, len(entries))
 	for _, value := range entries {
 		rules = append(rules, &entity.WhitelistEntry{Value: value})
 	}
-	if _, err := whitelistapplication.NormalizePriorities(rules); err != nil {
-		return err
-	}
-
-	return h.db.ReplaceWhitelistEntries(entries, name)
+	_, err := whitelistapplication.NormalizePriorities(rules)
+	return err
 }
 
-func (h *FrontendHandler) ApproveUser(name string) (string, error) {
-	user, err := h.pendingUsers.Pop(name)
-	if err != nil {
-		return "", err
-	}
-	if _, err := h.db.CreateUser(user.Name, user.Addr); err != nil {
-		return "", err
-	}
-	// Bind the client's public identity key from this registration. Approval is
-	// the trust decision, so the key from the approved registration is used
-	// (this also lets a re-registered existing user rebind a fresh key).
-	if user.SignPublic != "" {
-		if err := h.db.SetUserSignPublic(user.Name, user.SignPublic); err != nil {
-			return "", err
-		}
-	}
+func (h *FrontendHandler) ApproveUser(name string, registrationID ...string) (string, error) {
 	token := issueToken()
-	if err := h.db.SetUserToken(user.Name, token); err != nil {
+	if err := h.pendingUsers.Approve(name, func(registration entity.PendingUser) error {
+		return h.db.EnrollUser(registration, token)
+	}, registrationID...); err != nil {
 		return "", err
 	}
 	return token, nil
 }
 
-func (h *FrontendHandler) RejectUser(name string) {
-	h.pendingUsers.Pop(name) // ignore error, user just won't be approved
+func (h *FrontendHandler) RejectUser(name string, registrationID ...string) error {
+	_, err := h.pendingUsers.Pop(name, registrationID...)
+	return err
 }
 
 func (h *FrontendHandler) GetUserToken(name string) (string, error) {

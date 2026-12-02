@@ -1,6 +1,6 @@
 /**
  * @file net_client.cpp
- * @brief IPv4 adapter selection, UDP discovery and bounded TCP subnet scans.
+ * @brief IPv4 adapter selection and UDP server discovery.
  */
 
 #include <winsock2.h>
@@ -227,36 +227,6 @@ static int is_virtual_adapter(const IP_ADAPTER_ADDRESSES* a) {
     return 0;
 }
 
-/**
- * @brief Check a host-order IPv4 address against the first unicast address of each active adapter.
- * @return 1 for a match, 0 for no match or enumeration failure.
- */
-static int is_local_ip(uint32_t ip) {
-    ULONG buf_len = 0;
-    GetAdaptersAddresses(AF_INET, GAA_FLAG_INCLUDE_GATEWAYS, NULL, NULL, &buf_len);
-    if (buf_len == 0) return 0;
-
-    IP_ADAPTER_ADDRESSES* adapters = (IP_ADAPTER_ADDRESSES*)malloc(buf_len);
-    if (!adapters) return 0;
-
-    ULONG ret = GetAdaptersAddresses(AF_INET, GAA_FLAG_INCLUDE_GATEWAYS, NULL, adapters, &buf_len);
-    if (ret != NO_ERROR) { free(adapters); return 0; }
-
-    int found = 0;
-    for (IP_ADAPTER_ADDRESSES* a = adapters; a; a = a->Next) {
-        if (a->OperStatus != IfOperStatusUp) continue;
-        if (a->FirstUnicastAddress == NULL) continue;
-        struct sockaddr_in* sin = (struct sockaddr_in*)a->FirstUnicastAddress->Address.lpSockaddr;
-        if (!sin) continue;
-        uint32_t adapter_ip = ntohl(sin->sin_addr.s_addr);
-        if (adapter_ip == ip) { found = 1; break; }
-        if (adapter_ip == 0x7f000001) continue;
-    }
-
-    free(adapters);
-    return found;
-}
-
 int GetAllBroadcastAddresses(char* ip_str, size_t ip_size, char* bcast_out, size_t bcast_size) {
     if (ip_str) ip_str[0] = '\0';
     if (bcast_out) bcast_out[0] = '\0';
@@ -424,7 +394,12 @@ int DiscoverServers(const char* bcast_list, int port, int timeout_ms, char* out,
     char* out_pos = out;
     size_t remaining = out_size - 1;
 
+    const ULONGLONG deadline = GetTickCount64() + rcv_timeout;
     while (count < DISCOVERY_MAX_SERVERS) {
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline) break;
+        DWORD remaining_ms = static_cast<DWORD>(deadline - now);
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&remaining_ms, sizeof(remaining_ms));
         struct sockaddr_in from;
         int from_len = sizeof(from);
         char buf[DISCOVERY_BUF_SIZE] = {};
@@ -440,36 +415,22 @@ int DiscoverServers(const char* bcast_list, int port, int timeout_ms, char* out,
 
         buf[n] = '\0';
 
-        char* line = buf;
-        if (strncmp(line, DISCOVERY_RESPONSE_MAGIC, strlen(DISCOVERY_RESPONSE_MAGIC)) != 0) continue;
-
-        line = strchr(line, '\n');
-        if (!line) continue;
-        line++;
-
-        char* name = line;
-        char* nl = strchr(line, '\n');
-        if (!nl) continue;
-        *nl = '\0';
-        line = nl + 1;
-
-        char* ip = line;
-        nl = strchr(line, '\n');
-        if (!nl) continue;
-        *nl = '\0';
-        line = nl + 1;
-
-        {
-            uint32_t ip_addr = parse_ip(ip);
-            if (ip_addr && is_local_ip(ip_addr)) {
-                LOGF("[Discovery] Server IP %s is local, replacing with 127.0.0.1", ip);
-                ip = const_cast<char*>("127.0.0.1");
-            }
-        }
-
-        char* port = line;
-        nl = strchr(line, '\n');
-        if (nl) *nl = '\0';
+        char* name = strchr(buf, '\n');
+        if (!name) continue;
+        *name++ = '\0';
+        if (strcmp(buf, DISCOVERY_RESPONSE_MAGIC) != 0) continue;
+        char* advertised_ip = strchr(name, '\n');
+        if (!advertised_ip) continue;
+        *advertised_ip++ = '\0';
+        if (!*name || strpbrk(name, "|\r")) continue;
+        char* port = strchr(advertised_ip, '\n');
+        if (!port) continue;
+        ++port;
+        port[strcspn(port, "\n")] = '\0';
+        if (!*port || strlen(port) > 5 || port[strspn(port, "0123456789")] ||
+            atoi(port) < 1 || atoi(port) > 65535) continue;
+        char ip[INET_ADDRSTRLEN];
+        if (!inet_ntop(AF_INET, &from.sin_addr, ip, sizeof(ip))) continue;
 
         // Dedup by IP (temp compare, no in-place buffer modification)
         int dup = 0;
@@ -501,7 +462,7 @@ int DiscoverServers(const char* bcast_list, int port, int timeout_ms, char* out,
         }
         if (dup) continue;
 
-        int written = snprintf(out_pos, remaining, "%s|%s|%s\n", name, ip, port && port[0] ? port : "1984");
+        int written = snprintf(out_pos, remaining, "%s|%s|%s\n", name, ip, port);
         if (written > 0 && written < (int)remaining) {
             out_pos += written;
             remaining -= written;
@@ -516,376 +477,5 @@ int DiscoverServers(const char* bcast_list, int port, int timeout_ms, char* out,
 
     closesocket(sock);
     WSACleanup();
-    return count;
-}
-
-// ---------------------------------------------------------------------------
-// TCP subnet scan discovery
-// ---------------------------------------------------------------------------
-
-int DiscoverServersTCP(char* out, size_t out_size, int timeout_ms) {
-    if (!out || out_size == 0) return 0;
-    out[0] = '\0';
-
-    WSADATA wsa;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return 0;
-
-    ULONG buf_len = 0;
-    GetAdaptersAddresses(AF_INET, GAA_FLAG_INCLUDE_GATEWAYS, NULL, NULL, &buf_len);
-    if (buf_len == 0) { WSACleanup(); return 0; }
-
-    IP_ADAPTER_ADDRESSES* adapters = (IP_ADAPTER_ADDRESSES*)malloc(buf_len);
-    if (!adapters) { WSACleanup(); return 0; }
-
-    ULONG ret = GetAdaptersAddresses(AF_INET, GAA_FLAG_INCLUDE_GATEWAYS, NULL, adapters, &buf_len);
-    if (ret != NO_ERROR) {
-        free(adapters);
-        WSACleanup();
-        return 0;
-    }
-
-    int count = 0;
-    char* out_pos = out;
-    size_t remaining = out_size;
-    if (timeout_ms < 5000) timeout_ms = 5000;
-    ULONGLONG scan_end = GetTickCount64() + timeout_ms;
-
-    // Check manual network config
-    char auto_buf[8] = {};
-    int auto_mode = 1;
-    if (ini_get_string("network", "auto", auto_buf, sizeof(auto_buf)) && auto_buf[0])
-        auto_mode = (auto_buf[0] == '1' || auto_buf[0] == 't' || auto_buf[0] == 'y');
-
-    if (!auto_mode) {
-        char gw_buf[64] = {0}, mask_buf[64] = {};
-        ini_get_string("network", "gateway", gw_buf, sizeof(gw_buf));
-        ini_get_string("network", "mask", mask_buf, sizeof(mask_buf));
-        if (gw_buf[0] && mask_buf[0]) {
-            uint32_t ip = 0, adapter_mask = 0;
-            if (find_adapter_by_gateway(gw_buf, NULL, 0, &ip, &adapter_mask)) {
-                uint32_t manual_mask = parse_ip(mask_buf);
-                uint32_t prefix_val = manual_mask ? mask_to_prefix(manual_mask) : 24;
-                uint32_t mask_val = (0xFFFFFFFF << (32 - prefix_val));
-                uint32_t network = ip & mask_val;
-                uint32_t bcast = ip | ~mask_val;
-                uint32_t start = network + 1;
-                uint32_t end = bcast - 1;
-                LOGF("[Discovery] Manual TCP scan: gw=%s mask=%s range %u.%u.%u.%u-%u.%u.%u.%u",
-                     gw_buf, mask_buf,
-                     (network >> 24) & 0xFF, (network >> 16) & 0xFF, (network >> 8) & 0xFF, network & 0xFF,
-                     (bcast >> 24) & 0xFF, (bcast >> 16) & 0xFF, (bcast >> 8) & 0xFF, bcast & 0xFF);
-
-                // Scan the subnet
-                for (uint32_t cur = start; cur <= end && count < DISCOVERY_MAX_SERVERS; ) {
-                    if (GetTickCount64() >= scan_end) goto done;
-
-                    int batch_size = 0;
-                    SOCKET socks[DISCOVERY_MAX_CONCURRENT];
-                    for (; batch_size < DISCOVERY_MAX_CONCURRENT && cur <= end && count + batch_size < DISCOVERY_MAX_SERVERS; cur++) {
-                        socks[batch_size] = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-                        if (socks[batch_size] == INVALID_SOCKET) continue;
-
-                        u_long nonblock = 1;
-                        ioctlsocket(socks[batch_size], FIONBIO, &nonblock);
-
-                        struct sockaddr_in target_addr;
-                        memset(&target_addr, 0, sizeof(target_addr));
-                        target_addr.sin_family = AF_INET;
-                        target_addr.sin_port = htons(1984);
-                        target_addr.sin_addr.s_addr = htonl(cur);
-                        connect(socks[batch_size], (struct sockaddr*)&target_addr, sizeof(target_addr));
-                        batch_size++;
-                    }
-                    if (batch_size == 0) break;
-
-                    fd_set write_set;
-                    FD_ZERO(&write_set);
-                    SOCKET max_sock = 0;
-                    for (int i = 0; i < batch_size; i++) { FD_SET(socks[i], &write_set); if (socks[i] > max_sock) max_sock = socks[i]; }
-                    struct timeval tv = {0, DISCOVERY_TCP_TIMEOUT_MS * 1000};
-                    select(max_sock + 1, NULL, &write_set, NULL, &tv);
-
-                    for (int i = 0; i < batch_size; i++) {
-                        if (!FD_ISSET(socks[i], &write_set)) { shutdown(socks[i], SD_BOTH); closesocket(socks[i]); continue; }
-
-                        int err = 0; socklen_t err_len = sizeof(err);
-                        getsockopt(socks[i], SOL_SOCKET, SO_ERROR, (char*)&err, &err_len);
-                        if (err != 0) { shutdown(socks[i], SD_BOTH); closesocket(socks[i]); continue; }
-
-                        u_long block = 0; ioctlsocket(socks[i], FIONBIO, &block);
-                        DWORD st = 500; setsockopt(socks[i], SOL_SOCKET, SO_RCVTIMEO, (const char*)&st, sizeof(st));
-                        setsockopt(socks[i], SOL_SOCKET, SO_SNDTIMEO, (const char*)&st, sizeof(st));
-
-                        const char* req = "GET_SERVER_NAME\n\n";
-                        int sent = send(socks[i], req, (int)strlen(req), 0);
-                        if (sent <= 0) { shutdown(socks[i], SD_BOTH); closesocket(socks[i]); continue; }
-
-                        char resp[1024] = {}; int tt = 0; int err_count = 0;
-                        while (tt < (int)sizeof(resp) - 1 && err_count < 3) {
-                            int nn = recv(socks[i], resp + tt, sizeof(resp) - 1 - tt, 0);
-                            if (nn == SOCKET_ERROR) {
-                                int e = WSAGetLastError();
-                                if (e == WSAECONNRESET) { shutdown(socks[i], SD_BOTH); closesocket(socks[i]); goto mscan_next; }
-                                err_count++; continue;
-                            }
-                            if (nn == 0) break;
-                            tt += nn;
-                        }
-                        resp[tt] = '\0'; shutdown(socks[i], SD_BOTH); closesocket(socks[i]);
-
-                        mscan_next:
-                        { char* nnl = strchr(resp, '\n'); if (!nnl) continue; *nnl = '\0';
-                        if (strcmp(resp, "OK") != 0) continue;
-                        char* ll = nnl + 1; nnl = strchr(ll, '\n'); if (!nnl) continue; *nnl = '\0';
-                        ll = nnl + 1; nnl = strchr(ll, '\n'); if (nnl) *nnl = '\0';
-
-                        char ips[16]; snprintf(ips, sizeof(ips), "%u.%u.%u.%u", (cur >> 24) & 0xFF, (cur >> 16) & 0xFF, (cur >> 8) & 0xFF, cur & 0xFF);
-                        int wr = snprintf(out_pos, remaining, "%s|%s|1984\n", ll, ips);
-                        if (wr > 0 && wr < (int)remaining) { out_pos += wr; remaining -= wr; count++; }
-                        else if (wr >= (int)remaining) goto done; }
-                    }
-                }
-            }
-            LOGF("[Discovery] No adapter found for gateway %s", gw_buf);
-        }
-        goto probe_localhost;
-    }
-
-    // Auto mode: scan all physical adapters
-    for (IP_ADAPTER_ADDRESSES* a = adapters; a; a = a->Next) {
-        if (a->OperStatus != IfOperStatusUp) continue;
-        if (a->FirstUnicastAddress == NULL) continue;
-        if (a->FirstGatewayAddress == NULL || a->FirstGatewayAddress->Address.lpSockaddr == NULL) continue;
-        if (is_virtual_adapter(a)) continue;
-
-        SOCKET_ADDRESS* saddr = &a->FirstUnicastAddress->Address;
-        struct sockaddr_in* sin = (struct sockaddr_in*)saddr->lpSockaddr;
-        if (!sin) continue;
-
-        uint32_t ip = ntohl(sin->sin_addr.s_addr);
-        if (ip == 0x7f000001) continue;
-
-        ULONG prefix = a->FirstUnicastAddress->OnLinkPrefixLength;
-        ULONG mask_val = prefix ? (0xFFFFFFFF << (32 - prefix)) : 0x00FFFFFF;
-        uint32_t network = ip & mask_val;
-        uint32_t bcast = ip | ~mask_val;
-
-        uint32_t start = network + 1;
-        uint32_t end = bcast - 1;
-
-        LOGF("[Discovery] TCP scan subnet: %u.%u.%u.%u/%u (%u hosts)",
-             (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF,
-             (unsigned int)prefix, (unsigned int)(end - start + 1));
-
-        for (uint32_t cur = start; cur <= end && count < DISCOVERY_MAX_SERVERS; ) {
-            if (GetTickCount64() >= scan_end) goto done;
-
-            int batch_size = 0;
-            SOCKET socks[DISCOVERY_MAX_CONCURRENT];
-            uint32_t targets[DISCOVERY_MAX_CONCURRENT];
-
-            for (; batch_size < DISCOVERY_MAX_CONCURRENT && cur <= end && count + batch_size < DISCOVERY_MAX_SERVERS; cur++) {
-                socks[batch_size] = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-                if (socks[batch_size] == INVALID_SOCKET) continue;
-
-                u_long nonblock = 1;
-                ioctlsocket(socks[batch_size], FIONBIO, &nonblock);
-
-                struct sockaddr_in target_addr;
-                memset(&target_addr, 0, sizeof(target_addr));
-                target_addr.sin_family = AF_INET;
-                target_addr.sin_port = htons(1984);
-                target_addr.sin_addr.s_addr = htonl(cur);
-
-                connect(socks[batch_size], (struct sockaddr*)&target_addr, sizeof(target_addr));
-                targets[batch_size] = cur;
-                batch_size++;
-            }
-
-            if (batch_size == 0) break;
-
-            fd_set write_set;
-            FD_ZERO(&write_set);
-            SOCKET max_sock = 0;
-            for (int i = 0; i < batch_size; i++) {
-                FD_SET(socks[i], &write_set);
-                if (socks[i] > max_sock) max_sock = socks[i];
-            }
-            struct timeval tv = {0, DISCOVERY_TCP_TIMEOUT_MS * 1000};
-            select(max_sock + 1, NULL, &write_set, NULL, &tv);
-
-            for (int i = 0; i < batch_size; i++) {
-                if (!FD_ISSET(socks[i], &write_set)) {
-                    shutdown(socks[i], SD_BOTH);
-                    closesocket(socks[i]);
-                    continue;
-                }
-
-                int err = 0;
-                socklen_t err_len = sizeof(err);
-                getsockopt(socks[i], SOL_SOCKET, SO_ERROR, (char*)&err, &err_len);
-                if (err != 0) { shutdown(socks[i], SD_BOTH); closesocket(socks[i]); continue; }
-
-                u_long block = 0;
-                ioctlsocket(socks[i], FIONBIO, &block);
-                DWORD st = 500;
-                setsockopt(socks[i], SOL_SOCKET, SO_RCVTIMEO, (const char*)&st, sizeof(st));
-                setsockopt(socks[i], SOL_SOCKET, SO_SNDTIMEO, (const char*)&st, sizeof(st));
-
-                const char* req = "GET_SERVER_NAME\n\n";
-                int sent = send(socks[i], req, (int)strlen(req), 0);
-                if (sent <= 0) { shutdown(socks[i], SD_BOTH); closesocket(socks[i]); continue; }
-
-                char resp[1024] = {};
-                int t = 0;
-                int err_count = 0;
-                while (t < (int)sizeof(resp) - 1 && err_count < 3) {
-                    int n = recv(socks[i], resp + t, sizeof(resp) - 1 - t, 0);
-                    if (n == SOCKET_ERROR) {
-                        int err = WSAGetLastError();
-                        if (err == WSAECONNRESET) { shutdown(socks[i], SD_BOTH); closesocket(socks[i]); goto done_sock; }
-                        err_count++;
-                        continue;
-                    }
-                    if (n == 0) break;
-                    t += n;
-                }
-                resp[t] = '\0';
-                shutdown(socks[i], SD_BOTH);
-                closesocket(socks[i]);
-                done_sock:
-
-                char* nl = strchr(resp, '\n');
-                if (!nl) continue;
-                *nl = '\0';
-                if (strcmp(resp, "OK") != 0) continue;
-                char* l = nl + 1;
-                nl = strchr(l, '\n');
-                if (!nl) continue;
-                *nl = '\0';
-                l = nl + 1;
-                nl = strchr(l, '\n');
-                if (nl) *nl = '\0';
-
-                char ip_str[16];
-                snprintf(ip_str, sizeof(ip_str), "%u.%u.%u.%u",
-                    (targets[i] >> 24) & 0xFF, (targets[i] >> 16) & 0xFF,
-                    (targets[i] >> 8) & 0xFF, targets[i] & 0xFF);
-
-                int written = snprintf(out_pos, remaining, "%s|%s|1984\n", l, ip_str);
-                if (written > 0 && written < (int)remaining) {
-                    out_pos += written;
-                    remaining -= written;
-                    count++;
-                } else if (written >= (int)remaining) {
-                    goto done;
-                }
-            }
-        }
-    }
-
-probe_localhost:
-    // Probe 127.0.0.1 directly for same-machine discovery
-    if (count < DISCOVERY_MAX_SERVERS) {
-        SOCKET lsock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        if (lsock != INVALID_SOCKET) {
-            u_long nonblock = 1;
-            ioctlsocket(lsock, FIONBIO, &nonblock);
-            struct sockaddr_in laddr;
-            memset(&laddr, 0, sizeof(laddr));
-            laddr.sin_family = AF_INET;
-            laddr.sin_port = htons(1984);
-            inet_pton(AF_INET, "127.0.0.1", &laddr.sin_addr);
-            connect(lsock, (struct sockaddr*)&laddr, sizeof(laddr));
-
-            fd_set ws;
-            FD_ZERO(&ws);
-            FD_SET(lsock, &ws);
-            struct timeval tv = {0, 500 * 1000};
-            if (select(0, NULL, &ws, NULL, &tv) > 0) {
-                int err = 0;
-                socklen_t el = sizeof(err);
-                getsockopt(lsock, SOL_SOCKET, SO_ERROR, (char*)&err, &el);
-                if (err == 0) {
-                    u_long block = 0;
-                    ioctlsocket(lsock, FIONBIO, &block);
-                    DWORD st = 500;
-                    setsockopt(lsock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&st, sizeof(st));
-                    setsockopt(lsock, SOL_SOCKET, SO_SNDTIMEO, (const char*)&st, sizeof(st));
-
-                    const char* req = "GET_SERVER_NAME\n\n";
-                    int sent = send(lsock, req, (int)strlen(req), 0);
-                    if (sent <= 0) { shutdown(lsock, SD_BOTH); closesocket(lsock); goto done; }
-
-                    char resp[1024] = {};
-                    int t = 0;
-                    while (t < (int)sizeof(resp) - 1) {
-                        int n = recv(lsock, resp + t, sizeof(resp) - 1 - t, 0);
-                        if (n <= 0) break;
-                        t += n;
-                    }
-
-                    resp[t] = '\0';
-                    shutdown(lsock, SD_BOTH);
-                    closesocket(lsock);
-
-                    char* nl = strchr(resp, '\n');
-                    if (nl) {
-                        *nl = '\0';
-                        if (strcmp(resp, "OK") == 0) {
-                            char* l = nl + 1;
-                            nl = strchr(l, '\n');
-                            if (nl) {
-                                l = nl + 1;
-                                nl = strchr(l, '\n');
-                                if (nl) *nl = '\0';
-
-                                // Skip if same server was already found via subnet scan
-                                char* existing = out;
-                                int already_found = 0;
-                                while (existing && existing < out_pos) {
-                                    char* pipe = strchr(existing, '|');
-                                    if (pipe) {
-                                        *pipe = '\0';
-                                        if (strcmp(existing, l) == 0) { already_found = 1; *pipe = '|'; break; }
-                                        *pipe = '|';
-                                    }
-
-                                    char* next_nl = strchr(existing, '\n');
-                                    existing = next_nl ? next_nl + 1 : NULL;
-                                }
-                                if (already_found) {
-                                    LOGF("[Discovery] Skip 127.0.0.1 (already found via subnet): %s", l);
-                                    goto skip_localhost_add;
-                                }
-
-                                {
-                                int written = snprintf(out_pos, remaining, "%s|127.0.0.1|1984\n", l);
-                                if (written > 0 && written < (int)remaining) {
-                                    out_pos += written;
-                                    remaining -= written;
-                                    count++;
-                                    LOGF("[Discovery] Found server at 127.0.0.1: %s", l);
-                                }
-                                }
-                                skip_localhost_add: ;
-                            }
-                        }
-                    }
-                } else {
-                    shutdown(lsock, SD_BOTH);
-                    closesocket(lsock);
-                }
-            } else {
-                shutdown(lsock, SD_BOTH);
-                closesocket(lsock);
-            }
-        }
-    }
-
-done:
-    free(adapters);
-    WSACleanup();
-    LOGF("[Discovery] TCP scan complete: %d servers found", count);
     return count;
 }

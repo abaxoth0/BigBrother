@@ -94,3 +94,30 @@ func TestMigrationRejectsIncompleteTLSIdentity(t *testing.T) {
 		t.Fatal("original key changed")
 	}
 }
+
+func TestRetiredTLSCannotReplaceLostActivePair(t *testing.T) {
+	parent := t.TempDir()
+	legacyDB := filepath.Join(parent, "bb-server.db")
+	oldDir := filepath.Join(parent, "tls")
+	if _, err := tlsutil.LoadOrCreateCert(filepath.Join(oldDir, "server.crt"), filepath.Join(oldDir, "server.key")); err != nil {
+		t.Fatal(err)
+	}
+	activeDB, err := Prepare(legacyDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(activeDB, []byte("existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"server.crt", "server.key"} {
+		if err := os.Remove(filepath.Join(parent, "data", "tls", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Prepare(legacyDB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tlsutil.LoadServerIdentity(activeDB); err == nil {
+		t.Fatal("retired TLS identity became active")
+	}
+}

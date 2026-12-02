@@ -16,11 +16,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The BigBrother Client service now coordinates client applications, handles the server connection and routes frontend and command-line requests. Each backend service start or restart starts the firewall, including while offline. The firewall stops if the backend stops or crashes. The frontend stays available for service controls.
-- To upgrade from 2.2.0, run `BigBrother-3.0.0-Client-Setup.exe` once on each machine. The 2.2.0 updater rejects the added process monitor executable. Full Setup also migrates older installations where the firewall launches the backend. Subsequent upgrades can use client update packages.
+- A 2.2.0 client using an older single-package 3.0.0 publication requires full Client Setup to add the process monitor and migrate services. The routed publication offers the compatible 2.2.1 bridge before Setup instead.
+- Release packaging uses the local historical archive by default, verifies frontend provenance and historical packages, tests the complete candidate and promotes it atomically after native Windows qualification.
 - Client Setup offers independent Windows startup settings for the backend and firewall services. Both default to Automatic. A separate **Start the client backend service now** checkbox is selected by default and also works with Manual startup.
 - Applications now live under `app/`, shared native code under `lib/common/`, build scripts under `scripts/`, and installer definitions under `installer/`. The client backend uses C++20. Native projects share formatting settings, Doxygen configuration and a documentation coverage check.
 
 ### Fixed
+
+- Client status refreshes and server selection now finish applying their UI updates before completing.
+
+- The server writes accepted log records in order and flushes queued records before shutdown or a fatal exit.
+- Discovery uses the reachable reply address and configured server port. When broadcast is unavailable the client offers manual endpoint settings. Disconnecting a Windows desktop session now releases its process monitor until reconnection.
+- Firewall policy reload preserves the active rules and DNS caches when the policy file is locked, missing or unreadable. The firewall reports ready after both its driver and local pipe initialize and waits for pending IPC requests to stop before releasing policy state.
+- Updated the Windows client TLS library to Mbed TLS 3.6.8, including upstream handshake and certificate-processing fixes.
+
+- Server startup preserves established TLS identities on credential loss or damage. Administrators can stage a verified replacement pair for deliberate rotation.
+- Client settings preserve the existing configuration on storage errors. Failed fields remain editable for retry, and the fallback whitelist preference survives a backend restart.
+- Client updates preserve a manually stopped firewall, check file/directory conflicts before stopping services, and restore the original path types during interrupted-update recovery.
+
+- Server enrollment saves the client identity and credentials together and retains a failed approval for retry. Every SQLite connection now uses the same lock timeout and foreign-key enforcement.
+- Server whitelist editing and export preserve saved data after read errors. Creating or renaming a list and saving its rules now commit together, including temporary lists and imports.
+- The server whitelist table retrieves rule counts in a single request. Policy composition reads a consistent snapshot during edits and timer expiry, and client status refreshes reuse the current policy revision.
+- Server control requests and responses have size and time limits. The server panel can recover from a stalled pipe, and event subscriptions deliver the acknowledgement before updates, restrict administrative events to the local frontend and reconnect when a subscriber falls behind.
+- Full Setup restores the previous application files and service configuration after a failed upgrade. Client Setup and uninstall preserve the inbound firewall rules belonging to a co-installed server.
 
 - Clients on 2.1.0, 2.1.1 and 2.2.0 can upgrade from the Updates tab through the 2.2.1 transition release. The next check offers the selected Client Setup and migrates the existing Windows services. Administrators publish the release once for all clients.
 - The 3.0.1 updater verifies the file inventory shipped with each update. Future releases can add or retire application files without requiring the previous client to know their names. A 3.0.0 client first receives the compatible 3.0.1 package.

@@ -99,7 +99,7 @@ preparation worker. See [client backend architecture](CLIENT-BACKEND.md).
 
 | Command | Arguments | Response Data | Description |
 |---------|-----------|---------------|-------------|
-| `GET_STATUS` | none | Name, IP, firewall status, backend status, whitelist revision, PID, server reachability, subscription status, filtration flag, local blacklist flag, server blacklist flag | The final field is `0`, `1`, or `unknown`. Older backends omit one or both blacklist fields |
+| `GET_STATUS` | none | Name, IP, firewall status, backend status, whitelist revision, PID, server reachability, subscription status, filtration flag, local blacklist flag, server blacklist flag | The backend status is `starting` during its initial firewall restart and `running` when ready. The final field is `0`, `1`, or `unknown`. Older backends omit one or both blacklist fields |
 | `SET_PROCESS_BLACKLIST_ENABLED` | `0` or `1` | none | Persist the blacklist preference for this device |
 | `GET_PROCESS_BLACKLIST` | none | One normalized rule per field | Read this subscription’s latest rule list, including when paused. An empty OK means the list is empty. ERROR means it is unavailable |
 | `GET_WHITELIST` | none | Whitelist entries (one per line) | Get current whitelist |
@@ -177,6 +177,20 @@ Changed reports publish `CLIENT_POLICY_CHANGED` with `name` so the administrator
 frontend can refresh without waiting for its timer; identical reports only renew
 activity and connection lifetime.
 
+Each subscription receives the entire success frame before its first event.
+The administrator pipe receives registration, presence and policy reports.
+Authenticated clients receive global policy and publication changes. Approval and
+IPv6 preference events go to the named client. A full event queue or stalled write
+closes that subscription so the consumer reconnects and reloads current state.
+
+Control requests allow up to 64 fields and 4 MiB of values by default. Bulk
+list edits, preset saves, activation, timer reset and user deletion allow up to
+65,536 fields and 16 MiB. A single value must fit below 4 MiB. Update
+publications allow one field of up to 128 KiB, or 512 KiB for a bundle.
+Replies allow up to 65,536 fields and 16 MiB. The server bounds an ordinary
+response write to ten seconds. The desktop command client cancels an incomplete
+exchange after ten seconds and opens a fresh pipe for the next operation.
+
 Subscriptions belong to a connection session. `SUBSCRIBE` establishes a session
 when needed; disconnect, expiry, user deletion and shutdown close its event
 streams. Heartbeats and cleanup from an older session cannot refresh or delete a
@@ -227,8 +241,8 @@ remains limited to `LocalSubnet`. Port and profile changes require a server rest
 | `GET_SERVER_STATUS` | none | none | Check if server is running |
 | `GET_FIREWALL_PUBLIC` | none | 0/1 | Read Public-profile firewall access (default 1) |
 | `SET_FIREWALL_PUBLIC` | enabled (0/1) | none | Persist Public-profile access for the next server start; administrator pipe only |
-| `APPROVE` | `name` | none | Approve pending user |
-| `REJECT` | `name` | none | Reject pending user |
+| `APPROVE` | `name`, optional registration ID | none | Approve pending user |
+| `REJECT` | `name`, optional registration ID | none | Reject pending user |
 | `DISCONNECT` | `name` | none | Disconnect a user |
 | `DELETE_USERS` | `name` | none | Delete user(s) |
 | `CHANGE_NAME` | `oldName`, `newName` | none | Change user name |
@@ -236,9 +250,9 @@ remains limited to `LocalSubnet`. Port and profile changes require a server rest
 | `GET_CLIENTS_DETAILS` | none | One JSON array | Get connected clients with policy reports and activity timestamps |
 | `GET_REGISTERED_USERS` | none | One JSON array of `name`/`address` objects | List all registered users, including offline users, through the administrator pipe; credentials are excluded |
 | `SET_CLIENT_IPV6_BLOCK` | `name`, `0` or `1` | none | Request a persisted IPv6 blocking preference for a connected client supporting remote control |
-| `GET_PENDING` | none | `name:addr` lines | Get pending users |
+| `GET_PENDING` | optional `registration-ids` | `name:addr:unix_time` lines or versioned registration fields | Get pending users |
 | `GET_WHITELISTS` | none | `name:count:active` lines | Get all regular and temporary whitelists (legacy response) |
-| `GET_WHITELISTS_DETAILS` | none | JSON array | Get names, active flags and optional `temporary` timer metadata (`durationSeconds`, `remainingSeconds`, `autoDelete`) |
+| `GET_WHITELISTS_DETAILS` | none | JSON array | Get names, active flags, parsed rule counts (`entryCount`, including inherited rules, optional on older servers) and optional `temporary` timer metadata (`durationSeconds`, `remainingSeconds`, `autoDelete`) |
 | `CREATE_TEMPORARY_WHITELIST` | name, durationSeconds, autoDelete (0/1) | OK | Create an inactive temporary whitelist with a positive duration |
 | `UPDATE_WHITELIST_TIMER` | name, durationSeconds, remainingSeconds or `unchanged`, autoDelete (0/1) | OK | Apply the initial-duration delta to remaining time, or set remaining time explicitly; zero expires immediately |
 | `RESET_WHITELIST_TIMERS` | one or more names | OK | Reset temporary countdowns to their initial durations without changing activity |
@@ -249,6 +263,7 @@ remains limited to `LocalSubnet`. Port and profile changes require a server rest
 | `DELETE_WHITELIST` | `name` | none | Delete whitelist |
 | `RENAME_WHITELIST` | `oldName`, `newName` | none | Rename whitelist |
 | `SAVE_WHITELIST` | `name` + entries | none | Save/replace whitelist entries |
+| `EDIT_WHITELIST` | mode, original name, new name, entries | none | Atomically create or rename a list and replace its rules. Mode is `edit`, `create` or `temporary`. Creation uses an empty original name. Temporary lists start paused at 900 seconds. |
 | `SYNC_WHITELISTS` | none | none | Broadcast the saved composed whitelist revision for clients to check and repair differences |
 | `GET_CLIENT_UPDATE` | none | One JSON metadata value, or no data | Read the published client update |
 | `SET_CLIENT_UPDATE` | Legacy JSON metadata, or an empty string | none | Publish a single legacy reference or withdraw the entire publication |
@@ -268,8 +283,7 @@ Pending registrations remain distinct even when their name matches a registered
 user. The registry command is unavailable to remote TCP clients.
 
 `SET_CLIENT_IPV6_BLOCK` is restricted to the administrator pipe. It publishes
-`CLIENT_IPV6_BLOCK_CHANGED` with `name` and `enabled` (`0`/`1`); clients ignore
-events addressed to another name. The target persists the preference with the
+`CLIENT_IPV6_BLOCK_CHANGED` with `name` and `enabled` (`0`/`1`) to the named client and administrator pipe. The target persists the preference with the
 same operation used by its settings UI, applies it when the firewall is
 available, and immediately reports its actual policy even if saving failed.
 `OK` acknowledges queuing the request; it does not change the cached client
@@ -358,7 +372,14 @@ The client<->server TCP channel (:1984) is **TLS 1.2+**:
 
 1. The client generates a persistent ECDSA-P256 identity key and sends its public
    key with `REGISTER` (`name`, `ip`, `sign_public_hex`). The server binds it at
-   approval.
+   approval. Approval saves the identity and its token in one transaction. If storage
+   fails, the pending registration remains available for retry until it expires.
+   A concurrent decision on the same registration returns an error. Current
+   frontends request `GET_PENDING registration-ids`. The response starts with
+   `registration-ids`, followed by name, address, Unix creation time and request
+   ID for each pending registration. Passing this ID as the second argument to
+   `APPROVE` or `REJECT` prevents a stale decision from consuming a replacement.
+   Legacy requests retain the name-only form.
 2. To fetch its token the client runs:
    - `GET_TOKEN_CHALLENGE <name>` → returns a single-use nonce (60s TTL).
    - `GET_TOKEN <name> <nonce> <signature_hex>` — the signature is ECDSA-P256/SHA-256

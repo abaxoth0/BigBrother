@@ -2,7 +2,7 @@ package discovery
 
 import (
 	"net"
-	"strings"
+
 	"testing"
 	"time"
 
@@ -46,7 +46,7 @@ func TestUDPAdvertisesRunningPortAndThrottlesAcrossSockets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(buf[:n]), ResponseMagic+"\nTest Server\n") || !strings.HasSuffix(string(buf[:n]), "\n4443\n") {
+	if string(buf[:n]) != ResponseMagic+"\nTest Server\n127.0.0.1\n4443\n" {
 		t.Fatalf("wrong advertisement: %q", buf[:n])
 	}
 	if _, err := second.Write([]byte(DiscoveryMagic)); err != nil {

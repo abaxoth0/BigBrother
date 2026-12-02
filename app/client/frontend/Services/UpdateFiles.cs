@@ -11,6 +11,8 @@ public sealed class UpdateSnapshot
 {
     public List<UpdateFile> Files { get; set; } = new();
 
+    public List<string>? AddedPaths { get; set; }
+
     public static string SafePath(string root, string name)
     {
         var path = Path.GetFullPath(Path.Combine(root, name));
@@ -104,17 +106,30 @@ public sealed class UpdateSnapshot
         Func<string, FileStream>? createFile = null)
     {
         Verify(root, backup);
-        var names = Files.Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var original = Files.ToDictionary(file => file.Name, StringComparer.OrdinalIgnoreCase);
+        var added = AddedPaths?.ToHashSet(StringComparer.OrdinalIgnoreCase);
         void RemoveNew(string directory)
         {
             foreach (var path in Directory.EnumerateFileSystemEntries(directory))
             {
                 RejectLinks(path);
-                if (Directory.Exists(path)) RemoveNew(path);
-                if (!names.Contains(Path.GetRelativePath(root, path)))
+                var directoryEntry = Directory.Exists(path);
+                if (directoryEntry) RemoveNew(path);
+                var relative = Path.GetRelativePath(root, path);
+                var remove = original.TryGetValue(relative, out var item)
+                    ? item.Directory != directoryEntry
+                    : added == null || added.Contains(relative);
+                if (!remove && !directoryEntry && !original.ContainsKey(relative))
                 {
+                    int marker = relative.LastIndexOf(".bbupdate-", StringComparison.OrdinalIgnoreCase);
+                    if (marker > 0 && Guid.TryParseExact(relative[(marker + 10)..], "N", out _))
+                        remove = original.ContainsKey(relative[..marker]) || added?.Contains(relative[..marker]) == true;
+                }
+                if (remove)
+                {
+                    if (directoryEntry && Directory.EnumerateFileSystemEntries(path).Any()) continue;
                     File.SetAttributes(path, FileAttributes.Normal);
-                    if (Directory.Exists(path)) Directory.Delete(path); else File.Delete(path);
+                    if (directoryEntry) Directory.Delete(path); else File.Delete(path);
                 }
             }
         }
