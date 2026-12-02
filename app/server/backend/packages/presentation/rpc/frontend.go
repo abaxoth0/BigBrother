@@ -370,7 +370,7 @@ func (h *FrontendHandler) handle(conn net.Conn) {
 				continue
 			}
 			log.Info("Approving user \""+args[0]+"\"...", nil)
-			if _, err := h.ApproveUser(args[0]); err != nil {
+			if _, err := h.ApproveUser(args[0], args[1:]...); err != nil {
 				log.Error("Approving user \""+args[0]+"\"", err.Error(), nil)
 				writeErrorTLV(conn, err.Error())
 			} else {
@@ -413,7 +413,10 @@ func (h *FrontendHandler) handle(conn net.Conn) {
 				writeErrorTLV(conn, "Missing name")
 				continue
 			}
-			h.RejectUser(args[0])
+			if err := h.RejectUser(args[0], args[1:]...); err != nil {
+				writeErrorTLV(conn, err.Error())
+				continue
+			}
 			h.bus.Publish(notification.Event{
 				Type: notification.UserRejected,
 				Data: map[string]string{"name": args[0]},
@@ -516,7 +519,15 @@ func (h *FrontendHandler) handle(conn net.Conn) {
 
 		case "GET_PENDING":
 			var data []string
+			withIDs := len(args) == 1 && args[0] == "registration-ids"
+			if withIDs {
+				data = append(data, "registration-ids")
+			}
 			for _, user := range h.pendingUsers.GetAll() {
+				if withIDs {
+					data = append(data, user.Name, user.Addr, strconv.FormatInt(user.CreatedAt.Unix(), 10), user.RegistrationID)
+					continue
+				}
 				data = append(data, fmt.Sprintf("%s:%s:%d", user.Name, user.Addr, user.CreatedAt.Unix()))
 			}
 			writeTLVResponse(conn, data...)
@@ -870,31 +881,19 @@ func (h *FrontendHandler) SetWhitelistEntries(name string, entries []string) err
 	return h.db.ReplaceWhitelistEntries(entries, name)
 }
 
-func (h *FrontendHandler) ApproveUser(name string) (string, error) {
-	user, err := h.pendingUsers.Pop(name)
-	if err != nil {
-		return "", err
-	}
-	if _, err := h.db.CreateUser(user.Name, user.Addr); err != nil {
-		return "", err
-	}
-	// Bind the client's public identity key from this registration. Approval is
-	// the trust decision, so the key from the approved registration is used
-	// (this also lets a re-registered existing user rebind a fresh key).
-	if user.SignPublic != "" {
-		if err := h.db.SetUserSignPublic(user.Name, user.SignPublic); err != nil {
-			return "", err
-		}
-	}
+func (h *FrontendHandler) ApproveUser(name string, registrationID ...string) (string, error) {
 	token := issueToken()
-	if err := h.db.SetUserToken(user.Name, token); err != nil {
+	if err := h.pendingUsers.Approve(name, func(registration entity.PendingUser) error {
+		return h.db.EnrollUser(registration, token)
+	}, registrationID...); err != nil {
 		return "", err
 	}
 	return token, nil
 }
 
-func (h *FrontendHandler) RejectUser(name string) {
-	h.pendingUsers.Pop(name) // ignore error, user just won't be approved
+func (h *FrontendHandler) RejectUser(name string, registrationID ...string) error {
+	_, err := h.pendingUsers.Pop(name, registrationID...)
+	return err
 }
 
 func (h *FrontendHandler) GetUserToken(name string) (string, error) {

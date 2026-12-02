@@ -107,6 +107,18 @@ static async Task<T> WhitelistReply<T>(string name, Func<IpcService, Task<T>> ac
     return await request.WaitAsync(timeout.Token);
 }
 
+var registrationId = Guid.NewGuid().ToString();
+var pendingRequest = new[] { "GET_PENDING", "16", "registration-ids" };
+var currentPending = await WhitelistReply(name, service => service.GetPendingAsync(), pendingRequest,
+    ["registration-ids", "alice", "[::1]", "1", registrationId]);
+Check(currentPending.Single().RegistrationId == registrationId && currentPending.Single().Address == "[::1]",
+    "Pending request identity or address lost");
+await WhitelistReply(name, service => service.ApproveUserAsync("alice", registrationId),
+    ["APPROVE", "5", "alice", "36", registrationId], []);
+var legacyPending = await WhitelistReply(name, service => service.GetPendingAsync(), pendingRequest, ["alice:127.0.0.1:1"]);
+Check(legacyPending.Single().RegistrationId == null, "Legacy registration carried an ID");
+await WhitelistReply(name, service => service.RejectUserAsync("alice"), ["REJECT", "5", "alice"], []);
+
 foreach (var enabled in new[] { false, true })
 {
     var valueText = enabled ? "1" : "0";

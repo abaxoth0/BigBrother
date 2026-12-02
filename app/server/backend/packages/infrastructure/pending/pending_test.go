@@ -1,6 +1,8 @@
 package pending
 
 import (
+	"bigbrother_server_backend/packages/domain/entity"
+	"errors"
 	"testing"
 	"time"
 )
@@ -48,5 +50,50 @@ func TestPendingExpiry(t *testing.T) {
 
 	if got := s.GetAll(); len(got) != 0 {
 		t.Fatalf("expected expired pending to be dropped, got %d", len(got))
+	}
+}
+
+func TestApprovalFailureRetainsExactRequest(t *testing.T) {
+	s := NewUserStorage()
+	if err := s.Add("alice", "addr", "original-key"); err != nil {
+		t.Fatal(err)
+	}
+	writing := make(chan struct{})
+	release := make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		result <- s.Approve("alice", func(entity.PendingUser) error {
+			close(writing)
+			<-release
+			return errors.New("save failed")
+		})
+	}()
+	<-writing
+	if err := s.Approve("alice", func(entity.PendingUser) error { return nil }); err == nil {
+		t.Fatal("double approval")
+	}
+	if _, err := s.Pop("alice"); err == nil {
+		t.Fatal("rejected during approval")
+	}
+	if err := s.Add("alice", "other", "other-key"); err == nil {
+		t.Fatal("replaced during approval")
+	}
+	close(release)
+	if <-result == nil {
+		t.Fatal("save error lost")
+	}
+	if err := s.Approve("alice", func(u entity.PendingUser) error {
+		if u.SignPublic != "original-key" || u.Addr != "addr" {
+			t.Fatalf("wrong pending user: %+v", u)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.GetAll(); len(got) != 0 {
+		t.Fatalf("committed claim retained: %v", got)
+	}
+	if err := s.Add("alice", "other", "other-key"); err != nil {
+		t.Fatal(err)
 	}
 }

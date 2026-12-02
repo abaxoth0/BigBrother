@@ -402,7 +402,21 @@ public class IpcService : IDisposable
 
             try
             {
-                var (status, data) = SendCommand("GET_PENDING");
+                var (status, data) = SendCommand("GET_PENDING", "registration-ids");
+                if (status == "OK" && data.FirstOrDefault() == "registration-ids")
+                {
+                    if ((data.Count - 1) % 4 != 0) throw new InvalidDataException("Incomplete registration details");
+                    for (int i = 1; i < data.Count; i += 4)
+                    {
+                        pending.Add(new PendingRegistration
+                        {
+                            Name = data[i], Address = data[i + 1],
+                            CreatedAt = DateTimeOffset.FromUnixTimeSeconds(long.Parse(data[i + 2])).LocalDateTime,
+                            RegistrationId = data[i + 3]
+                        });
+                    }
+                    return pending;
+                }
                 if (status == "OK")
                 {
                     foreach (var line in data)
@@ -437,7 +451,7 @@ public class IpcService : IDisposable
         return pending;
     }
 
-    public async Task<bool> ApproveUserAsync(string name)
+    public async Task<bool> ApproveUserAsync(string name, string? registrationId = null)
     {
         await _connectionLock.WaitAsync();
         try
@@ -445,7 +459,7 @@ public class IpcService : IDisposable
             if (!await ConnectAsync()) return false;
             try
             {
-                var (status, _) = SendCommand("APPROVE", name);
+                var (status, _) = SendCommand("APPROVE", registrationId == null ? [name] : [name, registrationId]);
                 return status == "OK";
             }
             finally
@@ -503,7 +517,7 @@ public class IpcService : IDisposable
         }
     }
 
-    public async Task<bool> RejectUserAsync(string name)
+    public async Task<bool> RejectUserAsync(string name, string? registrationId = null)
     {
         await _connectionLock.WaitAsync();
         try
@@ -511,7 +525,7 @@ public class IpcService : IDisposable
             if (!await ConnectAsync()) return false;
             try
             {
-                var (status, _) = SendCommand("REJECT", name);
+                var (status, _) = SendCommand("REJECT", registrationId == null ? [name] : [name, registrationId]);
                 return status == "OK";
             }
             finally
