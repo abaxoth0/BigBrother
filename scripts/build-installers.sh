@@ -20,6 +20,10 @@ if [[ ! -f "$PAYLOAD_DIR/build-configuration.txt" ]] || \
     echo "Payload configuration does not match $BUILD_CONFIGURATION; run build.sh $BUILD_CONFIGURATION for this payload first." >&2
     exit 1
 fi
+if [[ "$BUILD_CONFIGURATION" == Release ]]; then
+    BB_UPDATE_BRIDGES="$(python3 "$SCRIPT_DIR/release.py" resolve-archive)"
+    export BB_UPDATE_BRIDGES
+fi
 source "$SCRIPT_DIR/inno-env.sh"
 INSTALLER_OUTPUT_DIR="${3:-$REPO_ROOT/dist/installers}"
 VERSION="$(python3 "$SCRIPT_DIR/version.py")"
@@ -50,11 +54,6 @@ done
 if [[ "$BUILD_CONFIGURATION" == Release ]]; then
     python3 "$SCRIPT_DIR/release.py" verify-frontends "$PAYLOAD_DIR"
     release_destination="$(realpath -m "$INSTALLER_OUTPUT_DIR")"
-    release_archive="${BB_UPDATE_BRIDGES:?Set BB_UPDATE_BRIDGES to the verified release archive (see docs/INSTALLERS.md).}"
-    if [[ ! -s "$release_archive/historical-hashes.json" ]]; then
-        echo "Missing historical archive index: $release_archive/historical-hashes.json" >&2
-        exit 1
-    fi
     mkdir -p "$(dirname "$release_destination")"
     INSTALLER_OUTPUT_DIR="$(mktemp -d "$(dirname "$release_destination")/.bb-candidate.XXXXXXXX")"
     release_payload="$(mktemp -d)"
@@ -84,7 +83,7 @@ python3 "$SCRIPT_DIR/stage-update-bridges.py" "$INSTALLER_OUTPUT_DIR"
 if [[ "$BUILD_CONFIGURATION" == Release ]]; then
     test_runner=(python3)
     if [[ -z "${DISPLAY:-}" ]]; then test_runner=(xvfb-run -a python3); fi
-    "${test_runner[@]}" "$SCRIPT_DIR/release.py" packages "$INSTALLER_OUTPUT_DIR" "$PAYLOAD_DIR" "$release_archive"
+    "${test_runner[@]}" "$SCRIPT_DIR/release.py" packages "$INSTALLER_OUTPUT_DIR" "$PAYLOAD_DIR" "$BB_UPDATE_BRIDGES"
     echo "Candidate ready for Windows qualification at $INSTALLER_OUTPUT_DIR"
     echo "Promote the qualified candidate with release.py promote to $release_destination"
 

@@ -118,6 +118,40 @@ class ReleaseQualificationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.verify_archive(archive, self.candidate)
 
+    def test_release_bootstraps_default_archive_then_uses_it_without_installers(self):
+        dist = self.root / "dist"
+        dist.mkdir()
+        self.candidate.rename(dist / "installers")
+        default = dist / "historical-archive"
+        self.assertEqual(release.resolve_archive(dist, None), default)
+        (dist / "installers").rename(self.candidate)
+        self.assertEqual(release.resolve_archive(dist, None), default)
+        release.verify_archive(default, self.candidate)
+
+    def test_explicit_archive_overrides_default_and_invalid_override_fails(self):
+        default = self.root / "historical-archive"
+        release.archive(self.candidate, default)
+        override = self.root / "external"
+        with self.assertRaisesRegex(ValueError, "Missing historical archive index"):
+            release.resolve_archive(self.root, override)
+        release.archive(self.candidate, override)
+        self.assertEqual(release.resolve_archive(self.root, override), override)
+        old = override / "BigBrother-2.2.1-Client-Update.exe"
+        old.write_bytes(b"z" * old.stat().st_size)
+        with self.assertRaisesRegex(ValueError, "hash index"):
+            release.resolve_archive(self.root, override)
+
+    def test_missing_and_damaged_shipped_pairs_leave_no_partial_archive(self):
+        with self.assertRaisesRegex(ValueError, "original 2.2.1 and 3.0.1"):
+            release.resolve_archive(self.root, None)
+        dist = self.root / "new"
+        dist.mkdir()
+        self.candidate.rename(dist / "installers")
+        (dist / "installers/BigBrother-2.2.1-Client-Update.exe").write_bytes(b"damaged")
+        with self.assertRaisesRegex(ValueError, "Invalid historical package"):
+            release.resolve_archive(dist, None)
+        self.assertFalse((dist / "historical-archive").exists())
+
     def test_checks_frontend_revision_configuration_and_all_binaries(self):
         for name in release.frontfiles():
             path = self.root / name
