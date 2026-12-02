@@ -98,6 +98,12 @@ firewall commands, service operations and the firewall wire adapter. LogsModule
 reads bounded binary chunks, reporting file identities and offsets to detect
 replacement and truncation. UpdatesModule launches a preparation worker in the
 requester's Windows session and restricts approved metadata to that process.
+Client settings saves acknowledge each field after its configuration write succeeds.
+The backend flushes an administrator/SYSTEM-only temporary file before replacing
+`config.ini`. Failed writes preserve the previous file. Failed fields stay
+editable in the frontend and can be retried. The fallback whitelist preference
+is saved in `[filtration] fallback_whitelist` and defaults to enabled.
+
 Server/session and configuration operations remain behind the backend pipe.
 
 A future client application needs its adapter and command handler added as a
