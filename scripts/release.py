@@ -234,14 +234,35 @@ def archive(source, destination):
         stage.rename(destination)
 
 
-def verify_archive(directory, candidate):
+def verify_archive(directory, candidate=None):
     sums = json.loads((directory / "historical-hashes.json").read_text())
     expected = {f"BigBrother-{v}-Client-Update{s}" for v in HISTORICAL for s in (".manifest.json", ".exe")}
     validators = {name for name, _ in validator_files()}
-    if sums != hashes(directory, expected | validators) or hashes(candidate, expected) != {
-        k: sums[k] for k in expected
-    }:
+    if sums != hashes(directory, expected | validators):
+        raise ValueError(f"Historical archive contents differ from the hash index at {directory}")
+    if candidate is not None and hashes(candidate, expected) != {name: sums[name] for name in expected}:
         raise ValueError("Historical bridge bytes differ from the qualified archive")
+
+
+def resolve_archive(dist, override):
+    directory = Path(override).absolute() if override else dist / "historical-archive"
+    if not override and not directory.exists():
+        shipped = dist / "installers"
+        required = [f"BigBrother-{v}-Client-Update{s}" for v in HISTORICAL for s in (".exe", ".manifest.json")]
+        if not all((shipped / name).is_file() for name in required):
+            raise ValueError(f"Place the original 2.2.1 and 3.0.1 Client Updates and manifests in {shipped}, "
+                             f"or set BB_UPDATE_BRIDGES to a verified historical archive.")
+        try:
+            archive(shipped, directory)
+        except (OSError, ValueError):
+            # A concurrent build can publish the complete archive first.
+            if not (directory / "historical-hashes.json").is_file():
+                raise
+    if not (directory / "historical-hashes.json").is_file():
+        raise ValueError(f"Missing historical archive index at {directory}. "
+                         "See docs/INSTALLERS.md to initialize a verified archive.")
+    verify_archive(directory)
+    return directory
 
 
 def python_tests(patterns, require_all):
@@ -460,8 +481,12 @@ def main():
         sub = commands.add_parser(name)
         for arg in parameters:
             sub.add_argument(arg, type=Path)
+    commands.add_parser("resolve-archive")
     args = vars(parser.parse_args())
     command = args.pop("command")
+    if command == "resolve-archive":
+        print(resolve_archive(ROOT / "dist", os.environ.get("BB_UPDATE_BRIDGES")))
+        return
     print(
         f"Suite {command}, revision {capture('git', 'rev-parse', 'HEAD')}, Python {platform.python_version()}",
         flush=True,

@@ -81,13 +81,13 @@ The WinDivert development library is not installed on target machines.
 
 Use a clean checkout of the candidate revision with Python 3.11+, Go, MinGW, .NET 10, Wine, Xvfb, Inno Setup and the historical Git objects. On Linux, run the portable suites independently with `python3 scripts/release.py portable`. Optional tests print their skip reason. The package suite requires the historical validators and the Setup installation fixture to execute.
 
-Once, create an archive from the **originally distributed** 2.2.1 and 3.0.1 Client Updates and manifests. Keep this archive and its hash index in read-only storage. Each later build verifies both complete pairs against the archive. Assign the new release its own version before building.
+The default archive is `dist/historical-archive`. On the first build, place the originally distributed 2.2.1 and 3.0.1 Client Updates and their manifests in `dist/installers`. Release packaging verifies the pairs and creates the archive with its hash index and historical validators. Later builds reuse and verify that archive. Keep a read-only backup and assign each new release its own version.
 
 ```sh
-python3 scripts/release.py archive /path/to/shipped-installers /path/to/historical-archive
-export BB_UPDATE_BRIDGES=/path/to/historical-archive
-scripts/publish.sh Release /path/to/payload
+scripts/publish.sh Release
 ```
+
+To use an external archive, create it once with `python3 scripts/release.py archive /path/to/shipped-installers /path/to/historical-archive` and set `BB_UPDATE_BRIDGES` to that archive for the build.
 
 Release builds publish both self-contained WPF applications from the checked-out revision. The frontend build record includes the .NET SDK, configuration and SHA-256 of every application and required native DLL. To supply Windows-built frontends, run `py -3 scripts/release.py frontends <payload>` from the same revision on Windows and copy both frontend directories and `frontend-build.json` together. Build the native payload with `scripts/build.sh Release <payload>`, then run `scripts/build-installers.sh Release <payload> <output>`. Debug accepts the existing Visual Studio folder-publish outputs.
 

@@ -56,7 +56,7 @@ version for all six applications.
 
 ## Installers and update manifests
 
-For a Release payload, publish from the clean candidate revision with `python3 scripts/release.py frontends /path/to/payload`. This records frontend input hashes and SDK details for qualification. Set `BB_UPDATE_BRIDGES` to the verified historical archive. [Release qualification](INSTALLERS.md#qualifying-and-promoting-a-release)
+For a Release payload, publish from the clean candidate revision with `python3 scripts/release.py frontends /path/to/payload`. This records frontend input hashes and SDK details for qualification. Release packaging uses `dist/historical-archive` by default. Set `BB_UPDATE_BRIDGES` to use an external verified archive. [Release qualification](INSTALLERS.md#qualifying-and-promoting-a-release)
 
 ```sh
 scripts/build-installers.sh Release /path/to/payload /path/to/installers

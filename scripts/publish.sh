@@ -18,6 +18,10 @@ if [[ $# -gt 2 ]]; then
     echo "Too many arguments; use --help for usage." >&2
     exit 2
 fi
+if [[ "$BUILD_CONFIGURATION" == Release ]]; then
+    BB_UPDATE_BRIDGES="$(python3 "$SCRIPT_DIR/release.py" resolve-archive)"
+    export BB_UPDATE_BRIDGES
+fi
 OUTPUT_DIR="${2:-$REPO_ROOT/dist}"
 source "$SCRIPT_DIR/frontend-files.sh"
 python3 "$SCRIPT_DIR/version.py"
