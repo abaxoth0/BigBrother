@@ -64,6 +64,18 @@ class ReleaseQualificationTests(unittest.TestCase):
             },
         )
 
+    @unittest.skipUnless(release.sys.platform.startswith("linux"), "Unix socket path limit")
+    def test_managed_suites_get_a_short_real_directory(self):
+        def check(command, **kwargs):
+            temp = Path(kwargs["env"]["TMPDIR"])
+            self.assertTrue(temp.is_dir())
+            self.assertEqual(temp.resolve(), temp)
+            self.assertLess(len(str(temp / ("CoreFxPipe_" + "x" * 75)).encode()), 108)
+
+        with patch.object(release.subprocess, "run", side_effect=check) as run:
+            release.managed(["sample.csproj"])
+            run.assert_called_once()
+
     def test_requires_windows_before_touching_previous_release(self):
         with self.assertRaises(FileNotFoundError):
             release.promote(self.candidate, self.output)

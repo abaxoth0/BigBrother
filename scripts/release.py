@@ -258,8 +258,14 @@ def python_tests(patterns, require_all):
 
 
 def managed(projects):
-    for project in projects:
-        subprocess.run(["dotnet", "run", "--project", project, "-c", CONFIG], cwd=ROOT, check=True)
+    # Unix named pipes use TMPDIR as part of their socket name (108 bytes on Linux).
+    with tempfile.TemporaryDirectory(dir="/tmp" if sys.platform.startswith("linux") else None) as temp:
+        env = os.environ.copy()
+        if sys.platform.startswith("linux"):
+            env["TMPDIR"] = temp
+        for project in projects:
+            subprocess.run(["dotnet", "run", "--project", project, "-c", CONFIG], cwd=ROOT, env=env, check=True)
+
 
 
 def portable(release=False):
