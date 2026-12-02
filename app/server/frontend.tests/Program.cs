@@ -107,6 +107,23 @@ static async Task<T> WhitelistReply<T>(string name, Func<IpcService, Task<T>> ac
     return await request.WaitAsync(timeout.Token);
 }
 
+using (var bounded = new IpcService(name, commandTimeoutMs: 200))
+{
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+    using (var stalled = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous))
+    {
+        var request = bounded.GetServerNameAsync();
+        await stalled.WaitForConnectionAsync(deadline.Token);
+        await stalled.WriteAsync("OK\n8\npartial"u8.ToArray(), deadline.Token);
+        Check(await request.WaitAsync(deadline.Token) == "", "Incomplete command frame reported success");
+    }
+    using var healthy = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+    var retry = bounded.GetServerNameAsync();
+    await healthy.WaitForConnectionAsync(deadline.Token);
+    await healthy.WriteAsync("OK\n4\nroom\n\n"u8.ToArray(), deadline.Token);
+    Check(await retry.WaitAsync(deadline.Token) == "room", "Incomplete command blocked the next request");
+}
+
 foreach (var enabled in new[] { false, true })
 {
     var valueText = enabled ? "1" : "0";

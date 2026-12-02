@@ -37,7 +37,7 @@ func TestWhitelistSyncRequest(t *testing.T) {
 	defer client.Close()
 	client.SetDeadline(time.Now().Add(5 * time.Second))
 	sub := notification.NewSubscriber(server, 4096)
-	if err := bus.Add(sub); err != nil {
+	if err := bus.Subscribe(sub, nil); err != nil {
 		t.Fatal(err)
 	}
 	defer bus.Remove(sub)
