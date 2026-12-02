@@ -442,7 +442,7 @@ static DWORD handle_client(LPVOID param) {
             client_name[0] ? client_name : "unknown",
             "127.0.0.1",
             daemon_ok ? "running" : "not_running",
-            "running",
+            backend_startup_complete ? "running" : "starting",
             rev_str,
             pid_str,
             server_ok ? "running" : "not_running",

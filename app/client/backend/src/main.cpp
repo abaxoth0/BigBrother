@@ -60,6 +60,7 @@ static int run_backend(const char* server_ip) {
     if (!stop) return static_cast<int>(GetLastError());
     g_ServiceStopEvent = stop.get();
     LoadFallbackWhitelistPreference();
+    backend_startup_complete = !g_StatusHandle;
     if (StartClientServer() != 0) return ERROR_OPEN_FAILED;
 
     if (g_StatusHandle) {
@@ -71,6 +72,7 @@ static int run_backend(const char* server_ip) {
         if (!client::firewall().control(client::FirewallAction::restart)) {
             LOGE("[Daemon] Could not start the firewall during client service startup");
         }
+        backend_startup_complete = true;
     } else SetConsoleCtrlHandler(ConsoleControlHandler, TRUE);
 
     load_server_ip();

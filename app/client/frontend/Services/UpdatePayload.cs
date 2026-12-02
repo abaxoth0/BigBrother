@@ -109,9 +109,40 @@ internal sealed class UpdatePayload
         return new(root, files);
     }
 
+    internal void ValidateDestination(string destination)
+    {
+        foreach (var name in files.Keys.Append(InventoryName))
+        {
+            var path = UpdateSnapshot.SafePath(destination, name);
+            if (Directory.Exists(path))
+                throw new IOException("An update file would replace a directory: " + name);
+            for (var parent = Path.GetDirectoryName(path); parent != null && !Names.Equals(parent, destination);
+                parent = Path.GetDirectoryName(parent))
+                if (File.Exists(parent))
+                    throw new IOException("An update directory would replace a file: " + parent);
+        }
+    }
+
+    internal void RecordAddedPaths(UpdateSnapshot snapshot)
+    {
+        var existing = snapshot.Files.Select(file => file.Name).ToHashSet(Names);
+        var added = new HashSet<string>(Names);
+        foreach (var name in files.Keys.Append(InventoryName))
+        {
+            for (var path = name.Replace('/', Path.DirectorySeparatorChar); !string.IsNullOrEmpty(path);
+                path = Path.GetDirectoryName(path))
+            {
+                if (existing.Contains(path)) break;
+                added.Add(path);
+            }
+        }
+        snapshot.AddedPaths = added.ToList();
+    }
+
     internal void Install(string destination, UpdateSnapshot snapshot, Func<string, FileStream>? createFile = null,
         Action<string, UpdateFile?>? prepare = null)
     {
+        ValidateDestination(destination);
         var previous = snapshot.Files.Where(file => !file.Directory).ToDictionary(
             file => file.Name.Replace(Path.DirectorySeparatorChar, '/'), Names);
         var inventory = UpdateSnapshot.SafePath(destination, InventoryName);

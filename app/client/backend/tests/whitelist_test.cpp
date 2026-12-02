@@ -1,6 +1,7 @@
 #include "../include/ipc_daemon.h"
 #include "../include/ipc_client.h"
 #include "process_monitors.h"
+#include "runtime.h"
 #include <assert.h>
 #include <filesystem>
 #include <stdio.h>
@@ -119,6 +120,9 @@ int main(void) {
     auto revision = monitors.revision();
     assert(monitors.publish(revision, false, "a.exe\n!игра.exe"));
     assert(frontend_request("GET_PROCESS_BLACKLIST\n\n") == "OK\n5\na.exe\n13\n!игра.exe\n\n");
+    backend_startup_complete = false;
+    assert(frontend_request("GET_STATUS\n\n").find("8\nstarting\n") != std::string::npos);
+    backend_startup_complete = true;
     assert(frontend_request("GET_STATUS\n\n").ends_with("1\n0\n1\n0\n\n"));
 
     assert(monitors.publish(revision, true, ""));

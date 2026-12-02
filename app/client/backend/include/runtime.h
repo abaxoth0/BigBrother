@@ -5,6 +5,11 @@
 
 #pragma once
 
+#include <atomic>
+
+/** @brief True after service startup has finished its initial firewall restart. */
+inline std::atomic_bool backend_startup_complete{true};
+
 /**
  * @brief Launch a helper that restarts the service after this process exits.
  * @return true if the helper launched; this does not confirm the later restart.

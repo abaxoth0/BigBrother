@@ -56,6 +56,35 @@ internal static class UpdatePayloadTests
         initialInstall.Install(initial, new UpdateSnapshot());
         Assert(File.Exists(Path.Combine(initial, Monitor)), "Missing legacy monitor after apply.");
 
+        foreach (bool originalFile in new[] { true, false })
+        {
+            var change = Path.Combine(root, originalFile ? "file-to-dir" : "dir-to-file");
+            var installed = Path.Combine(change, "installed");
+            var incoming = Path.Combine(change, "incoming");
+            var backupPath = Path.Combine(change, "backup");
+            string oldName = originalFile ? "assets/icon" : "assets/icon/default.bin";
+            string newName = originalFile ? "assets/icon/default.bin" : "assets/icon";
+            MakePayload(installed, [.. UpdatePayload.LegacyFiles, oldName]);
+            MakePayload(incoming, [.. UpdatePayload.LegacyFiles, newName]);
+            Write(installed, "assets/unmanaged", "retain");
+            var prior = UpdateSnapshot.Capture(installed, backupPath, (_, _) => "");
+            var next = UpdatePayload.Read(incoming, Version);
+            Reject(() => next.ValidateDestination(installed), "replace");
+            Reject(() => next.Install(installed, prior), "replace");
+            Assert(File.ReadAllText(Path.Combine(installed, oldName)) == "package: " + oldName,
+                "Preflight changed the installed file.");
+
+            // Recover an interrupted layout change made by a previously shipped updater.
+            File.Delete(Path.Combine(installed, oldName));
+            if (!originalFile) Directory.Delete(Path.Combine(installed, "assets/icon"));
+            Write(installed, newName, "replacement");
+            for (int attempt = 0; attempt < 2; attempt++)
+                prior.Restore(installed, backupPath, (_, _, _) => {});
+            Assert(File.ReadAllText(Path.Combine(installed, oldName)) == "package: " + oldName &&
+                File.ReadAllText(Path.Combine(installed, "assets/unmanaged")) == "retain",
+                "Recovery did not restore the original path kind and its sibling.");
+        }
+
         var cleanManifest = File.ReadAllText(manifest);
         Write(modern, "extra.dll", "extra");
         Reject(() => UpdatePayload.Read(modern, Version), "Unexpected file");
@@ -100,10 +129,17 @@ internal static class UpdatePayloadTests
         var backup = Path.Combine(root, "backup");
         var snapshot = UpdateSnapshot.Capture(initial, backup, (_, _) => "");
         var upgrade = UpdatePayload.Read(modern, Version);
+        upgrade.RecordAddedPaths(snapshot);
         upgrade.Install(initial, snapshot);
         Assert(File.Exists(Path.Combine(initial, Helper)), "New component missing after direct upgrade.");
         Assert(File.ReadAllText(data) == "credentials", "User configuration changed.");
+        Write(initial, "locales/new-user-data", "new user data");
+        Write(initial, Helper + ".bbupdate-0123456789abcdef0123456789abcdef", "partial temporary");
         snapshot.Restore(initial, backup, (_, _, _) => {});
+        Assert(File.ReadAllText(Path.Combine(initial, "locales/new-user-data")) == "new user data",
+            "Rollback deleted an unrelated file created since the snapshot.");
+        File.Delete(Path.Combine(initial, "locales/new-user-data"));
+        Directory.Delete(Path.Combine(initial, "locales"));
         Assert(!File.Exists(Path.Combine(initial, Helper)) && !Directory.Exists(Path.Combine(initial, "apps")),
             "Rollback left a new component installed.");
         Assert(File.Exists(Path.Combine(initial, Monitor)), "Rollback lost an original component.");
@@ -111,6 +147,7 @@ internal static class UpdatePayloadTests
         var reduced = Path.Combine(root, "reduced");
         MakePayload(reduced, names.Where(name => name != Monitor).Reverse().ToArray());
         var nextUpgrade = UpdatePayload.Read(reduced, Version);
+        nextUpgrade.RecordAddedPaths(snapshot);
         nextUpgrade.Install(initial, snapshot);
         Assert(!File.Exists(Path.Combine(initial, Monitor)) && File.Exists(Path.Combine(initial, Helper)),
             "Added and retired components did not match the release inventory.");

@@ -5,7 +5,14 @@ backend launches a preparation worker in that user's session. The worker gets
 its approval through GET_APPROVED_UPDATE and rechecks the server publication
 before downloading. It exits if its original backend stops. The separately
 staged replacement executor can run while the backend is stopped and preserves
-both backend and firewall running states.
+both backend and firewall running states. It verifies those states after install
+and rollback, including a running backend with a manually stopped firewall.
+
+An inventory update can add or retire files. If a new file needs to replace an
+existing directory, or needs a directory at an existing file path, choose a new
+component path or deliver the change with full Client Setup. Release packaging
+checks the shipped 3.0.1 layout, and the executor checks the local installation
+before stopping the services. A pending rollback retries from its saved journal.
 
 The server publishes a package location; it does not configure a Windows share,
 copy the package, or serve the executable. The source can be a UNC path or a
