@@ -47,8 +47,25 @@ for frontend in client-frontend server-frontend; do
         fi
     done
 done
-mkdir -p "$INSTALLER_OUTPUT_DIR"
-INSTALLER_OUTPUT_DIR="$(realpath -e "$INSTALLER_OUTPUT_DIR")"
+if [[ "$BUILD_CONFIGURATION" == Release ]]; then
+    python3 "$SCRIPT_DIR/release.py" verify-frontends "$PAYLOAD_DIR"
+    release_destination="$(realpath -m "$INSTALLER_OUTPUT_DIR")"
+    release_archive="${BB_UPDATE_BRIDGES:?Set BB_UPDATE_BRIDGES to the verified release archive (see docs/INSTALLERS.md).}"
+    if [[ ! -s "$release_archive/historical-hashes.json" ]]; then
+        echo "Missing historical archive index: $release_archive/historical-hashes.json" >&2
+        exit 1
+    fi
+    mkdir -p "$(dirname "$release_destination")"
+    INSTALLER_OUTPUT_DIR="$(mktemp -d "$(dirname "$release_destination")/.bb-candidate.XXXXXXXX")"
+    release_payload="$(mktemp -d)"
+    trap 'rm -rf -- "$release_payload"' EXIT
+    python3 "$SCRIPT_DIR/release.py" snapshot "$PAYLOAD_DIR" "$release_payload"
+    PAYLOAD_DIR="$release_payload"
+    echo "Building candidate in $INSTALLER_OUTPUT_DIR"
+else
+    mkdir -p "$INSTALLER_OUTPUT_DIR"
+    INSTALLER_OUTPUT_DIR="$(realpath -e "$INSTALLER_OUTPUT_DIR")"
+fi
 PAYLOAD_WINDOWS="$(winepath -w "$PAYLOAD_DIR")"
 OUTPUT_WINDOWS="$(winepath -w "$INSTALLER_OUTPUT_DIR")"
 printf '%s\n' "$VERSION" > "$PAYLOAD_DIR/client-version.txt"
@@ -65,19 +82,12 @@ python3 "$SCRIPT_DIR/update-manifest.py" --changelog "$CHANGELOG_FILE" \
     --package "$INSTALLER_OUTPUT_DIR/BigBrother-$VERSION-Client-Setup.exe"
 python3 "$SCRIPT_DIR/stage-update-bridges.py" "$INSTALLER_OUTPUT_DIR"
 if [[ "$BUILD_CONFIGURATION" == Release ]]; then
-    if ! command -v dotnet >/dev/null; then
-        echo "Release compatibility checks require the .NET SDK." >&2
-        exit 1
-    fi
     test_runner=(python3)
-    if [[ -z "${DISPLAY:-}" ]]; then
-        test_runner=(xvfb-run -a python3)
-    fi
-    BB_COMPAT_BRIDGE_UPDATE="$INSTALLER_OUTPUT_DIR/BigBrother-2.2.1-Client-Update.exe" \
-    BB_COMPAT_FIXED_UPDATE="$INSTALLER_OUTPUT_DIR/BigBrother-3.0.1-Client-Update.exe" \
-    BB_COMPAT_MODERN_UPDATE="$INSTALLER_OUTPUT_DIR/BigBrother-$VERSION-Client-Update.exe" \
-    BB_CLIENT_SETUP="$INSTALLER_OUTPUT_DIR/BigBrother-$VERSION-Client-Setup.exe" \
-        "${test_runner[@]}" -m unittest discover -s "$SCRIPT_DIR/tests" -p update_compatibility_test.py -v
+    if [[ -z "${DISPLAY:-}" ]]; then test_runner=(xvfb-run -a python3); fi
+    "${test_runner[@]}" "$SCRIPT_DIR/release.py" packages "$INSTALLER_OUTPUT_DIR" "$PAYLOAD_DIR" "$release_archive"
+    echo "Candidate ready for Windows qualification at $INSTALLER_OUTPUT_DIR"
+    echo "Promote the qualified candidate with release.py promote to $release_destination"
+
 fi
 
 echo "Installers and client update built in $INSTALLER_OUTPUT_DIR"

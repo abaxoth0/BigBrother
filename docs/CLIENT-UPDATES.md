@@ -46,12 +46,10 @@ the release set described below. For other payload errors, the failed transactio
 
 ## Build and publish
 
-Build/publish both updated frontends first; `scripts/publish.sh` continues to use the
-prebuilt self-contained frontends in `dist`, as described in `INSTALLERS.md`.
-Then run:
+Build a release candidate with the verified historical archive and matching frontend provenance. Qualify its exact bytes before selecting the release in the server frontend. [Release packaging](INSTALLERS.md#qualifying-and-promoting-a-release)
 
 ```sh
-scripts/build-installers.sh Release /path/to/payload /path/to/output
+scripts/publish.sh Release /path/to/payload
 ```
 
 The package version comes from repository `VERSION`. Every
@@ -87,10 +85,7 @@ Release builds extract those packages, run the historical validators, test a
 service migration, and compile a package with one extra component. The full
 test matrix and the Windows VM procedure are in the
 [compatibility test guide](../scripts/tests/update-compatibility/README.md).
-The first build of 2.2.1 needs the tagged 2.2.0 sources in the local Git repository
-and the .NET SDK. To reuse built packages, set `BB_UPDATE_BRIDGES` to the
-directory containing their executable/manifest pairs. Archive the 3.0.1 pair
-from the 3.0.1 build for later releases.
+Keep the original 2.2.1 and 3.0.1 executables and manifests in the immutable release archive with their SHA-256 index. The checked-in compatibility tests retrieve the pinned validator source from Git. Reuse those exact historical inputs for later releases.
 
 The target update contains the current executables, native DLLs, version marker
 and a package-generated file inventory. An inventory-capable updater requests

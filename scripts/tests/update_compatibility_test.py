@@ -11,18 +11,9 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-RELEASES = {
-    "2.1.0": "78f842862798267b9c766dd46e24e9263c3c2cb5",
-    "2.1.1": "1c66e8a1c7d9ea0daaaaa8171e06eacdc6711bd5",
-    "2.2.0": "1fa6f43753fd03ce673909562ccdb8342f3abfc0",
-    "3.0.0": "b60ce1cfa6d833f3832111f9e97aedd7d63343a2",
-}
-# Pin shipped source contents independently of how the release branch is merged.
-INVENTORY_301_BLOBS = {
-    "UpdatePayload.cs": "796931d3e956262a1e762ea2c0d503fea43ad129",
-    "UpdateFiles.cs": "e6b307a46548997b77348f7653da8cd17a08c555",
-    "client-payload-v1.txt": "9a60704d91cca0f56dc3096c4c8ac74900cf7a6e",
-}
+SOURCE_INDEX = json.loads((ROOT / "scripts/tests/update-compatibility/historical-sources.json").read_text())
+RELEASES = SOURCE_INDEX["RELEASES"]
+INVENTORY_301_BLOBS = SOURCE_INDEX["INVENTORY_301_BLOBS"]
 FILE_ERROR = "The update payload is incomplete or contains unexpected files."
 PACKAGE_CASES = [
     ("BB_COMPAT_BRIDGE_UPDATE", "bridge", "2.2.1", "2.2.0"),

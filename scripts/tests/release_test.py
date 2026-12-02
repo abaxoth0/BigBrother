@@ -1,0 +1,140 @@
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("release", Path(__file__).resolve().parents[1] / "release.py")
+release = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release)
+
+
+class ReleaseQualificationTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.candidate = self.root / "candidate"
+        self.candidate.mkdir()
+        self.output = self.root / "installers"
+        self.output.mkdir()
+        self.previous = self.output / "BigBrother-previous-Server-Setup.exe"
+        self.previous.write_bytes(b"previous")
+        self.version = (release.ROOT / "VERSION").read_text().strip()
+        self.addCleanup(patch.stopall)
+        patch.object(release, "revision", return_value="verified-revision").start()
+        for name in release.packages(self.version):
+            if name.endswith(".exe"):
+                (self.candidate / name).write_bytes(name.encode())
+        for name in release.packages(self.version):
+            if name.endswith(".manifest.json"):
+                exe = name.removesuffix(".manifest.json") + ".exe"
+                (self.candidate / name).write_text(
+                    json.dumps(
+                        {
+                            "file": exe,
+                            "size": len(exe),
+                            "sha256": release.digest(self.candidate / exe),
+                            "version": exe.split("-")[1],
+                        }
+                    )
+                )
+        self.record()
+
+    def record(self):
+        release.write_json(
+            self.candidate / "candidate.json",
+            {
+                "commit": release.revision(),
+                "version": self.version,
+                "configuration": release.CONFIG,
+                "files": release.check_packages(self.candidate, self.version),
+            },
+        )
+
+    def windows(self):
+        release.write_json(
+            self.candidate / "windows.json",
+            {
+                "commit": release.revision(),
+                "windows": "fixture",
+                "candidate_sha256": release.digest(self.candidate / "candidate.json"),
+                "checks": {name: {"status": "passed", "sha256": "d" * 64} for name in release.MANUAL},
+            },
+        )
+
+    @unittest.skipUnless(release.sys.platform.startswith("linux"), "Unix socket path limit")
+    def test_managed_suites_get_a_short_real_directory(self):
+        def check(command, **kwargs):
+            temp = Path(kwargs["env"]["TMPDIR"])
+            self.assertTrue(temp.is_dir())
+            self.assertEqual(temp.resolve(), temp)
+            self.assertLess(len(str(temp / ("CoreFxPipe_" + "x" * 75)).encode()), 108)
+
+        with patch.object(release.subprocess, "run", side_effect=check) as run:
+            release.managed(["sample.csproj"])
+            run.assert_called_once()
+
+    def test_requires_windows_before_touching_previous_release(self):
+        with self.assertRaises(FileNotFoundError):
+            release.promote(self.candidate, self.output)
+        self.assertEqual(self.previous.read_bytes(), b"previous")
+
+    def test_atomic_exchange_retains_previous_set(self):
+        self.windows()
+        release.promote(self.candidate, self.output)
+        (previous_dir,) = self.root.glob(".bb-previous.*")
+        self.assertEqual((previous_dir / self.previous.name).read_bytes(), b"previous")
+        self.assertFalse(self.candidate.exists())
+        self.assertEqual(
+            {p.name for p in self.output.iterdir()},
+            release.packages(self.version) | {"candidate.json", "windows.json"},
+        )
+
+    def test_changed_candidate_or_failed_windows_check_blocks_promotion(self):
+        self.windows()
+        report = self.candidate / "windows.json"
+        data = json.loads(report.read_text())
+        data["checks"]["services"]["status"] = "failed"
+        release.write_json(report, data)
+        with self.assertRaises(ValueError):
+            release.promote(self.candidate, self.output)
+        self.windows()
+        exe = self.candidate / f"BigBrother-{self.version}-Server-Setup.exe"
+        exe.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            release.promote(self.candidate, self.output)
+        self.assertTrue(self.previous.is_file())
+
+    def test_rejects_archive_replacement_and_same_size_corruption(self):
+        archive = self.root / "archive"
+        release.archive(self.candidate, archive)
+        release.verify_archive(archive, self.candidate)
+        with self.assertRaises(ValueError):
+            release.archive(self.candidate, archive)
+        old = self.candidate / "BigBrother-2.2.1-Client-Update.exe"
+        old.write_bytes(b"z" * old.stat().st_size)
+        with self.assertRaises(ValueError):
+            release.verify_archive(archive, self.candidate)
+
+    def test_checks_frontend_revision_configuration_and_all_binaries(self):
+        for name in release.frontfiles():
+            path = self.root / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b"original")
+        build = {
+            "commit": release.revision(),
+            "configuration": "Release",
+            "sdk": "10",
+            "files": release.hashes(self.root, release.frontfiles()),
+        }
+        for key, value in (("commit", "stale"), ("configuration", "Debug")):
+            release.write_json(self.root / "frontend-build.json", build | {key: value})
+            with self.assertRaises(ValueError):
+                release.verify_frontends(self.root)
+        release.write_json(self.root / "frontend-build.json", build)
+        self.assertEqual(release.verify_frontends(self.root), build)
+        (self.root / "client-frontend/wpfgfx_cor3.dll").write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            release.verify_frontends(self.root)

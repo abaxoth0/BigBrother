@@ -1,0 +1,40 @@
+name: Regression tests
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: app/server/backend/go.mod
+          cache-dependency-path: app/server/backend/go.sum
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: python3 scripts/release.py portable
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: app/server/backend/go.mod
+          cache-dependency-path: app/server/backend/go.sum
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: go test -count=1 ./...
+        working-directory: app/server/backend
+      - run: dotnet run --project lib/cs/BigBrother.Frontend.Wpf.Tests -c Release
+      - run: dotnet run --project app/server/frontend.wpf.tests -c Release

@@ -22,10 +22,10 @@ installers use parallel LZMA2 compression. An explicit `make -jN` overrides the
 default Make job count. Installer compression follows Inno Setup's
 [block threading settings](https://jrsoftware.org/ishelp/topic_setup_lzmanumblockthreads.htm).
 
-To build both installers from already published binaries:
+To build both installers from revision-verified frontend outputs and a matching native payload:
 
 ```sh
-scripts/build-installers.sh Release
+python3 scripts/release.py frontends /path/to/payload
 scripts/build-installers.sh Release /path/to/payload /path/to/installers
 ```
 
@@ -56,6 +56,7 @@ See [VERSIONING.md](VERSIONING.md) for the release workflow.
 
 The payload must contain:
 
+- `BigBrother Process Monitor.exe`
 - `BigBrother Firewall.exe`, `WinDivert.dll`, and `WinDivert64.sys`
 - `BigBrother Client Daemon.exe` and `BigBrother Server Daemon.exe`
 - `BigBrother Notifications.exe` (built by `make -C app/notifications`)
@@ -74,30 +75,51 @@ executable and these five required native WPF DLLs from the same frontend direct
 Missing native DLLs also fail the build. Setup replaces the listed GUI files individually and preserves unrelated files.
 The WinDivert development library is not installed on target machines.
 
-To rebuild daemons and installers using the prebuilt frontend executables in
-repository `dist/{client,server}-frontend`:
+## Qualifying and promoting a release
+
+Use a clean checkout of the candidate revision with Python 3.11+, Go, MinGW, .NET 10, Wine, Xvfb, Inno Setup and the historical Git objects. On Linux, run the portable suites independently with `python3 scripts/release.py portable`. Optional tests print their skip reason. The package suite requires the historical validators and the Setup installation fixture to execute.
+
+Once, create an archive from the **originally distributed** 2.2.1 and 3.0.1 Client Updates and manifests. Keep this archive and its hash index in read-only storage. Each later build verifies both complete pairs against the archive. Assign the new release its own version before building.
 
 ```sh
-scripts/publish.sh Release
+python3 scripts/release.py archive /path/to/shipped-installers /path/to/historical-archive
+export BB_UPDATE_BRIDGES=/path/to/historical-archive
 scripts/publish.sh Release /path/to/payload
 ```
 
-The script does not rebuild frontends. With a custom payload directory it copies
-the prebuilt executables and their five native DLLs from repository `dist` into
-that directory. For Release, it also extracts the built update packages and runs
-the historical client validators before reporting success. This check needs Python
-3.11 or later, the .NET 10 SDK and a checkout containing the release history.
-It places installers in `<payload>/installers` and fails if the
-compiler is unavailable or either installer cannot compile. The outputs are:
+Release builds publish both self-contained WPF applications from the checked-out revision. The frontend build record includes the .NET SDK, configuration and SHA-256 of every application and required native DLL. To supply Windows-built frontends, run `py -3 scripts/release.py frontends <payload>` from the same revision on Windows and copy both frontend directories and `frontend-build.json` together. Build the native payload with `scripts/build.sh Release <payload>`, then run `scripts/build-installers.sh Release <payload> <output>`. Debug accepts the existing Visual Studio folder-publish outputs.
 
-- `BigBrother-<version>-Client-Setup.exe` and its `.manifest.json`
-- `BigBrother-<version>-Server-Setup.exe`
-- `BigBrother-<version>-Client-Update.exe` and `BigBrother-<version>-Client-Update.manifest.json`
-- The 2.2.1 and 3.0.1 compatibility update packages and their manifests. For
-  later releases, set `BB_UPDATE_BRIDGES` to the archived package directory.
+The builder stages private payload files and compiles a fresh candidate beside the requested installer output directory. Its path is printed. The package and portable tests run against these exact bytes. `candidate.json` records hashes, tool versions, revision and results. The candidate contains both Setup executables, the current Client Update, the historical Client Updates, and the corresponding client manifests. A failed build leaves the previously promoted directory usable. A candidate with passing Linux and Wine tests can be copied immediately to a test VM.
 
-Client update publication, local staging, elevation and rollback are described
-in [CLIENT-UPDATES.md](CLIENT-UPDATES.md).
+### Native Windows acceptance
+
+Copy the complete candidate to an isolated native Windows VM. Check out the recorded source commit. Install Python 3.11+, Git, Go, .NET 10 and OpenSSL. Build the regression executables from the same commit using MinGW, or copy their build directories from a matching cross-build into the checkout. The required targets are client backend `regression-build`, firewall `test-build lifetime-test-build`, process monitor `debug test-build` and notifications `debug test-build`. Keep VM artifacts and logs outside the source tree or under ignored `build`.
+
+```powershell
+py -3 scripts/release.py windows-template C:\qa\candidate C:\qa\acceptance.json
+```
+
+Use a clean VM snapshot for each route. Record SCM binary paths, start modes and running states, the client pin and policy file hashes, and file ACLs before and after the operation. Capture credential file hashes and ACLs without logging secret contents. For each passing scenario in `acceptance.json`, set `status` to `passed` and point `evidence` to a nonempty log file relative to the JSON. Keep this record and evidence outside the candidate directory.
+
+| Cases in the acceptance record | Pass criteria |
+| --- | --- |
+| services, interrupted-recovery, mixed-install | Verify service settings and active policy after a successful update, forced failure and repeated recovery. Install/uninstall both products in either order. The remaining product's services and scoped firewall rules still work. |
+| ntfs, driver | Exercise actual owner/access checks as administrator and ordinary user, and representative allowed and blocked flows through WinDivert. |
+| rdp, notifications, offline-profiles | Check supervised processes through disconnect/reconnect of two sessions, visible notification delivery and registration cleanup after an offline profile is reloaded. |
+| smb-2.1.0, smb-2.1.1, smb-2.2.0, smb-2.2.1 | From the historical clients, approve each routed step from a disposable SMB share. Compare identity, saved policy, service state and the installed version. Use the existing Windows migration runner. [Migration exercise](../scripts/tests/update-compatibility/README.md) |
+| update-3.0.0, update-inventory, legacy-setup | Exercise the 3.0.1 bridge, compatible inventory update and full Setup for a pre-Updates-tab client. Confirm reconnection to the pinned server. |
+
+Run the Windows suites in the test checkout with the privileges required by the native fixtures. The result binds the native environment and evidence hashes to the candidate hash.
+
+```powershell
+py -3 scripts/release.py windows C:\qa\candidate C:\qa\acceptance.json
+```
+
+Copy `windows.json` from the VM back to the original candidate. Promote locally on Linux with the candidate and output as sibling directories. On filesystems with atomic directory exchange, the prior installer set moves to a sibling `.bb-previous.*` directory. Review its original acceptance record before using it for rollback. The server publication and SMB copy are separate operator actions.
+
+```sh
+python3 scripts/release.py promote /path/to/.bb-candidate.NAME /path/to/installers
+```
 
 # Installation and upgrades
 
