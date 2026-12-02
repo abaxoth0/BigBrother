@@ -16,7 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The BigBrother Client service now coordinates client applications, handles the server connection and routes frontend and command-line requests. Each backend service start or restart starts the firewall, including while offline. The firewall stops if the backend stops or crashes. The frontend stays available for service controls.
-- To upgrade from 2.2.0, run `BigBrother-3.0.0-Client-Setup.exe` once on each machine. The 2.2.0 updater rejects the added process monitor executable. Full Setup also migrates older installations where the firewall launches the backend. Subsequent upgrades can use client update packages.
+- A 2.2.0 client using an older single-package 3.0.0 publication requires full Client Setup to add the process monitor and migrate services. The routed publication offers the compatible 2.2.1 bridge before Setup instead.
+- Release packaging verifies frontend provenance and immutable historical packages, tests the complete candidate and promotes it atomically after native Windows qualification.
 - Client Setup offers independent Windows startup settings for the backend and firewall services. Both default to Automatic. A separate **Start the client backend service now** checkbox is selected by default and also works with Manual startup.
 - Applications now live under `app/`, shared native code under `lib/common/`, build scripts under `scripts/`, and installer definitions under `installer/`. The client backend uses C++20. Native projects share formatting settings, Doxygen configuration and a documentation coverage check.
 

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build daemons and installers using the prebuilt frontend executables in dist.
+# Build daemons and installers with matching frontend executables.
 # Usage: ./scripts/publish.sh <Debug|Release> [output-dir]
 #   output-dir defaults to ./dist
 #
@@ -33,22 +33,27 @@ OUTPUT_DIR="$(realpath -e "$OUTPUT_DIR")"
 echo "--- Building daemons ---"
 "$SCRIPT_DIR/build.sh" "$BUILD_CONFIGURATION" "$OUTPUT_DIR"
 
-echo "--- Using prebuilt frontends ---"
-for product in Client Server; do
-    frontend_dir="${product,,}-frontend"
-    mkdir -p "$OUTPUT_DIR/$frontend_dir"
-    for file in "BigBrother $product.exe" "${FRONTEND_NATIVE_DLLS[@]}"; do
-        source_file="$REPO_ROOT/dist/$frontend_dir/$file"
-        if [[ ! -f "$source_file" ]]; then
-            echo "Missing prebuilt frontend file: $source_file" >&2
-            exit 1
-        fi
-        target_file="$OUTPUT_DIR/$frontend_dir/$file"
-        if [[ "$source_file" != "$target_file" ]]; then
-            cp "$source_file" "$target_file"
-        fi
+if [[ "$BUILD_CONFIGURATION" == Release ]]; then
+    python3 "$SCRIPT_DIR/release.py" frontends "$OUTPUT_DIR"
+else
+    echo "--- Using prebuilt frontends ---"
+    for product in Client Server; do
+        frontend_dir="${product,,}-frontend"
+        mkdir -p "$OUTPUT_DIR/$frontend_dir"
+        for file in "BigBrother $product.exe" "${FRONTEND_NATIVE_DLLS[@]}"; do
+            source_file="$REPO_ROOT/dist/$frontend_dir/$file"
+            if [[ ! -f "$source_file" ]]; then
+                echo "Missing prebuilt frontend file: $source_file" >&2
+                exit 1
+            fi
+            target_file="$OUTPUT_DIR/$frontend_dir/$file"
+            if [[ "$source_file" != "$target_file" ]]; then
+                cp "$source_file" "$target_file"
+            fi
+        done
     done
-done
+
+fi
 
 echo "--- Building installers ---"
 "$SCRIPT_DIR/build-installers.sh" "$BUILD_CONFIGURATION" "$OUTPUT_DIR" "$OUTPUT_DIR/installers"
