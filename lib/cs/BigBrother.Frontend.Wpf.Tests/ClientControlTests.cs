@@ -127,11 +127,18 @@ internal static partial class Program
                     if (control.FontFamily.Source == "Consolas") control.FontFamily = new FontFamily("Liberation Mono");
             window.Show();
             var vm = (MainViewModel)window.DataContext;
+            vm.SettingsAvailable = true;
+            bool? settingsOnDisconnect = null;
+            vm.StatusRefreshed += status =>
+            {
+                if (!status.IsConnected) settingsOnDisconnect ??= vm.SettingsAvailable;
+            };
             var refresh = vm.RefreshStateAsync();
             Check(Enumerable.Range(0, 20).All(_ => ReferenceEquals(refresh, vm.RefreshStateAsync())),
                 "Concurrent refresh callers must await the same complete status update");
             PumpUntil(() => refresh.IsCompleted, "Offline main window refresh stalled", busyRendering: false);
             refresh.GetAwaiter().GetResult();
+            Check(settingsOnDisconnect == false, "An offline status refresh must disable settings before notifying observers");
             Check(window.IsVisible && !vm.BackendConnected && !vm.FirewallRunning &&
                 vm.OverallHealthText == "Нет связи с клиентской службой", "Offline main window must remain usable and show backend status");
             Check(vm.Controls.StartBackendCommand.CanExecute(null) == (state.Result == ClientServiceState.Stopped),
