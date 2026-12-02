@@ -507,6 +507,7 @@ public class MainViewModel : ViewModelBase, IDisposable
                 Controls.UpdateState(serviceState, status.IsConnected, status.DaemonStatus == "RUNNING",
                     status.ProcessBlacklistEnabled, status.IsServerSessionActive, status.ServerProcessBlacklistEnabled);
                 UpdateStatus(status);
+                if (!status.IsConnected) SettingsAvailable = false;
                 LastUpdate = DateTime.Now;
                 StatusRefreshed?.Invoke(status);
 
@@ -516,15 +517,7 @@ public class MainViewModel : ViewModelBase, IDisposable
 
             UpdateLogReaders(status);
 
-            if (!status.IsConnected && SettingsAvailable)
-            {
-                System.Windows.Application.Current.Dispatcher.BeginInvoke(() =>
-                {
-                    if (_disposed) return;
-                    SettingsAvailable = false;
-                });
-            }
-            else if (status.IsConnected && !SettingsAvailable)
+            if (status.IsConnected && !SettingsAvailable)
             {
                 await LoadSettingsAsync();
             }
@@ -536,8 +529,7 @@ public class MainViewModel : ViewModelBase, IDisposable
 
                 if (whitelist != null)
                 {
-                    _lastWhitelistRevision = status.WhitelistRevision;
-                    System.Windows.Application.Current.Dispatcher.BeginInvoke(() =>
+                    await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
                     {
                         if (_disposed) return;
                         WhitelistEntries.Clear();
@@ -548,6 +540,7 @@ public class MainViewModel : ViewModelBase, IDisposable
 
                         IsWhitelistEmpty = whitelist.Count == 0;
                         UpdateWhitelistDisplay();
+                        _lastWhitelistRevision = status.WhitelistRevision;
                         AddLog("INFO", $"Whitelist updated ({whitelist.Count} domains)");
                     });
                 }
@@ -631,8 +624,9 @@ public class MainViewModel : ViewModelBase, IDisposable
         await RefreshSavedFingerprintAsync();
         var available = addr != "" || name != "" || enabled || srvName != "";
 
-        System.Windows.Application.Current.Dispatcher.BeginInvoke(() =>
+        await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
         {
+            if (_disposed) return;
             RefreshSetting(ref _serverAddress, addr, nameof(ServerAddress), readRevision);
             RefreshSetting(ref _username, name, nameof(Username), readRevision);
             ServerName = srvName;
@@ -955,8 +949,9 @@ public class MainViewModel : ViewModelBase, IDisposable
         await _ipcService.SetServerNameAsync(selected.Name);
         await _ipcService.SetServerPortAsync(selected.Port);
 
-        System.Windows.Application.Current.Dispatcher.BeginInvoke(() =>
+        await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
         {
+            if (_disposed) return;
             ServerAddress = selected.Ip;
             ServerName = selected.Name;
             ServerPort = selected.Port;
