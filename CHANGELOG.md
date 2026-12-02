@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The server writes accepted log records in order and flushes queued records before shutdown or a fatal exit.
 - Discovery uses the reachable reply address and configured server port. When broadcast is unavailable the client offers manual endpoint settings. Disconnecting a Windows desktop session now releases its process monitor until reconnection.
 
 - Clients on 2.1.0, 2.1.1 and 2.2.0 can upgrade from the Updates tab through the 2.2.1 transition release. The next check offers the selected Client Setup and migrates the existing Windows services. Administrators publish the release once for all clients.

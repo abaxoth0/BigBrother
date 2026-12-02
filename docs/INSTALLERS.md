@@ -45,6 +45,8 @@ accept `debug` and `release` targets and default to `debug`. Objects are stored
 separately for each configuration so switching modes does not reuse the other
 mode's code. Successful builds write `build-configuration.txt` into the payload;
 installer builds require that marker to match their configuration argument.
+The server writes JSON records under `logs/server` beside its executable and
+flushes its queue on shutdown and before a fatal exit.
 
 All application binaries must be rebuilt for the version in `VERSION`. The compiler
 checks their embedded product versions and rejects stale payloads. In Visual Studio

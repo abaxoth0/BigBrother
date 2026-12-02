@@ -49,22 +49,12 @@ func main() {
 		fmt.Println("BigBrother Server Daemon " + productVersion)
 		return
 	}
-	app.StartInit()
 	app.InitDefaults()
-	app.EndInit()
-
-	go func() {
-		if err := log.DefaultLogger.Start(); err != nil {
-			panic(err.Error())
-		}
-	}()
 	defer func() {
-		if err := log.DefaultLogger.Stop(true); err != nil {
-			mainLogger.Error("Failed to stop logger", err.Error(), nil)
+		if err := log.DefaultLogger.Stop(); err != nil {
+			fmt.Fprintln(os.Stderr, "Failed to stop logger:", err)
 		}
 	}()
-
-	time.Sleep(time.Millisecond * 50)
 	mainLogger.Info("Version: "+productVersion, nil)
 
 	dbPath := "bb-server.db"

@@ -14,7 +14,7 @@ import (
 	"github.com/abaxoth0/Ain/logger"
 )
 
-type discLogger = *logger.Source[*logger.FileLogger]
+type discLogger = *logger.Source[*log.FileLogger]
 
 const (
 	Port           = 42069
