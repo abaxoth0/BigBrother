@@ -2,6 +2,7 @@ package notification
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -69,6 +70,8 @@ type Event struct {
 }
 
 type Subscriber struct {
+	client    string
+	remote    bool
 	Conn      net.Conn
 	Writer    *bufio.Writer
 	EventCh   chan Event
@@ -112,6 +115,26 @@ func NewSubscriber(conn net.Conn, bufSize int) *Subscriber {
 	}
 }
 
+func NewClientSubscriber(conn net.Conn, bufSize int, name string) *Subscriber {
+	sub := NewSubscriber(conn, bufSize)
+	sub.remote, sub.client = true, name
+	return sub
+}
+
+func (s *Subscriber) accepts(event Event) bool {
+	if !s.remote {
+		return true
+	}
+	switch event.Type {
+	case WhitelistChanged, WhitelistSyncRequested, FiltrationToggled, ProcessBlacklistChanged, ClientUpdateChanged:
+		return true
+	case ClientIpv6BlockChanged, UserApproved:
+		return s.client != "" && event.Data["name"] == s.client
+	default:
+		return false
+	}
+}
+
 type Manager struct {
 	notify      func(Event)
 	mu          sync.RWMutex
@@ -133,13 +156,22 @@ func NewManagerWithNotifier(notify func(Event)) *Manager {
 // shouldn't be able to open unbounded subscriptions and exhaust memory/events).
 const MaxSubscribers = 128
 
-func (m *Manager) Add(sub *Subscriber) error {
+var ErrSubscriberLimit = errors.New("subscriber limit reached")
+
+func (m *Manager) Subscribe(sub *Subscriber, acknowledge func() error) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if len(m.subscribers) >= MaxSubscribers {
-		return fmt.Errorf("too many subscribers (%d)", MaxSubscribers)
+		m.mu.Unlock()
+		return ErrSubscriberLimit
 	}
 	m.subscribers[sub] = struct{}{}
+	m.mu.Unlock()
+	if acknowledge != nil {
+		if err := acknowledge(); err != nil {
+			m.Remove(sub)
+			return err
+		}
+	}
 	go m.writeLoop(sub)
 	return nil
 }
@@ -164,18 +196,28 @@ func (m *Manager) Publish(event Event) {
 	if m.notify != nil {
 		m.notify(event)
 	}
+	var overflow []*Subscriber
 	m.mu.RLock()
-	defer m.mu.RUnlock()
 	for sub := range m.subscribers {
+		if !sub.accepts(event) {
+			continue
+		}
 		select {
 		case sub.EventCh <- event:
 		default:
-			// Subscriber too slow — drop event
+			overflow = append(overflow, sub)
 		}
+	}
+	m.mu.RUnlock()
+	for _, sub := range overflow {
+		m.Remove(sub)
 	}
 }
 
 func (m *Manager) writeEvent(sub *Subscriber, event Event) error {
+	if err := sub.Conn.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+		return err
+	}
 	writer := sub.Writer
 	if _, err := fmt.Fprint(writer, "EVENT\n"); err != nil {
 		writer.Flush()

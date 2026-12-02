@@ -841,12 +841,14 @@ func (h *FrontendHandler) handle(conn net.Conn) {
 
 		case "SUBSCRIBE":
 			sub := notification.NewSubscriber(conn, 65536)
-			if err := h.bus.Add(sub); err != nil {
+			if err := h.bus.Subscribe(sub, func() error { return writeOK(conn) }); err != nil {
+				if err != notification.ErrSubscriberLimit {
+					return
+				}
 				writeErrorTLV(conn, err.Error())
 				continue
 			}
 			log.Info("Frontend connected", nil)
-			writeOK(conn)
 			conn.SetReadDeadline(time.Time{}) // pushed events only, no request deadline
 			scanner := newScanner(conn)
 			for scanner.Scan() {

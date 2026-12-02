@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Server enrollment saves the client identity and credentials together and retains a failed approval for retry. Every SQLite connection now uses the same lock timeout and foreign-key enforcement.
 - Server whitelist editing and export preserve saved data after read errors. Creating or renaming a list and saving its rules now commit together, including temporary lists and imports.
 - The server whitelist table retrieves rule counts in a single request. Policy composition reads a consistent snapshot during edits and timer expiry, and client status refreshes reuse the current policy revision.
+- Server control requests and responses have size and time limits. The server panel can recover from a stalled pipe, and event subscriptions deliver the acknowledgement before updates, restrict administrative events to the local frontend and reconnect when a subscriber falls behind.
 
 - Clients on 2.1.0, 2.1.1 and 2.2.0 can upgrade from the Updates tab through the 2.2.1 transition release. The next check offers the selected Client Setup and migrates the existing Windows services. Administrators publish the release once for all clients.
 - The 3.0.1 updater verifies the file inventory shipped with each update. Future releases can add or retire application files without requiring the previous client to know their names. A 3.0.0 client first receives the compatible 3.0.1 package.

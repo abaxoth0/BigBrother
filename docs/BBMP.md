@@ -177,6 +177,20 @@ Changed reports publish `CLIENT_POLICY_CHANGED` with `name` so the administrator
 frontend can refresh without waiting for its timer; identical reports only renew
 activity and connection lifetime.
 
+Each subscription receives the entire success frame before its first event.
+The administrator pipe receives registration, presence and policy reports.
+Authenticated clients receive global policy and publication changes. Approval and
+IPv6 preference events go to the named client. A full event queue or stalled write
+closes that subscription so the consumer reconnects and reloads current state.
+
+Control requests allow up to 64 fields and 4 MiB of values by default. Bulk
+list edits, preset saves, activation, timer reset and user deletion allow up to
+65,536 fields and 16 MiB. A single value must fit below 4 MiB. Update
+publications allow one field of up to 128 KiB, or 512 KiB for a bundle.
+Replies allow up to 65,536 fields and 16 MiB. The server bounds an ordinary
+response write to ten seconds. The desktop command client cancels an incomplete
+exchange after ten seconds and opens a fresh pipe for the next operation.
+
 Subscriptions belong to a connection session. `SUBSCRIBE` establishes a session
 when needed; disconnect, expiry, user deletion and shutdown close its event
 streams. Heartbeats and cleanup from an older session cannot refresh or delete a
@@ -269,8 +283,7 @@ Pending registrations remain distinct even when their name matches a registered
 user. The registry command is unavailable to remote TCP clients.
 
 `SET_CLIENT_IPV6_BLOCK` is restricted to the administrator pipe. It publishes
-`CLIENT_IPV6_BLOCK_CHANGED` with `name` and `enabled` (`0`/`1`); clients ignore
-events addressed to another name. The target persists the preference with the
+`CLIENT_IPV6_BLOCK_CHANGED` with `name` and `enabled` (`0`/`1`) to the named client and administrator pipe. The target persists the preference with the
 same operation used by its settings UI, applies it when the firewall is
 available, and immediately reports its actual policy even if saving failed.
 `OK` acknowledges queuing the request; it does not change the cached client

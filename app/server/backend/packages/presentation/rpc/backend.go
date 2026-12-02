@@ -368,18 +368,23 @@ func (h *BackendHandler) handle(conn net.Conn) {
 					continue
 				}
 			}
-			sub := notification.NewSubscriber(conn, 4096)
-			if err := h.bus.Add(sub); err != nil {
+			sub := notification.NewClientSubscriber(conn, 4096, name)
+			peer := &updatePeer{session: session.Context(), host: hostOf(conn.RemoteAddr()), token: args[1]}
+			if err := h.bus.Subscribe(sub, func() error {
+				h.updatePeers.Store(name, peer)
+				return writeOK(conn)
+			}); err != nil {
 				if createdSession {
 					h.connManager.DeleteSession(name, session.ID())
+				}
+				if err != notification.ErrSubscriberLimit {
+					h.updatePeers.CompareAndDelete(name, peer)
+					return
 				}
 				writeErrorTLV(conn, err.Error())
 				continue
 			}
-			peer := &updatePeer{session: session.Context(), host: hostOf(conn.RemoteAddr()), token: args[1]}
-			h.updatePeers.Store(name, peer)
 			defer h.updatePeers.CompareAndDelete(name, peer)
-			writeOK(conn)
 			conn.SetReadDeadline(time.Time{}) // pushed events/heartbeats, no request deadline
 			watchDone := make(chan struct{})
 			go func() {

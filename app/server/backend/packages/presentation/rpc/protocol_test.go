@@ -81,3 +81,41 @@ func TestReadRequestRequiresTerminatorBeforeApplyingPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestRequestFrameBudgets(t *testing.T) {
+	for _, cmd := range []string{"SET_CLIENT_UPDATE", "SET_CLIENT_UPDATE_BUNDLE"} {
+		budget, _ := requestLimits(cmd)
+		data := strings.Repeat("x", budget)
+		if _, args, err := runReadRequest(t, cmd+"\n"+strconv.Itoa(len(data))+"\n"+data+"\n\n"); err != nil || len(args) != 1 {
+			t.Fatalf("valid %s frame rejected: %v", cmd, err)
+		}
+		if _, _, err := runReadRequest(t, cmd+"\n"+strconv.Itoa(budget+1)+"\n"); err == nil {
+			t.Fatal("accepted oversized declared publication")
+		}
+	}
+	if _, _, err := runReadRequest(t, "PING\n"+strings.Repeat("0\n\n", 65)+"\n"); err == nil {
+		t.Fatal("unbounded argument count")
+	}
+	value := strings.Repeat("v", maxMessageSize/2)
+	if _, _, err := runReadRequest(t, "PING\n"+strings.Repeat(strconv.Itoa(len(value))+"\n"+value+"\n", 2)+"1\nz\n\n"); err == nil {
+		t.Fatal("unbounded total value bytes")
+	}
+}
+
+func TestOversizedResponseReturnsCompleteError(t *testing.T) {
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	go func() {
+		writeTLVResponse(server, make([]string, maxFrameFields+1)...)
+		server.Close()
+	}()
+	scanner := newScanner(client)
+	var lines []string
+	for scanner.Scan() {
+		lines = append(lines, scanner.Text())
+	}
+	if len(lines) != 4 || lines[0] != StatusError || lines[3] != "" {
+		t.Fatalf("incomplete error frame %q", lines)
+	}
+}
