@@ -1,10 +1,10 @@
 package secretfs
 
 import (
+	"bigbrother_server_backend/packages/infrastructure/tlsutil"
 	"crypto/tls"
 	"database/sql"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,37 +43,6 @@ func privateExisting(path string) error {
 	return restrict(path, info.IsDir(), false)
 }
 
-func copyPrivate(source, target string) error {
-	if _, err := os.Stat(target); err == nil {
-		return privateExisting(target)
-	}
-	if err := privateExisting(source); err != nil {
-		return err
-	}
-	input, err := os.Open(source)
-	if err != nil {
-		return err
-	}
-	defer input.Close()
-	output, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	if err := restrict(target, false, false); err != nil {
-		output.Close()
-		os.Remove(target)
-		return err
-	}
-	_, copyErr := io.Copy(output, input)
-	syncErr := output.Sync()
-	closeErr := output.Close()
-	if copyErr != nil || syncErr != nil || closeErr != nil {
-		os.Remove(target)
-		return fmt.Errorf("copy secret: %v %v %v", copyErr, syncErr, closeErr)
-	}
-	return nil
-}
-
 // Prepare moves active storage into a private child directory. VACUUM INTO
 // takes a consistent snapshot including committed WAL contents; originals are
 // retained with restricted ACLs and never used again by the updated backend.
@@ -110,7 +79,39 @@ func Prepare(legacy string) (string, error) {
 			return "", err
 		}
 	}
-	if _, err := os.Stat(target); os.IsNotExist(err) {
+	_, targetErr := os.Stat(target)
+	oldTLS := filepath.Join(parent, "tls")
+	newTLS := filepath.Join(private, "tls")
+	if err := PrivateDirectory(newTLS); err != nil {
+		return "", err
+	}
+	_, activeCertErr := os.Stat(filepath.Join(newTLS, "server.crt"))
+	_, activeKeyErr := os.Stat(filepath.Join(newTLS, "server.key"))
+	activeIdentity := activeCertErr == nil && activeKeyErr == nil
+	if _, err := os.Stat(oldTLS); err == nil {
+		if err := PrivateTree(oldTLS); err != nil {
+			return "", err
+		}
+		cert, key := filepath.Join(oldTLS, "server.crt"), filepath.Join(oldTLS, "server.key")
+		_, certErr := os.Stat(cert)
+		_, keyErr := os.Stat(key)
+		if os.IsNotExist(targetErr) && !activeIdentity && (certErr == nil || keyErr == nil) {
+			if err := tlsutil.MigratePair(oldTLS, newTLS); err != nil {
+				return "", fmt.Errorf("migrate TLS identity: %w", err)
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	cert, key := filepath.Join(newTLS, "server.crt"), filepath.Join(newTLS, "server.key")
+	_, certErr := os.Stat(cert)
+	_, keyErr := os.Stat(key)
+	if certErr == nil || keyErr == nil {
+		if _, err := tls.LoadX509KeyPair(cert, key); err != nil {
+			return "", fmt.Errorf("private TLS identity: %w", err)
+		}
+	}
+	if os.IsNotExist(targetErr) {
 		if _, err := os.Stat(legacy); err == nil {
 			db, err := sql.Open("sqlite3", legacy)
 			if err != nil {
@@ -155,48 +156,11 @@ func Prepare(legacy string) (string, error) {
 		} else if !os.IsNotExist(err) {
 			return "", err
 		}
-	} else if err != nil {
-		return "", err
+	} else if targetErr != nil {
+		return "", targetErr
 	}
 	if err := privateExisting(target); err != nil {
 		return "", err
-	}
-	oldTLS := filepath.Join(parent, "tls")
-	newTLS := filepath.Join(private, "tls")
-	if err := PrivateDirectory(newTLS); err != nil {
-		return "", err
-	}
-	_, activeCertErr := os.Stat(filepath.Join(newTLS, "server.crt"))
-	_, activeKeyErr := os.Stat(filepath.Join(newTLS, "server.key"))
-	activeIdentity := activeCertErr == nil && activeKeyErr == nil
-	if _, err := os.Stat(oldTLS); err == nil {
-		if err := PrivateTree(oldTLS); err != nil {
-			return "", err
-		}
-		cert, key := filepath.Join(oldTLS, "server.crt"), filepath.Join(oldTLS, "server.key")
-		_, certErr := os.Stat(cert)
-		_, keyErr := os.Stat(key)
-		if !activeIdentity && (certErr == nil || keyErr == nil) {
-			if _, err := tls.LoadX509KeyPair(cert, key); err != nil {
-				return "", fmt.Errorf("existing TLS identity: %w", err)
-			}
-			if err := copyPrivate(cert, filepath.Join(newTLS, "server.crt")); err != nil {
-				return "", err
-			}
-			if err := copyPrivate(key, filepath.Join(newTLS, "server.key")); err != nil {
-				return "", err
-			}
-		}
-	} else if !os.IsNotExist(err) {
-		return "", err
-	}
-	cert, key := filepath.Join(newTLS, "server.crt"), filepath.Join(newTLS, "server.key")
-	_, certErr := os.Stat(cert)
-	_, keyErr := os.Stat(key)
-	if certErr == nil || keyErr == nil {
-		if _, err := tls.LoadX509KeyPair(cert, key); err != nil {
-			return "", fmt.Errorf("private TLS identity: %w", err)
-		}
 	}
 	return target, nil
 }

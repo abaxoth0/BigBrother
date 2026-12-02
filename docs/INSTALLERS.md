@@ -244,3 +244,13 @@ Inno Setup compiler and download documentation:
 [downloads](https://jrsoftware.org/isdl.php),
 [download verification](https://jrsoftware.org/isdl-verify.php), and
 [compiler options](https://jrsoftware.org/ishelp/topic_compilercmdline.htm).
+
+## Server TLS identity recovery and rotation
+
+The server keeps its certificate and private key together in `data/tls` beside the private database. Back up this directory and the database with administrator-only access. New installations create and validate a complete pair before opening the database. If an established server loses an identity file or the pair fails validation, startup stops. Restore the entire original directory from a trusted backup to reconnect pinned clients.
+
+For an intentional rotation, stop the BigBrother Server service and run `"BigBrother Server Daemon.exe" --prepare-tls-rotation` as administrator from the installed application. This stages a verified pair in `data/tls-next` and prints its SHA-256 fingerprint. A repeated command reuses that staged pair. When recovering from damaged identity files, first move the damaged directory to a private backup location so storage preparation can run.
+
+1. Record the new fingerprint through a trusted channel. Retain the current identity directory by renaming it to a unique backup name inside the protected data directory.
+2. Rename the entire `tls-next` directory to `tls`. Both rename operations take place on the same volume. If interrupted between them, complete the second rename or put the backup back at `tls`.
+3. Start the server and verify the fingerprint in the server frontend. Approve the replacement pin on each client after checking it against the recorded fingerprint. To roll back, stop the service and restore the old directory and corresponding client pins.
