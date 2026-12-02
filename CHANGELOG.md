@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The server writes accepted log records in order and flushes queued records before shutdown or a fatal exit.
 - Discovery uses the reachable reply address and configured server port. When broadcast is unavailable the client offers manual endpoint settings. Disconnecting a Windows desktop session now releases its process monitor until reconnection.
 - Firewall policy reload preserves the active rules and DNS caches when the policy file is locked, missing or unreadable. The firewall reports ready after both its driver and local pipe initialize and waits for pending IPC requests to stop before releasing policy state.
 - Updated the Windows client TLS library to Mbed TLS 3.6.8, including upstream handshake and certificate-processing fixes.
