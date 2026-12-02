@@ -15,6 +15,7 @@
 [Setup]
 AppId={{8B65ED89-B2C9-42E3-BE1C-3ADB054A5968}
 AppName={#ProductName}
+SetupMutex=Global\BigBrother.Server.Setup
 AppVersion={#ProductVersion}
 DefaultDirName={code:DefaultInstallDir}
 DefaultGroupName={#ProductName}
@@ -32,14 +33,9 @@ CloseApplications=yes
 RestartApplications=no
 
 [Files]
-Source: "{#PayloadDir}\BigBrother Notifications.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\{#DaemonName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\server-frontend\BigBrother Server.exe"; DestDir: "{app}\GUI"; Flags: ignoreversion
-Source: "{#PayloadDir}\server-frontend\D3DCompiler_47_cor3.dll"; DestDir: "{app}\GUI"; Flags: ignoreversion
-Source: "{#PayloadDir}\server-frontend\PenImc_cor3.dll"; DestDir: "{app}\GUI"; Flags: ignoreversion
-Source: "{#PayloadDir}\server-frontend\PresentationNative_cor3.dll"; DestDir: "{app}\GUI"; Flags: ignoreversion
-Source: "{#PayloadDir}\server-frontend\vcruntime140_cor3.dll"; DestDir: "{app}\GUI"; Flags: ignoreversion
-Source: "{#PayloadDir}\server-frontend\wpfgfx_cor3.dll"; DestDir: "{app}\GUI"; Flags: ignoreversion
+#define PayloadFile(str Dir, str Name) 'Source: "' + PayloadDir + '\' + (Dir == "GUI" ? "server-frontend\" : "") + Name + '"; DestDir: "{app}' + (Dir == "" ? '' : '\' + Dir) + '"; Flags: ignoreversion'
+#include "server-payload-files.iss"
+#undef PayloadFile
 
 [Dirs]
 Name: "{userappdata}\BigBrother\logs"
@@ -48,10 +44,6 @@ Name: "{app}\logs\server"
 [Icons]
 Name: "{autodesktop}\{#ProductName}"; Filename: "{app}\GUI\BigBrother {#Product}.exe"; WorkingDir: "{app}\GUI"
 Name: "{group}\{#ProductName}"; Filename: "{app}\GUI\BigBrother {#Product}.exe"; WorkingDir: "{app}\GUI"; AppUserModelID: "BigBrother.{#Product}"; AppUserModelToastActivatorCLSID: "{#NotificationCLSID}"
-
-[InstallDelete]
-Type: files; Name: "{app}\uninstall.exe"
-Type: filesandordirs; Name: "{app}\GUI"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\data"
@@ -64,6 +56,5 @@ Root: HKLM; Subkey: "Software\Classes\AppUserModelId\BigBrother.{#Product}"; Val
 Root: HKLM; Subkey: "Software\Classes\{#NotificationProtocol}"; ValueType: string; ValueData: "URL:{#ProductName}"; Flags: uninsdeletekey
 Root: HKLM; Subkey: "Software\Classes\{#NotificationProtocol}"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKLM; Subkey: "Software\Classes\{#NotificationProtocol}\shell\open\command"; ValueType: string; ValueData: """{app}\BigBrother Notifications.exe"" --open {#Product} ""%1"""
-Root: HKLM32; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{#ProductName}"; Flags: deletekey
 
 #include "service-code.iss"

@@ -22,7 +22,9 @@ type
   end;
 
 var
-  PostInstallFailed: Boolean;
+  PostInstallFailed, RecoveryPending: Boolean;
+  BackupDir, StateFile: String;
+  FileCount: Integer;
 
 function OpenSCManager(MachineName, DatabaseName, Access: LongWord): LongWord;
   external 'OpenSCManagerW@advapi32.dll stdcall';
@@ -37,6 +39,12 @@ function DeleteService(Service: LongWord): Boolean;
 function CloseServiceHandle(Handle: LongWord): Boolean;
   external 'CloseServiceHandle@advapi32.dll stdcall';
 
+function ChangeServiceConfig(Service, ServiceType, StartType, ErrorControl: LongWord;
+  BinaryPath: String; LoadOrderGroup, TagId, Dependencies, Account, Password, DisplayName: LongWord): Boolean;
+  external 'ChangeServiceConfigW@advapi32.dll stdcall';
+function StartService(Service, ArgCount, Args: LongWord): Boolean;
+  external 'StartServiceW@advapi32.dll stdcall';
+
 function DefaultInstallDir(Param: String): String;
 var
   OldUninstaller: String;
@@ -48,7 +56,7 @@ begin
     Result := ExtractFileDir(RemoveQuotes(OldUninstaller));
 end;
 
-procedure StopAndRemoveService(const ServiceName: String);
+procedure StopService(const ServiceName: String; Remove: Boolean);
 var
   Manager, Service: LongWord;
   Status: TServiceStatus;
@@ -83,6 +91,7 @@ begin
         if Status.CurrentState <> 1 then
           RaiseException(ServiceName + ' did not stop within 30 seconds.');
       end;
+      if not Remove then Exit;
       if not DeleteService(Service) then
         RaiseException('Cannot delete ' + ServiceName + ': ' + SysErrorMessage(DLLGetLastError));
     finally
@@ -119,75 +128,128 @@ begin
     RaiseException(ErrorMessage + ' Exit code: ' + IntToStr(ExitCode));
 end;
 
-procedure RemoveFirewallRule(const Name: String);
+procedure RemoveFirewallRule(const Name, Filters: String);
 var
   ExitCode: Integer;
 begin
-  Exec(ExpandConstant('{sys}\netsh.exe'),
-    'advfirewall firewall delete rule name="' + Name + '"', '',
-    SW_HIDE, ewWaitUntilTerminated, ExitCode);
+  if not Exec(ExpandConstant('{sys}\netsh.exe'),
+    'advfirewall firewall delete rule name="' + Name + '" dir=in ' + Filters, '',
+    SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then
+    Log('Firewall cleanup found no matching rule or failed: ' + Name + ' (' + IntToStr(ExitCode) + ')');
 end;
+
+procedure RemoveLegacyClientRules;
+var
+  Script, Shell: String;
+  ExitCode: Integer;
+begin
+  Shell := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  Script := '$ErrorActionPreference=''Stop''; Get-NetFirewallRule -PolicyStore PersistentStore | ' +
+    'Where-Object { $_.Direction -eq ''Inbound'' -and $_.Action -eq ''Allow'' -and [int]$_.Profile -eq 3 ' +
+    '-and $_.DisplayName -in @(''BigBrother Server (TCP 1984)'',''BigBrother Discovery (UDP 42069)'') } | ' +
+    'ForEach-Object { $r=$_; $p=$r|Get-NetFirewallPortFilter; $a=$r|Get-NetFirewallApplicationFilter; ' +
+    '$scope=$r|Get-NetFirewallAddressFilter; if ($a.Program -eq ''Any'' -and ' +
+    '($scope.RemoteAddress -join '','') -eq ''Any'' -and ($scope.LocalAddress -join '','') -eq ''Any'' -and ' +
+    '(($r.DisplayName -eq ''BigBrother Server (TCP 1984)'' -and $p.Protocol -eq ''TCP'' -and ' +
+    '($p.LocalPort -join '','') -eq ''1984'') -or ($r.DisplayName -eq ''BigBrother Discovery (UDP 42069)'' ' +
+    '-and $p.Protocol -eq ''UDP'' -and ($p.LocalPort -join '','') -eq ''42069''))) { $r|Remove-NetFirewallRule } }';
+  if not Exec(Shell, '-NoProfile -NonInteractive -Command "' + Script + '"', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) or
+    (ExitCode <> 0) then Log('Legacy firewall rule inspection failed: ' + IntToStr(ExitCode));
+end;
+
+#include "setup-recovery.iss"
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   try
-    StopAndRemoveService('{#ServiceName}');
+    BackupDir := ExpandConstant('{commonpf64}\BigBrother Setup Recovery\{#Product}');
+    if (Pos(Uppercase(AddBackslash(BackupDir)), Uppercase(AddBackslash(ExpandConstant('{app}')))) = 1) or
+       (Pos(Uppercase(AddBackslash(ExpandConstant('{app}'))), Uppercase(AddBackslash(BackupDir))) = 1) then
+      RaiseException('Choose an install directory separate from the setup recovery directory.');
+    StateFile := BackupDir + '\state.ini';
+    if FileExists(BackupDir + '\pending') then RestoreInstallation;
+    ExtractTemporaryFiles('{app}\*');
+    BeginRecovery;
+    StopService('{#ServiceName}', False);
 #if Product == "Client"
-    StopAndRemoveService('BigBrother.Client');
-    StopAndRemoveService('BigBrother Firewall');
+    StopService('BigBrother.Client', False);
+    StopService('BigBrother Firewall', False);
 #endif
   except
     Result := GetExceptionMessage;
+    if RecoveryPending then
+      try
+        RestoreInstallation;
+      except
+        Result := Result + #13#10 + 'Recovery pending: ' + GetExceptionMessage;
+      end;
   end;
 end;
 
-function ServiceStartType(const AutomaticTask: String): String;
+function ServiceStartType(const AutomaticTask: String): LongWord;
 begin
-  if WizardIsTaskSelected(AutomaticTask) then
-    Result := 'auto'
+  if WizardIsTaskSelected(AutomaticTask) then Result := 2 else Result := 3;
+end;
+
+procedure InstallService(const Name, Image, Task, Description: String);
+var
+  StartMode: String;
+begin
+  if GetIniString(Name, 'exists', '', StateFile) = '1' then
+    ConfigureService(Name, '"' + Image + '"', ServiceStartType(Task))
   else
-    Result := 'demand';
+  begin
+    if WizardIsTaskSelected(Task) then StartMode := 'auto' else StartMode := 'demand';
+    RunRequired(ExpandConstant('{sys}\sc.exe'), 'create "' + Name + '" binPath= "\"' +
+      Image + '\"" start= ' + StartMode + ' DisplayName= "' + Name + '"', 'Cannot create ' + Name);
+    RunRequired(ExpandConstant('{sys}\sc.exe'), 'description "' + Name + '" "' + Description + '"',
+      'Cannot set service description for ' + Name);
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep <> ssPostInstall then Exit;
-  PostInstallFailed := True;
-  RunRequired(ExpandConstant('{app}\{#DaemonName}'), '--secure-storage',
-    'Secret permissions setup failed. The service was not started.');
-  RunRequired(ExpandConstant('{sys}\sc.exe'),
-    'create "{#ServiceName}" binPath= "\"' + ExpandConstant('{app}\{#ServiceExe}') +
-    '\"" start= ' + ServiceStartType('serviceautomatic') + ' DisplayName= "{#ServiceName}"',
-    'Cannot create {#ServiceName}.');
+  if CurStep = ssPostInstall then
+  begin
+    PostInstallFailed := True;
+    RunRequired(ExpandConstant('{app}\{#DaemonName}'), '--secure-storage',
+      'Secret permissions setup failed.');
 #if Product == "Client"
-  RunRequired(ExpandConstant('{sys}\sc.exe'),
-    'description "{#ServiceName}" "Coordinates client applications, server communication and firewall controls."',
-    'Cannot set the service description.');
-  RunRequired(ExpandConstant('{sys}\sc.exe'),
-    'create "BigBrother Firewall" binPath= "\"' + ExpandConstant('{app}\BigBrother Firewall.exe') +
-    '\"" start= ' + ServiceStartType('firewallautomatic') + ' DisplayName= "BigBrother Firewall"',
-    'Cannot create BigBrother Firewall.');
-  RunRequired(ExpandConstant('{sys}\sc.exe'),
-    'description "BigBrother Firewall" "Filters traffic under control of BigBrother Client."',
-    'Cannot set the firewall service description.');
-  RemoveFirewallRule('BigBrother Server (TCP 1984)');
-  RemoveFirewallRule('BigBrother Discovery (UDP 42069)');
-  RunRequired(ExpandConstant('{sys}\netsh.exe'),
-    'advfirewall firewall add rule name="BigBrother Server (TCP 1984)" dir=in action=allow protocol=tcp localport=1984 profile=private,domain',
-    'Cannot create the TCP firewall rule.');
-  RunRequired(ExpandConstant('{sys}\netsh.exe'),
-    'advfirewall firewall add rule name="BigBrother Discovery (UDP 42069)" dir=in action=allow protocol=udp localport=42069 profile=private,domain',
-    'Cannot create the discovery firewall rule.');
-  if WizardIsTaskSelected('startclientservice') then
-    RunRequired(ExpandConstant('{sys}\sc.exe'), 'start "{#ServiceName}"',
-      'Cannot start {#ServiceName}.');
+    InstallService('{#ServiceName}', ExpandConstant('{app}\{#ServiceExe}'), 'serviceautomatic',
+      'Coordinates client applications, server communication and firewall controls.');
+    InstallService('BigBrother Firewall', ExpandConstant('{app}\BigBrother Firewall.exe'), 'firewallautomatic',
+      'Filters traffic under control of BigBrother Client.');
+    if WizardIsTaskSelected('startclientservice') then StartAndWait('{#ServiceName}');
 #else
-  RunRequired(ExpandConstant('{sys}\sc.exe'),
-    'description "{#ServiceName}" "Manages whitelists, clients, and serves discovery."',
-    'Cannot set the service description.');
+    InstallService('{#ServiceName}', ExpandConstant('{app}\{#ServiceExe}'), 'serviceautomatic',
+      'Manages whitelists, clients, and serves discovery.');
+    if GetIniString('{#ServiceName}', 'running', '', StateFile) = '1' then StartAndWait('{#ServiceName}');
 #endif
-  PostInstallFailed := False;
+    FinishRecovery;
+    PostInstallFailed := False;
+#if Product == "Client"
+    try
+      StopService('BigBrother.Client', True);
+    except
+      Log('Service migration finished. Legacy service cleanup requires a Setup retry: ' + GetExceptionMessage);
+      PostInstallFailed := True;
+    end;
+    RemoveLegacyClientRules;
+#endif
+    DeleteFile(ExpandConstant('{app}\uninstall.exe'));
+    RegDeleteKeyIncludingSubkeys(HKLM32, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#ProductName}');
+  end;
+end;
+
+procedure DeinitializeSetup;
+begin
+  if RecoveryPending then
+    try
+      RestoreInstallation;
+    except
+      Log('Recovery pending. Rerun Setup in the same folder: ' + GetExceptionMessage);
+    end;
 end;
 
 function GetCustomSetupExitCode: Integer;
@@ -201,9 +263,9 @@ var
 begin
   if CurUninstallStep = usUninstall then
   begin
-    StopAndRemoveService('{#ServiceName}');
+    StopService('{#ServiceName}', True);
 #if Product == "Client"
-    StopAndRemoveService('BigBrother Firewall');
+    StopService('BigBrother Firewall', True);
 #endif
     if FileExists(ExpandConstant('{app}\BigBrother Notifications.exe')) then
       if not Exec(ExpandConstant('{app}\BigBrother Notifications.exe'),
@@ -212,9 +274,11 @@ begin
       else if ExitCode <> 0 then
         Log('Notification registration cleanup returned ' + IntToStr(ExitCode));
 #if Product == "Server"
-    RemoveFirewallRule('BigBrother Server (TCP)');
+    RemoveFirewallRule('BigBrother Server (TCP)', 'program="' + ExpandConstant('{app}\{#DaemonName}') + '" protocol=tcp');
+    RemoveFirewallRule('BigBrother Discovery (UDP 42069)', 'program="' + ExpandConstant('{app}\{#DaemonName}') + '" protocol=udp');
+    RemoveFirewallRule('BigBrother Server Discovery (UDP)', 'program="' + ExpandConstant('{app}\{#DaemonName}') + '" protocol=udp');
+#else
+    RemoveLegacyClientRules;
 #endif
-    RemoveFirewallRule('BigBrother Server (TCP 1984)');
-    RemoveFirewallRule('BigBrother Discovery (UDP 42069)');
   end;
 end;
