@@ -46,8 +46,10 @@ release: $(CB_EXE)
 $(NOTIFY_A): $(NOTIFY_DIR)/src/notify.cpp $(BB_ROOT)/lib/common/notify.h $(wildcard $(NOTIFY_DIR)/include/*.h) $(BB_BUILD_DEPS)
 	$(MAKE) -C $(NOTIFY_DIR) $(BUILD_MODE)
 
-$(MBED_A): $(MB_OBJECTS)
-	$(AR) rcs $@ $^
+$(MBED_A): $(MB_OBJECTS) $(MBEDTLS_DIR)/library Makefile
+	$(RM) $@.tmp
+	$(AR) rcs $@.tmp $(MB_OBJECTS)
+	mv $@.tmp $@
 
 build/mbedtls/obj/%.o: $(MBEDTLS_DIR)/library/%.c
 	mkdir -p $(@D)
