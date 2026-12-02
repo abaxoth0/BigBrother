@@ -8,7 +8,8 @@ import (
 	"sync"
 	"time"
 
-	_ "github.com/ncruces/go-sqlite3/driver"
+	"github.com/ncruces/go-sqlite3"
+	"github.com/ncruces/go-sqlite3/driver"
 )
 
 type Database struct {
@@ -35,7 +36,9 @@ func (db *Database) Connect() error {
 		return errors.New("Already connected to the database")
 	}
 
-	conn, err := sql.Open("sqlite3", db.path)
+	conn, err := driver.Open(db.path, func(conn *sqlite3.Conn) error {
+		return conn.Exec("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000")
+	})
 	if err != nil {
 		return err
 	}
@@ -48,19 +51,10 @@ func (db *Database) Connect() error {
 		return err
 	}
 
-	// WAL allows concurrent readers while a writer holds the write lock, and
-	// busy_timeout keeps short lock contention from failing immediately.
-	// NOTE: do NOT pin MaxOpenConns(1) here — changeUserProperty reads through
-	// db.conn while a *sql.Tx is open, which would deadlock on a single conn.
 	if _, err := db.conn.Exec("PRAGMA journal_mode = WAL"); err != nil {
 		db.Disconnect()
 		return fmt.Errorf("Failed to enable WAL: %v", err)
 	}
-	if _, err := db.conn.Exec("PRAGMA busy_timeout = 5000"); err != nil {
-		db.Disconnect()
-		return fmt.Errorf("Failed to set busy timeout: %v", err)
-	}
-
 	if err := db.loadWhitelistTimers(); err != nil {
 		db.Disconnect()
 		return err
@@ -95,9 +89,6 @@ func (db *Database) initTables() error {
 		return dbcommon.ErrNotConnectedToDB
 	}
 
-	// By default SQLite disables foreign key constraints for backward compatability, so need to enable them
-	enableForeignKeysSQL :=
-		`PRAGMA foreign_keys = ON`
 	createWhitelistTableSQL :=
 		`CREATE TABLE IF NOT EXISTS whitelist (
 		id 				BLOB NOT NULL PRIMARY KEY,
@@ -128,7 +119,6 @@ func (db *Database) initTables() error {
 	)`
 
 	queries := []string{
-		enableForeignKeysSQL,
 		createWhitelistTableSQL,
 		`CREATE TABLE IF NOT EXISTS whitelist_preset (name TEXT NOT NULL PRIMARY KEY)`,
 		`CREATE TABLE IF NOT EXISTS whitelist_preset_member (

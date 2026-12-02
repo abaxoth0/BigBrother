@@ -9,10 +9,9 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/abaxoth0/Ain/common"
 	"github.com/abaxoth0/Ain/errs"
 	"github.com/google/uuid"
-	_ "github.com/ncruces/go-sqlite3/driver"
+	"github.com/ncruces/go-sqlite3"
 )
 
 func (db *Database) GetUsers() ([]*entity.User, error) {
@@ -95,116 +94,76 @@ func (db *Database) GetUserByAddr(userAddr string) (*entity.User, error) {
 
 // SetUserToken stores (or clears) the auth token for a user.
 func (db *Database) SetUserToken(username string, token string) error {
-	_, err := db.conn.Exec("UPDATE user SET token = ? WHERE name = ?", token, username)
-	return err
+	return checkUserUpdate(db.conn.Exec("UPDATE user SET token = ? WHERE name = ?", token, username))
 }
 
 // SetUserSignPublic stores the client's Ed25519 public key (hex).
 func (db *Database) SetUserSignPublic(username string, signPublic string) error {
-	_, err := db.conn.Exec("UPDATE user SET sign_public = ? WHERE name = ?", signPublic, username)
+	return checkUserUpdate(db.conn.Exec("UPDATE user SET sign_public = ? WHERE name = ?", signPublic, username))
+}
+
+type userWriter interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+func upsertUser(writer userWriter, name, addr string) (string, error) {
+	var id string
+	err := writer.QueryRow(`INSERT INTO user(id, name, addr) VALUES (?, ?, ?)
+        ON CONFLICT(name) DO UPDATE SET addr = excluded.addr
+        ON CONFLICT(addr) DO UPDATE SET name = excluded.name
+        RETURNING id`, uuid.NewString(), name, addr).Scan(&id)
+	return id, err
+}
+
+func (db *Database) CreateUser(name, addr string) (string, error) {
+	return upsertUser(db.conn, name, addr)
+}
+
+func (db *Database) EnrollUser(user entity.PendingUser, token string) error {
+	if token == "" {
+		return errors.New("empty enrollment token")
+	}
+	tx, err := db.conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	id, err := upsertUser(tx, user.Name, user.Addr)
+	if err != nil {
+		return err
+	}
+	result, err := tx.Exec(`UPDATE user SET token = ?, sign_public = COALESCE(NULLIF(?, ''), sign_public)
+        WHERE id = ?`, token, user.SignPublic, id)
+	if err := checkUserUpdate(result, err); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func checkUserUpdate(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err == nil && count != 1 {
+		return sql.ErrNoRows
+	}
 	return err
 }
 
-func (db *Database) CreateUser(name string, addr string) (string, error) {
-	dbcommon.Log.Info("Creating new user - \""+name+"\" | \""+addr+"\" ...", nil)
-
-	// Check if a user with this name already exists — update addr
-	if existing, err := db.GetUserByName(name); err == nil {
-		dbcommon.Log.Info("User with name \""+name+"\" already exists, updating addr to \""+addr+"\"", nil)
-		_, err := db.conn.Exec(
-			"UPDATE user SET addr = ? WHERE id = ?",
-			addr, existing.Id,
-		)
-		if err != nil {
-			dbcommon.Log.Error("Updating existing user addr", err.Error(), nil)
-			return "", err
-		}
-		dbcommon.Log.Info("Updating existing user addr: OK", nil)
-		return existing.Id, nil
-	}
-
-	// Check if a user with this addr already exists — update name
-	if existing, err := db.GetUserByAddr(addr); err == nil {
-		dbcommon.Log.Info("User with addr \""+addr+"\" already exists, updating name to \""+name+"\"", nil)
-		_, err := db.conn.Exec(
-			"UPDATE user SET name = ? WHERE id = ?",
-			name, existing.Id,
-		)
-		if err != nil {
-			dbcommon.Log.Error("Updating existing user name", err.Error(), nil)
-			return "", err
-		}
-		dbcommon.Log.Info("Updating existing user name: OK", nil)
-		return existing.Id, nil
-	}
-
-	id := uuid.New()
-
-	_, err := db.conn.Exec(
-		"INSERT INTO user (id, name, addr) VALUES (?, ?, ?)",
-		id, name, addr,
-	)
-	if err != nil {
-		dbcommon.Log.Error("Creating new user - \""+name+"\" | \""+addr+"\"", err.Error(), nil)
-		return "", err
-	}
-
-	dbcommon.Log.Info("Creating new user - \""+name+"\" | \""+addr+"\": OK", nil)
-
-	return id.String(), nil
-}
-
-var userProperties = []string{"name", "addr", "whitelist_id"}
-var uniqueUserProperties = []string{"name", "addr"}
-
-func (db *Database) changeUserProperty(property string, username string, newValue any, tx *sql.Tx) error {
-	var executor dbcommon.Executor = common.Ternary(tx == nil, dbcommon.Executor(db.conn), dbcommon.Executor(tx))
-
-	dbcommon.Log.Info(fmt.Sprintf("Changing %s of user \"%s\" to \"%v\"...", property, username, newValue), nil)
-
-	if !slices.Contains(userProperties, property) {
+func (db *Database) changeUserProperty(property, username string, newValue any, tx *sql.Tx) error {
+	if !slices.Contains([]string{"name", "addr", "whitelist_id"}, property) {
 		return errors.New("invalid user property: " + property)
 	}
-	_, err := db.GetUserByName(username)
-	if err != nil {
-		return err
+	var writer dbcommon.Executor = db.conn
+	if tx != nil {
+		writer = tx
 	}
-
-	if slices.Contains(uniqueUserProperties, property) {
-		var curUser *entity.User
-		switch property {
-		case "name":
-			curUser, err = db.GetUserByName(newValue.(string))
-		case "addr":
-			curUser, err = db.GetUserByAddr(newValue.(string))
-		}
-
-		if errors.Is(err, sql.ErrNoRows) {
-			goto update
-		}
-		if err != nil || curUser == nil {
-			return err
-		}
-		if curUser.Name != username {
-			return errs.NewStatusError(
-				fmt.Sprintf("Unique constraint violation for attribute %s with value \"%v\"", property, newValue),
-				errs.StatusConflict.Status(),
-			)
-		}
+	result, err := writer.Exec("UPDATE user SET "+property+" = ? WHERE name = ?", newValue, username)
+	if errors.Is(err, sqlite3.CONSTRAINT_UNIQUE) {
+		return errs.NewStatusError(fmt.Sprintf("Unique constraint violation for attribute %s with value %v", property, newValue), errs.StatusConflict.Status())
 	}
-update:
-
-	_, err = executor.Exec(
-		"UPDATE user SET "+property+" = ? WHERE name = ?",
-		newValue, username,
-	)
-	if err != nil {
-		return err
-	}
-
-	dbcommon.Log.Info(fmt.Sprintf("Changing %s of user \"%s\" to \"%v\": OK", property, username, newValue), nil)
-
-	return nil
+	return checkUserUpdate(result, err)
 }
 
 func (db *Database) ChangeUserAddr(username string, newAddr string) error {
@@ -216,25 +175,21 @@ func (db *Database) ChangeUserName(username string, newUsername string) error {
 }
 
 func (db *Database) ChangeUsersWhitelist(newWhitelistName string, usernames ...string) error {
-	wl, err := db.GetWhitelistByName(newWhitelistName)
+	tx, err := db.conn.Begin()
 	if err != nil {
 		return err
 	}
-	transaction, err := dbcommon.NewTransaction(
-		"user(-s) whitelist update",
-		db.conn,
-		func(tx *sql.Tx, username string) error {
-			if err := db.changeUserProperty("whitelist_id", username, wl.ID, tx); err != nil {
-				return err
-			}
-			return nil
-		},
-		usernames...,
-	)
-	if err != nil {
+	defer tx.Rollback()
+	var whitelistID string
+	if err := tx.QueryRow("SELECT id FROM whitelist WHERE name = ?", newWhitelistName).Scan(&whitelistID); err != nil {
 		return err
 	}
-	return transaction.Commit()
+	for _, username := range usernames {
+		if err := db.changeUserProperty("whitelist_id", username, whitelistID, tx); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (db *Database) DeleteUsers(usernames ...string) error {

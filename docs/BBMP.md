@@ -227,8 +227,8 @@ remains limited to `LocalSubnet`. Port and profile changes require a server rest
 | `GET_SERVER_STATUS` | none | none | Check if server is running |
 | `GET_FIREWALL_PUBLIC` | none | 0/1 | Read Public-profile firewall access (default 1) |
 | `SET_FIREWALL_PUBLIC` | enabled (0/1) | none | Persist Public-profile access for the next server start; administrator pipe only |
-| `APPROVE` | `name` | none | Approve pending user |
-| `REJECT` | `name` | none | Reject pending user |
+| `APPROVE` | `name`, optional registration ID | none | Approve pending user |
+| `REJECT` | `name`, optional registration ID | none | Reject pending user |
 | `DISCONNECT` | `name` | none | Disconnect a user |
 | `DELETE_USERS` | `name` | none | Delete user(s) |
 | `CHANGE_NAME` | `oldName`, `newName` | none | Change user name |
@@ -236,7 +236,7 @@ remains limited to `LocalSubnet`. Port and profile changes require a server rest
 | `GET_CLIENTS_DETAILS` | none | One JSON array | Get connected clients with policy reports and activity timestamps |
 | `GET_REGISTERED_USERS` | none | One JSON array of `name`/`address` objects | List all registered users, including offline users, through the administrator pipe; credentials are excluded |
 | `SET_CLIENT_IPV6_BLOCK` | `name`, `0` or `1` | none | Request a persisted IPv6 blocking preference for a connected client supporting remote control |
-| `GET_PENDING` | none | `name:addr` lines | Get pending users |
+| `GET_PENDING` | optional `registration-ids` | `name:addr:unix_time` lines or versioned registration fields | Get pending users |
 | `GET_WHITELISTS` | none | `name:count:active` lines | Get all regular and temporary whitelists (legacy response) |
 | `GET_WHITELISTS_DETAILS` | none | JSON array | Get names, active flags and optional `temporary` timer metadata (`durationSeconds`, `remainingSeconds`, `autoDelete`) |
 | `CREATE_TEMPORARY_WHITELIST` | name, durationSeconds, autoDelete (0/1) | OK | Create an inactive temporary whitelist with a positive duration |
@@ -358,7 +358,14 @@ The client<->server TCP channel (:1984) is **TLS 1.2+**:
 
 1. The client generates a persistent ECDSA-P256 identity key and sends its public
    key with `REGISTER` (`name`, `ip`, `sign_public_hex`). The server binds it at
-   approval.
+   approval. Approval saves the identity and its token in one transaction. If storage
+   fails, the pending registration remains available for retry until it expires.
+   A concurrent decision on the same registration returns an error. Current
+   frontends request `GET_PENDING registration-ids`. The response starts with
+   `registration-ids`, followed by name, address, Unix creation time and request
+   ID for each pending registration. Passing this ID as the second argument to
+   `APPROVE` or `REJECT` prevents a stale decision from consuming a replacement.
+   Legacy requests retain the name-only form.
 2. To fetch its token the client runs:
    - `GET_TOKEN_CHALLENGE <name>` → returns a single-use nonce (60s TTL).
    - `GET_TOKEN <name> <nonce> <signature_hex>` — the signature is ECDSA-P256/SHA-256

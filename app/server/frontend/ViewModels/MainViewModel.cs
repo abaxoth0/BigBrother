@@ -1099,7 +1099,7 @@ public class MainViewModel : ViewModelBase
             {
                 if (_disposed || !IsConnected) return;
                 // Update in place to keep DataGrid rows stable (preserves context menu focus)
-                var toRemove = PendingRegistrations.Where(p => !pending.Any(n => n.Name == p.Name)).ToList();
+                var toRemove = PendingRegistrations.Where(p => !pending.Any(n => n.Name == p.Name && n.RegistrationId == p.RegistrationId)).ToList();
                 foreach (var p in toRemove)
                 {
                     p.PropertyChanged -= OnUserSelectionChanged;
@@ -1233,7 +1233,7 @@ public class MainViewModel : ViewModelBase
         ClearUserSelection(targets);
         foreach (var user in targets)
         {
-            var ok = await _ipcService.ApproveUserAsync(user.Name);
+            var ok = await _ipcService.ApproveUserAsync(user.Name, user.RegistrationId);
             AddLog(ok ? "INFO" : "ERROR", ok
                 ? $"Пользователь {user.Name} одобрен — токен будет доставлен клиенту автоматически"
                 : $"Ошибка одобрения {user.Name}");
@@ -1281,7 +1281,7 @@ public class MainViewModel : ViewModelBase
         ClearUserSelection(targets);
         foreach (var user in targets)
         {
-            var ok = await _ipcService.RejectUserAsync(user.Name);
+            var ok = await _ipcService.RejectUserAsync(user.Name, user.RegistrationId);
             AddLog(ok ? "INFO" : "ERROR", ok ? $"Пользователь {user.Name} отклонен" : $"Ошибка отклонения {user.Name}");
         }
         await RefreshPendingAsync();

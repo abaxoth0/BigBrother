@@ -95,6 +95,7 @@ public class PendingRegistration : ISelectableRow
     private DateTime _createdAt;
     private bool _isSelected;
 
+    public string? RegistrationId { get; init; }
     public string Name { get; set; } = "";
     public string Address
     {

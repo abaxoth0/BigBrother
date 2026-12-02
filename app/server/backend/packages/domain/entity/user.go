@@ -12,8 +12,9 @@ type User struct {
 }
 
 type PendingUser struct {
-	Name       string
-	Addr       string
-	CreatedAt  time.Time
-	SignPublic string // Ed25519 public key (hex) supplied at registration
+	RegistrationID string
+	Name           string
+	Addr           string
+	CreatedAt      time.Time
+	SignPublic     string // Ed25519 public key (hex) supplied at registration
 }
