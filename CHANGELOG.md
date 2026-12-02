@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Client updates preserve a manually stopped firewall, check file/directory conflicts before stopping services, and restore the original path types during interrupted-update recovery.
 
 - Server enrollment saves the client identity and credentials together and retains a failed approval for retry. Every SQLite connection now uses the same lock timeout and foreign-key enforcement.
+- Server whitelist editing and export preserve saved data after read errors. Creating or renaming a list and saving its rules now commit together, including temporary lists and imports.
+
 - Clients on 2.1.0, 2.1.1 and 2.2.0 can upgrade from the Updates tab through the 2.2.1 transition release. The next check offers the selected Client Setup and migrates the existing Windows services. Administrators publish the release once for all clients.
 - The 3.0.1 updater verifies the file inventory shipped with each update. Future releases can add or retire application files without requiring the previous client to know their names. A 3.0.0 client first receives the compatible 3.0.1 package.
 - Release packaging checks each upgrade route against historical client validators and builds a test package with an additional file to catch future layout regressions.

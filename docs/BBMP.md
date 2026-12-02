@@ -249,6 +249,7 @@ remains limited to `LocalSubnet`. Port and profile changes require a server rest
 | `DELETE_WHITELIST` | `name` | none | Delete whitelist |
 | `RENAME_WHITELIST` | `oldName`, `newName` | none | Rename whitelist |
 | `SAVE_WHITELIST` | `name` + entries | none | Save/replace whitelist entries |
+| `EDIT_WHITELIST` | mode, original name, new name, entries | none | Atomically create or rename a list and replace its rules. Mode is `edit`, `create` or `temporary`. Creation uses an empty original name. Temporary lists start paused at 900 seconds. |
 | `SYNC_WHITELISTS` | none | none | Broadcast the saved composed whitelist revision for clients to check and repair differences |
 | `GET_CLIENT_UPDATE` | none | One JSON metadata value, or no data | Read the published client update |
 | `SET_CLIENT_UPDATE` | Legacy JSON metadata, or an empty string | none | Publish a single legacy reference or withdraw the entire publication |

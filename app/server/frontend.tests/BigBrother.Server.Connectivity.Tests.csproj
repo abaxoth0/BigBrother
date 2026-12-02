@@ -7,6 +7,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../frontend/Services/IpcService.cs" Link="IpcService.cs" />
+    <Compile Include="../frontend/Services/WhitelistDocuments.cs" Link="WhitelistDocuments.cs" />
+    <Compile Include="../../../lib/cs/BigBrother.Frontend.Shared/Services/IWhitelistDialogService.cs" Link="IWhitelistDialogService.cs" />
     <Compile Include="../frontend/Services/ClientUpdatePublication.cs" Link="ClientUpdatePublication.cs" />
     <Compile Include="../frontend/Models/WhitelistPreset.cs" Link="WhitelistPreset.cs" />
     <Compile Include="../frontend/ViewModels/UserTableView.cs" Link="UserTableView.cs" />

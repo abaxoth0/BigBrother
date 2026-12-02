@@ -35,6 +35,14 @@ func TestPriorityWhitelistProtocol(t *testing.T) {
 			t.Fatalf("%s: %q", command, got)
 		}
 	}
+	ok("EDIT_WHITELIST", "create", "", "atomic", "a.test")
+	ok("EDIT_WHITELIST", "edit", "atomic", "renamed", "b.test")
+	if got := handlerResponse(t, frontend, request("EDIT_WHITELIST", "edit", "renamed", "invalid", "a.test", "[10]")); !strings.HasPrefix(got, "ERROR\n") {
+		t.Fatal("invalid combined edit accepted")
+	}
+	if got := handlerResponse(t, frontend, request("GET_WHITELIST", "renamed")); got != "OK\n6\nb.test\n\n" {
+		t.Fatalf("edit lost rules: %q", got)
+	}
 	ok("CREATE_WHITELIST", "base")
 	ok("SAVE_WHITELIST", "base", "!github.com:443")
 	ok("SET_WHITELIST_ACTIVE", "base", "1")

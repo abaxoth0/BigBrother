@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/abaxoth0/Ain/common"
 	"github.com/google/uuid"
@@ -333,32 +334,60 @@ func (db *Database) DeleteWhitelistEntry(value string, wlName string) error {
 	return nil
 }
 
-// ReplaceWhitelistEntries replaces the entire entry set of a whitelist in a single
-// transaction (delete-all + insert-all), so a failed save cannot leave a partial set.
-func (db *Database) ReplaceWhitelistEntries(entries []string, wlName string) error {
-	wlID, err := db.GetWhitelistID(wlName)
-	if err != nil {
-		return err
-	}
+func (db *Database) ReplaceWhitelistEntries(entries []string, name string) error {
+	return db.SaveWhitelistEdit(name, name, entries, false)
+}
 
-	if log.DiagnosticsEnabled {
-		dbcommon.Log.Trace("Replacing entries of whitelist \""+wlName+"\"...", nil)
+// SaveWhitelistEdit creates or edits the list and publishes its timer only after commit.
+func (db *Database) SaveWhitelistEdit(originalName, name string, entries []string, temporary bool) error {
+	var duration int64
+	if temporary {
+		duration = 900
 	}
+	return db.saveWhitelistEdit(originalName, name, entries, duration, false)
+}
 
+func (db *Database) saveWhitelistEdit(originalName, name string, entries []string, duration int64, autoDelete bool) error {
+	if strings.TrimSpace(name) == "" || (originalName != "" && duration != 0) {
+		return errors.New("invalid whitelist edit")
+	}
+	db.timerMu.Lock()
+	defer db.timerMu.Unlock()
 	tx, err := db.conn.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.Exec("DELETE FROM whitelist_entry WHERE whitelist_id = ?", wlID); err != nil {
-		return err
+	var id string
+	if originalName == "" {
+		id = uuid.NewString()
+		if _, err := tx.Exec("INSERT INTO whitelist (id, name) VALUES (?, ?)", id, name); err != nil {
+			return err
+		}
+		if duration > 0 {
+			if _, err := tx.Exec("INSERT INTO whitelist_timer (whitelist_id, duration_seconds, auto_delete) VALUES (?, ?, ?)", id, duration, autoDelete); err != nil {
+				return err
+			}
+		}
+	} else {
+		if err := tx.QueryRow("SELECT id FROM whitelist WHERE name = ?", originalName).Scan(&id); err != nil {
+			return err
+		}
+		if originalName != name {
+			if _, err := tx.Exec("UPDATE whitelist SET name = ? WHERE id = ?", name, id); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec("DELETE FROM whitelist_entry WHERE whitelist_id = ?", id); err != nil {
+			return err
+		}
 	}
 
 	for position, value := range entries {
 		if _, err := tx.Exec(
 			"INSERT INTO whitelist_entry (id, value, whitelist_id, position) VALUES (?, ?, ?, ?)",
-			uuid.New(), value, wlID, position,
+			uuid.New(), value, id, position,
 		); err != nil {
 			return err
 		}
@@ -367,11 +396,10 @@ func (db *Database) ReplaceWhitelistEntries(entries []string, wlName string) err
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-
-	if log.DiagnosticsEnabled {
-		dbcommon.Log.Trace("Replacing entries of whitelist \""+wlName+"\": OK", nil)
+	if duration > 0 {
+		d := time.Duration(duration) * time.Second
+		db.timers[id] = &whitelistTimer{duration: d, remaining: d, updated: db.now(), autoDelete: autoDelete}
 	}
-
 	return nil
 }
 

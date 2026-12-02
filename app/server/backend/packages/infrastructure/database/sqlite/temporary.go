@@ -6,8 +6,6 @@ import (
 	"errors"
 	"math"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 const SaveTemporaryWhitelistState = "save_temporary_whitelist_state"
@@ -115,26 +113,7 @@ func (db *Database) CreateTemporaryWhitelist(name string, durationSeconds int64,
 	if durationSeconds <= 0 || durationSeconds > maxTimerSeconds {
 		return errors.New("duration must be a positive number of seconds within the timer range")
 	}
-	db.timerMu.Lock()
-	defer db.timerMu.Unlock()
-	tx, err := db.conn.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	id := uuid.NewString()
-	if _, err := tx.Exec("INSERT INTO whitelist (id, name) VALUES (?, ?)", id, name); err != nil {
-		return err
-	}
-	if _, err := tx.Exec("INSERT INTO whitelist_timer (whitelist_id, duration_seconds, auto_delete) VALUES (?, ?, ?)", id, durationSeconds, autoDelete); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	duration := time.Duration(durationSeconds) * time.Second
-	db.timers[id] = &whitelistTimer{duration: duration, remaining: duration, updated: db.now(), autoDelete: autoDelete}
-	return nil
+	return db.saveWhitelistEdit("", name, nil, durationSeconds, autoDelete)
 }
 
 func (db *Database) UpdateWhitelistTimer(name string, durationSeconds int64, remainingSeconds *int64, autoDelete bool) error {
