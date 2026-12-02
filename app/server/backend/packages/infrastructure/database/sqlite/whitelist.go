@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/abaxoth0/Ain/common"
 	"github.com/google/uuid"
@@ -26,17 +27,18 @@ func (db *Database) CreateWhitelist(name string, parentID string) error {
 		return err
 	}
 
+	db.policyGeneration.Add(1)
 	return nil
 }
 
 func (db *Database) GetWhitelists() ([]*entity.Whitelist, error) {
 	db.timerMu.Lock()
 	defer db.timerMu.Unlock()
-	if log.DiagnosticsEnabled {
-		dbcommon.Log.Trace("Getting whitelists...", nil)
-	}
+	return db.readWhitelistRows(db.conn.Query, db.now())
+}
 
-	rows, err := db.conn.Query(`SELECT id, name, parent_id, is_active FROM whitelist`)
+func (db *Database) readWhitelistRows(query func(string, ...any) (*sql.Rows, error), now time.Time) ([]*entity.Whitelist, error) {
+	rows, err := query(`SELECT id, name, parent_id, is_active FROM whitelist`)
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +54,7 @@ func (db *Database) GetWhitelists() ([]*entity.Whitelist, error) {
 		if parentID.Valid {
 			wl.ParentID = parentID.String
 		}
-		db.applyWhitelistTimer(wl)
+		db.applyWhitelistTimer(wl, now)
 		wls = append(wls, wl)
 	}
 	if err = rows.Err(); err != nil {
@@ -98,7 +100,7 @@ func (db *Database) getWhitelistBy(property string, value string) (*entity.White
 		dbcommon.Log.Trace("Getting whitelist \""+value+"\": OK", nil)
 	}
 
-	db.applyWhitelistTimer(wl)
+	db.applyWhitelistTimer(wl, db.now())
 	return wl, nil
 }
 
@@ -181,6 +183,7 @@ func (db *Database) ChangeWhitelistName(name string, newName string) error {
 
 	dbcommon.Log.Info("Chaning whitelist name [\""+name+"\" -> \""+newName+"\"]: OK", nil)
 
+	db.policyGeneration.Add(1)
 	return nil
 }
 
@@ -203,6 +206,7 @@ func (db *Database) DeleteWhitelist(name string) error {
 		return err
 	}
 	delete(db.timers, id)
+	db.policyGeneration.Add(1)
 	return nil
 }
 
@@ -274,6 +278,7 @@ func (db *Database) AddWhitelistEntry(value string, wlName string) error {
 		dbcommon.Log.Trace("Adding entry \""+value+"\" in whitelist \""+wlName+"\": OK", nil)
 	}
 
+	db.policyGeneration.Add(1)
 	return nil
 }
 
@@ -302,6 +307,7 @@ func (db *Database) UpdateWhitelistEntry(value string, newValue string, wlName s
 
 	dbcommon.Log.Info("Changing entry \""+value+"\" in whitelist \""+wlName+"\" to \""+newValue+"\": OK", nil)
 
+	db.policyGeneration.Add(1)
 	return nil
 }
 
@@ -330,6 +336,7 @@ func (db *Database) DeleteWhitelistEntry(value string, wlName string) error {
 
 	dbcommon.Log.Info("Deleting entry \""+value+"\" from whitelist \""+wlName+"\": OK", nil)
 
+	db.policyGeneration.Add(1)
 	return nil
 }
 
@@ -372,6 +379,7 @@ func (db *Database) ReplaceWhitelistEntries(entries []string, wlName string) err
 		dbcommon.Log.Trace("Replacing entries of whitelist \""+wlName+"\": OK", nil)
 	}
 
+	db.policyGeneration.Add(1)
 	return nil
 }
 
@@ -451,6 +459,9 @@ func (db *Database) changeWhitelistActivation(resolve func(*sql.Tx) (map[string]
 		} else {
 			db.timers[id] = timer
 		}
+	}
+	if changed {
+		db.policyGeneration.Add(1)
 	}
 	return changed, nil
 }

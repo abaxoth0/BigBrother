@@ -566,8 +566,6 @@ public class IpcService : IDisposable
 
     public async Task<List<WhitelistInfo>> GetWhitelistsAsync()
     {
-        var whitelists = new List<WhitelistInfo>();
-
         await _connectionLock.WaitAsync();
         try
         {
@@ -582,14 +580,15 @@ public class IpcService : IDisposable
                 if (status != "OK" || data.Count != 1) throw new IOException("Не удалось загрузить белые списки");
                 var rows = JsonSerializer.Deserialize<List<WhitelistInfo>>(data[0],
                     new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new();
-                foreach (var row in rows) row.UpdateTimer(row.Temporary, row.IsActive);
                 foreach (var row in rows)
                 {
+                    row.UpdateTimer(row.Temporary, row.IsActive);
+                    if (row.HasEntryCount) continue;
                     var (entriesStatus, entries) = SendCommand("GET_WHITELIST", row.Name);
                     if (entriesStatus != "OK") throw new IOException($"Не удалось загрузить записи списка «{row.Name}»");
                     row.EntryCount = WhitelistRules.Analyze(string.Join("\n", entries)).Rules.Count;
-                    whitelists.Add(row);
                 }
+                return rows;
             }
             finally
             {
@@ -600,8 +599,6 @@ public class IpcService : IDisposable
         {
             _connectionLock.Release();
         }
-
-        return whitelists;
     }
 
     public async Task<List<WhitelistPreset>> GetWhitelistPresetsAsync()

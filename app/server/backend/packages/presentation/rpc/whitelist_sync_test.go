@@ -95,6 +95,6 @@ func TestWhitelistSyncRequest(t *testing.T) {
 
 type failedWhitelistReadDB struct{ database.DBInstance }
 
-func (failedWhitelistReadDB) GetWhitelists() ([]*entity.Whitelist, error) {
+func (failedWhitelistReadDB) GetWhitelistSnapshot(bool) (*entity.WhitelistSnapshot, error) {
 	return nil, errors.New("simulated database read failure")
 }
