@@ -71,8 +71,7 @@ executable and these five required native WPF DLLs from the same frontend direct
 - `vcruntime140_cor3.dll`
 - `wpfgfx_cor3.dll`
 
-Missing native DLLs also fail the build. Installation replaces the managed `GUI`
-directory with this payload to remove unrelated files from older packages.
+Missing native DLLs also fail the build. Setup replaces the listed GUI files individually and preserves unrelated files.
 The WinDivert development library is not installed on target machines.
 
 To rebuild daemons and installers using the prebuilt frontend executables in
@@ -188,14 +187,13 @@ for the complete registration checks. The registration fixture uses its own test
 identity, protocol and shortcut; it does not replace the Client or Server registration.
 
 Upgrades reuse the previous Inno installation directory, or the directory recorded
-by the legacy NSIS uninstall entry. They stop and remove the existing service
-before replacing binaries, then recreate the service with a quoted executable
-path. Both installers offer Manual (on demand) and Automatic (when Windows
+by the legacy NSIS uninstall entry. Setup verifies the packaged files, snapshots the existing program files and service
+configuration, stops services and reconfigures their quoted executable paths in place. Both installers offer Manual (on demand) and Automatic (when Windows
 starts) startup modes. Client Setup defaults the BigBrother Client backend to
 Automatic and preselects **Start the client backend service now**. Clear the
 checkbox to leave the backend stopped when setup finishes. This choice also
 works with Manual startup. Subsequent installs remember the selected tasks.
-Server Setup defaults to Manual and leaves the server stopped after installation.
+A fresh Server Setup defaults to Manual. Upgrading a running server restarts it.
 
 Client Setup also preselects **Start BigBrother Firewall automatically when Windows
 starts**. Clearing this checkbox sets the firewall's Windows startup type to Manual.
@@ -223,12 +221,18 @@ BB_CLIENT_SETUP="dist/installers/BigBrother-$(cat VERSION)-Client-Setup.exe" \
   xvfb-run -a python3 -m unittest discover -s scripts/tests -p 'installer_service_startup_test.py'
 ```
 
-Secret permissions are secured before service creation; failures in that step
-or service setup fail installation. Legacy NSIS
-uninstall registration and `uninstall.exe` are replaced by Inno's uninstaller.
+Setup secures secret-storage permissions before configuring services. A failed
+upgrade restores the previous binaries, SCM paths, startup modes and recorded
+service states. An interrupted upgrade keeps its journal under
+`%ProgramFiles%\BigBrother Setup Recovery\Client` (or `Server`).
+Rerun the same Setup in the original installation directory to recover and retry.
+Setup removes the legacy NSIS registration and uninstaller after service setup succeeds.
 
-The client retains its existing firewall-rule setup. The server backend continues
-to synchronize firewall rules with its configured port on startup. Both server rules
+Client Setup removes the old unscoped inbound TCP and UDP rules by their legacy
+properties. The server owns its program-scoped inbound rules and synchronizes them
+with its configured port on startup. A co-installed client can be removed independently. On a clean disposable Windows VM,
+run `scripts/tests/Test-SetupCoexistence.ps1 -ClientSetup <path> -ServerSetup <path>`
+to check both install orders, legacy rule cleanup and independent uninstall. Both server rules
 default to all Windows Firewall profiles, including on upgrade. Server Settings →
 Network can disable Public-network access, retaining Private/Domain; this preference
 is stored in the server database and applied on every service or console startup.

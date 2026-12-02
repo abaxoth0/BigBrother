@@ -1,0 +1,8 @@
+#emit PayloadFile("", "BigBrother Notifications.exe")
+#emit PayloadFile("", "BigBrother Server Daemon.exe")
+#emit PayloadFile("GUI", "BigBrother Server.exe")
+#emit PayloadFile("GUI", "D3DCompiler_47_cor3.dll")
+#emit PayloadFile("GUI", "PenImc_cor3.dll")
+#emit PayloadFile("GUI", "PresentationNative_cor3.dll")
+#emit PayloadFile("GUI", "vcruntime140_cor3.dll")
+#emit PayloadFile("GUI", "wpfgfx_cor3.dll")

@@ -11,7 +11,7 @@ import (
 
 func TestRulesUseActualPortAndRestrictDiscovery(t *testing.T) {
 	err := syncRules(`C:\Program Files\O'Brien\server.exe`, 4443, 42069, true, func(script string) error {
-		for _, want := range []string{"-LocalPort 4443", "-LocalPort 42069 -RemoteAddress LocalSubnet", "-Profile Any", `-Program 'C:\Program Files\O''Brien\server.exe'`, LegacyTCPRule, "Remove-NetFirewallRule", "$ErrorActionPreference = 'Stop'", "exit 1"} {
+		for _, want := range []string{"-LocalPort 4443", "-LocalPort 42069 -RemoteAddress LocalSubnet", "-Profile Any", `-Program 'C:\Program Files\O''Brien\server.exe'`, LegacyTCPRule, LegacyDiscoveryRule, "Get-NetFirewallApplicationFilter).Program", "-Name 'BigBrother.Server.Inbound.TCP'", "-Name 'BigBrother.Server.Inbound.Discovery'", "Remove-NetFirewallRule", "$ErrorActionPreference = 'Stop'", "exit 1"} {
 			if !strings.Contains(script, want) {
 				t.Errorf("missing %q", want)
 			}
