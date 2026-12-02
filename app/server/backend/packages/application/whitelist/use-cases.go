@@ -13,6 +13,7 @@ type QueryHandler interface {
 }
 
 type CommandHandler interface {
+	SaveWhitelistEdit(originalName, name string, entries []string, temporary bool) error
 	CreateWhitelist(name string, parentID string) error
 	CreateTemporaryWhitelist(name string, durationSeconds int64, autoDelete bool) error
 	UpdateWhitelistTimer(name string, durationSeconds int64, remainingSeconds *int64, autoDelete bool) error

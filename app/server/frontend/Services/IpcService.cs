@@ -618,7 +618,7 @@ public class IpcService : IDisposable
 
     public Task LoadWhitelistPresetAsync(string name) => PolicyCommandAsync("LOAD_WHITELIST_PRESET", name);
     public Task DeleteWhitelistPresetAsync(string name) => PolicyCommandAsync("DELETE_WHITELIST_PRESET", name);
-    public Task<List<string>> GetWhitelistPreviewEntriesAsync(string name) => PolicyCommandAsync("GET_WHITELIST", name);
+    public Task<List<string>> GetWhitelistPreviewEntriesAsync(string name) => GetWhitelistEntriesAsync(name);
 
     public Task<List<string>> GetProcessBlacklistAsync() => PolicyCommandAsync("GET_PROCESS_BLACKLIST");
     public Task SaveProcessBlacklistAsync(string[] lines) => PolicyCommandAsync("SAVE_PROCESS_BLACKLIST", lines);
@@ -657,37 +657,25 @@ public class IpcService : IDisposable
         finally { _connectionLock.Release(); }
     }
 
-    public async Task<List<string>> GetWhitelistEntriesAsync(string whitelistName)
-    {
-        var entries = new List<string>();
+    public Task<List<string>> GetWhitelistEntriesAsync(string name) => PolicyCommandAsync("GET_WHITELIST", name);
 
-        await _connectionLock.WaitAsync();
+    public async Task CommitWhitelistAsync(string? originalName, string name, bool temporary, IEnumerable<string> entries)
+    {
+        if (originalName == name)
+        {
+            await PolicyCommandAsync("SAVE_WHITELIST", new[] { name }.Concat(entries).ToArray());
+            return;
+        }
+
+        var mode = originalName != null ? "edit" : temporary ? "temporary" : "create";
         try
         {
-            if (!await ConnectAsync())
-            {
-                return entries;
-            }
-
-            try
-            {
-                var (status, data) = SendCommand("GET_WHITELIST", whitelistName);
-                if (status == "OK")
-                {
-                    entries.AddRange(data);
-                }
-            }
-            finally
-            {
-                Disconnect();
-            }
+            await PolicyCommandAsync("EDIT_WHITELIST", new[] { mode, originalName ?? "", name }.Concat(entries).ToArray());
         }
-        finally
+        catch (IOException ex) when (ex.Message == "unknown command: EDIT_WHITELIST")
         {
-            _connectionLock.Release();
+            throw new IOException("Для создания или переименования списка обновите службу сервера.", ex);
         }
-
-        return entries;
     }
 
     public async Task<List<ComposedWhitelistEntry>> GetComposedWhitelistAsync()

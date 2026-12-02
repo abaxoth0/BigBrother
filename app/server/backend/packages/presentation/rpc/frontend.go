@@ -687,6 +687,23 @@ func (h *FrontendHandler) handle(conn net.Conn) {
 				writeOK(conn)
 			}
 
+		case "EDIT_WHITELIST":
+			if len(args) < 3 || (args[0] != "edit" && args[0] != "create" && args[0] != "temporary") ||
+				(args[0] == "edit") != (args[1] != "") {
+				writeErrorTLV(conn, "Invalid whitelist edit")
+				continue
+			}
+			if err := validateWhitelistEntries(args[3:]); err != nil {
+				writeErrorTLV(conn, err.Error())
+				continue
+			}
+			if err := h.db.SaveWhitelistEdit(args[1], args[2], args[3:], args[0] == "temporary"); err != nil {
+				writeErrorTLV(conn, err.Error())
+				continue
+			}
+			h.bus.Publish(notification.Event{Type: notification.WhitelistChanged, Data: map[string]string{}})
+			writeOK(conn)
+
 		case "SAVE_WHITELIST":
 			if len(args) < 1 {
 				writeErrorTLV(conn, "Missing whitelist name")
@@ -859,15 +876,19 @@ func (h *FrontendHandler) ChangeWhitelistName(oldName, newName string) error {
 }
 
 func (h *FrontendHandler) SetWhitelistEntries(name string, entries []string) error {
+	if err := validateWhitelistEntries(entries); err != nil {
+		return err
+	}
+	return h.db.ReplaceWhitelistEntries(entries, name)
+}
+
+func validateWhitelistEntries(entries []string) error {
 	rules := make([]*entity.WhitelistEntry, 0, len(entries))
 	for _, value := range entries {
 		rules = append(rules, &entity.WhitelistEntry{Value: value})
 	}
-	if _, err := whitelistapplication.NormalizePriorities(rules); err != nil {
-		return err
-	}
-
-	return h.db.ReplaceWhitelistEntries(entries, name)
+	_, err := whitelistapplication.NormalizePriorities(rules)
+	return err
 }
 
 func (h *FrontendHandler) ApproveUser(name string) (string, error) {

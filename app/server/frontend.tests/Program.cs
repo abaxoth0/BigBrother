@@ -107,6 +107,69 @@ static async Task<T> WhitelistReply<T>(string name, Func<IpcService, Task<T>> ac
     return await request.WaitAsync(timeout.Token);
 }
 
+// A failed read must never reach the editable-dialog callback.
+var editor = new RecordingWhitelistDialog();
+try
+{
+    await WhitelistReply(name, async service =>
+    {
+        await new WhitelistDocuments(service).OpenAsync(editor, "main", false, (_, _) => Task.CompletedTask);
+        return true;
+    }, ["GET_WHITELIST", "4", "main"], ["busy"], "ERROR");
+    throw new Exception("Failed whitelist read opened an editor");
+}
+catch (IOException) { }
+Check(editor.Opens == 0, "Failed load created a writable draft");
+await WhitelistReply(name, async service =>
+{
+    await new WhitelistDocuments(service).OpenAsync(editor, "main", false, (_, _) => Task.CompletedTask);
+    return true;
+}, ["GET_WHITELIST", "4", "main"], []);
+Check(editor.Opens == 1 && editor.Entries?.Count == 0, "Valid empty whitelist could not be edited");
+
+var export = Path.GetTempFileName();
+try
+{
+    File.WriteAllText(export, "original");
+    using (var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous))
+    using (var service = new IpcService(name))
+    using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+    {
+        var writing = new WhitelistDocuments(service).ExportAsync(export, ["main", "other"]);
+        foreach (var list in new[] { "main", "other" })
+        {
+            await server.WaitForConnectionAsync(timeout.Token);
+            using var reader = new StreamReader(server, leaveOpen: true);
+            foreach (var field in new[] { "GET_WHITELIST", list.Length.ToString(), list, "" })
+                Check(await reader.ReadLineAsync(timeout.Token) == field, "Unexpected export request");
+            var reply = list == "main" ? "OK\n3\na.b\n\n" : "OK\n3\na.";
+            await server.WriteAsync(Encoding.UTF8.GetBytes(reply), timeout.Token);
+            await server.FlushAsync(timeout.Token);
+            server.Disconnect();
+        }
+        try
+        {
+            await writing.WaitAsync(timeout.Token);
+            throw new Exception("Incomplete export reported success");
+        }
+        catch (IOException) { }
+    }
+    Check(File.ReadAllText(export) == "original", "Failed export changed the previous file");
+    await WhitelistReply(name, async service =>
+    {
+        await new WhitelistDocuments(service).ExportAsync(export, ["main"]);
+        return true;
+    }, ["GET_WHITELIST", "4", "main"], ["example.com"]);
+    Check(File.ReadAllLines(export).SequenceEqual(["# Whitelist: main", "example.com", ""]), "Export retry failed");
+}
+finally { File.Delete(export); }
+
+await WhitelistReply(name, async service =>
+{
+    await service.CommitWhitelistAsync("old", "new", false, ["a.b"]);
+    return true;
+}, ["EDIT_WHITELIST", "4", "edit", "3", "old", "3", "new", "3", "a.b"], []);
+
 foreach (var enabled in new[] { false, true })
 {
     var valueText = enabled ? "1" : "0";
@@ -317,3 +380,17 @@ UserTableViewTests.Run();
 UserOverviewTests.Run();
 NetworkSchemeTests.Run();
 Console.WriteLine("Connectivity, certificate fingerprint, client policy, user overview/selection and whitelist pipe tests passed.");
+
+
+internal sealed class RecordingWhitelistDialog : IWhitelistDialogService
+{
+    public int Opens { get; private set; }
+    public List<string>? Entries { get; private set; }
+    public Task ShowDialogAsync(WhitelistDialogMode mode, Func<WhitelistDialogResult, Task<bool>> saveAsync,
+        string? initialName = null, List<string>? initialEntries = null)
+    {
+        Opens++;
+        Entries = initialEntries;
+        return Task.CompletedTask;
+    }
+}
