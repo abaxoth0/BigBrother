@@ -14,6 +14,7 @@
 #include "../include/certificate_pin.h"
 #include "log/log.h"
 #include "file_security.h"
+#include "ini_file.h"
 #include "notify.h"
 #include "process_monitors.h"
 #include <charconv>
@@ -31,7 +32,6 @@
 
 #define DAEMON_PIPE_PREFIX "\\\\.\\pipe\\"
 #define CONFIG_INI_PATH "config\\config.ini"
-#define INI_LINE_MAX 512
 
 #define SRV_HEARTBEAT_INTERVAL_MS 10000
 #define SRV_LOCAL_DAEMON_CHECK_MS 10000
@@ -157,8 +157,19 @@ static void pause_server_connection(void) {
     SetServerSessionActive(0);
 }
 
-void SetFallbackWhitelistEnabled(int enabled) {
-    g_fallback_whitelist_enabled = enabled ? 1 : 0;
+void LoadFallbackWhitelistPreference(void) {
+    char value[8]{};
+    g_fallback_whitelist_enabled = !ini_get_string("filtration", "fallback_whitelist", value, sizeof(value)) ||
+                                   strcmp(value, "0") != 0;
+}
+
+int SetFallbackWhitelistEnabled(int enabled) {
+    config_lock_init();
+    EnterCriticalSection(&g_config_lock);
+    int status = ini_set_string_locked("filtration", "fallback_whitelist", enabled ? "1" : "0");
+    if (status == 0) g_fallback_whitelist_enabled = enabled ? 1 : 0;
+    LeaveCriticalSection(&g_config_lock);
+    return status;
 }
 
 int IsFallbackWhitelistEnabled(void) {
@@ -249,7 +260,7 @@ int ini_get_string(const char* section, const char* key, char* out, size_t out_s
  * @pre The initialized g_config_lock is held; out_size is positive and out is writable.
  * @return 1 if found (possibly truncated), 0 if absent or unavailable. Ambiguous or invalid
  * legacy credentials produce a nonempty rejection marker rather than an absent value.
- * @note May create the config file or rewrite a recovered credential into its proper section.
+ * @note May rewrite a recovered credential into its proper section.
  */
 static int ini_get_string_locked(const char* section, const char* key, char* out, size_t out_size) {
     char ini_path[MAX_PATH];
@@ -265,16 +276,14 @@ static int ini_get_string_locked(const char* section, const char* key, char* out
 
     FILE* f = fopen(ini_path, "r");
     if (!f) {
-        // Create empty config file with header
-        f = fopen(ini_path, "w");
-        if (f) {
-            fprintf(f, "; BigBrother configuration file\n");
-            fclose(f);
+        if (errno != ENOENT && (_stricmp(key, "fingerprint") == 0 || _stricmp(key, "token") == 0)) {
+            snprintf(out, out_size, "UNREADABLE_CONFIGURATION");
+            return 1;
         }
         return 0;
     }
 
-    char line[INI_LINE_MAX];
+    char line[ini_line_capacity];
     int in_section = 0;
 
     while (fgets(line, sizeof(line), f)) {
@@ -305,15 +314,23 @@ static int ini_get_string_locked(const char* section, const char* key, char* out
         }
     }
 
+    bool failed = ferror(f) != 0;
     fclose(f);
     int credential = (_stricmp(section, "server") == 0 && _stricmp(key, "fingerprint") == 0) ||
         (_stricmp(section, "client") == 0 && _stricmp(key, "token") == 0);
     if (!credential) return 0;
+    if (failed) {
+        snprintf(out, out_size, "UNREADABLE_CONFIGURATION");
+        return 1;
+    }
 
     // Old builds could append credentials to the final unrelated section.
     // Recover one unambiguous, valid value before normal TLS can fall back to TOFU.
     f = fopen(ini_path, "r");
-    if (!f) return 0;
+    if (!f) {
+        snprintf(out, out_size, "UNREADABLE_CONFIGURATION");
+        return 1;
+    }
 
     char recovered[65] = {};
     size_t expected = _stricmp(key, "fingerprint") == 0 ? 64 : 48;
@@ -339,7 +356,12 @@ static int ini_get_string_locked(const char* section, const char* key, char* out
         if (recovered[0] && !same) conflict = 1;
         else snprintf(recovered, sizeof(recovered), "%s", value);
     }
+    failed = ferror(f) != 0;
     fclose(f);
+    if (failed) {
+        snprintf(out, out_size, "UNREADABLE_CONFIGURATION");
+        return 1;
+    }
 
     if (conflict || invalid) {
         // Preserve rejection instead of silently trusting a new certificate.
@@ -380,124 +402,7 @@ static int ini_set_string_locked(const char* section, const char* key, const cha
         CreateDirectory(dir, NULL);
     }
 
-    // Read all lines
-    char** lines = NULL;
-    int line_count = 0;
-
-    FILE* f = fopen(ini_path, "r");
-    if (f) {
-        char buf[INI_LINE_MAX];
-        while (fgets(buf, sizeof(buf), f)) {
-            char* copy = _strdup(buf);
-            if (copy) {
-                char** new_lines = static_cast<char**>(realloc(lines, (line_count + 1) * sizeof(char*)));
-                if (new_lines) {
-                    lines = new_lines;
-                    lines[line_count++] = copy;
-                } else {
-                    free(copy);
-                }
-            }
-        }
-        fclose(f);
-    }
-
-    // Walk lines to find section and key (use temp copy to preserve original for writing)
-    int section_idx = -1;
-    int key_idx = -1;
-    int last_in_section = -1;
-    int in_section = 0;
-    int repair_credential = (_stricmp(section, "server") == 0 && _stricmp(key, "fingerprint") == 0) ||
-        (_stricmp(section, "client") == 0 && _stricmp(key, "token") == 0);
-
-    for (int i = 0; i < line_count; i++) {
-        char tmp[INI_LINE_MAX];
-        strncpy(tmp, lines[i], sizeof(tmp) - 1);
-        tmp[sizeof(tmp) - 1] = '\0';
-        char* p = trim_ws(tmp);
-        if (p[0] == '\0' || p[0] == ';' || p[0] == '#') continue;
-
-        if (p[0] == '[') {
-            char* end = strchr(p, ']');
-            if (!end) continue;
-            *end = '\0';
-            in_section = (_stricmp(p + 1, section) == 0);
-            if (in_section) {
-                section_idx = i;
-                last_in_section = i;
-            }
-            continue;
-        }
-
-        char* eq = strchr(p, '=');
-        if (eq) {
-            *eq = '\0';
-            char* k = trim_ws(p);
-            if (_stricmp(k, key) == 0) {
-                if (in_section) key_idx = i;
-                else if (repair_credential) lines[i][0] = '\0';
-            }
-        }
-        if (in_section) last_in_section = i;
-    }
-
-    char new_line[INI_LINE_MAX];
-    snprintf(new_line, sizeof(new_line), "%s=%s\n", key, value ? value : "");
-
-    // Build new content
-    // We'll write directly to a temp file, then replace
-    char tmp_path[MAX_PATH];
-    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", ini_path);
-
-    FILE* out = fopen(tmp_path, "w");
-    if (!out) {
-        for (int i = 0; i < line_count; i++) free(lines[i]);
-        free(lines);
-        return -1;
-    }
-
-    if (line_count == 0) {
-        // Empty file — write section header + key
-        fprintf(out, "[%s]\n%s", section, new_line);
-    } else if (key_idx >= 0) {
-        // Key exists — replace value line
-        for (int i = 0; i < line_count; i++) {
-            if (i == key_idx) {
-                fputs(new_line, out);
-            } else {
-                fputs(lines[i], out);
-            }
-        }
-    } else if (section_idx >= 0) {
-        // Section exists but key doesn't — append after last key in section
-        for (int i = 0; i < line_count; i++) {
-            fputs(lines[i], out);
-            if (i == last_in_section) {
-                size_t n = strlen(lines[i]);
-                if (n && lines[i][n - 1] != '\n') fputc('\n', out);
-                fputs(new_line, out);
-            }
-        }
-    } else {
-        // No section — append at end
-        for (int i = 0; i < line_count; i++) {
-            fputs(lines[i], out);
-        }
-        fprintf(out, "\n[%s]\n%s", section, new_line);
-    }
-
-    fclose(out);
-
-    // Preserve the original on a failed atomic replacement. Callers must know
-    // persistence failed so an in-memory replacement remains authoritative.
-    int result = 0;
-    if (!MoveFileEx(tmp_path, ini_path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFile(tmp_path);
-        result = -1;
-    }
-    for (int i = 0; i < line_count; i++) free(lines[i]);
-    free(lines);
-    return result;
+    return write_ini_setting(ini_path, section, key, value ? value : "");
 }
 
 void load_server_ip(void) {
@@ -526,14 +431,14 @@ int HasServerIp(void) {
     return GetServerIp()[0] != '\0';
 }
 
-void SetServerIp(const char* ip) {
-    if (ip) {
-        config_lock_init();
-        EnterCriticalSection(&g_config_lock);
-        snprintf(g_server_ip, sizeof(g_server_ip), "%s", ip);
-        ini_set_string_locked("server", "address", ip);
-        LeaveCriticalSection(&g_config_lock);
-    }
+int SetServerIp(const char* ip) {
+    if (!ip || strlen(ip) >= sizeof(g_server_ip)) return -1;
+    config_lock_init();
+    EnterCriticalSection(&g_config_lock);
+    int status = ini_set_string_locked("server", "address", ip);
+    if (status == 0) snprintf(g_server_ip, sizeof(g_server_ip), "%s", ip);
+    LeaveCriticalSection(&g_config_lock);
+    return status;
 }
 
 int LoadUserName(char* buffer, size_t size) {
@@ -716,9 +621,10 @@ int IsFiltrationAutoDisableEnabled(void) {
     return 1; // enabled by default
 }
 
-void SetFiltrationAutoDisableEnabled(int enabled) {
-    ini_set_string("filtration", "auto_disable", enabled ? "1" : "0");
+int SetFiltrationAutoDisableEnabled(int enabled) {
+    if (ini_set_string("filtration", "auto_disable", enabled ? "1" : "0") != 0) return -1;
     apply_filtration_sync();
+    return 0;
 }
 
 /**

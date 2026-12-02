@@ -105,6 +105,7 @@ foreach (var (reply, expected, fail) in new[] {
     catch (IOException) when (fail) { }
 }
 Console.WriteLine("Update pipe tests passed: long Unicode notes, no publication and server errors.");
+SettingsDraftTests.Run();
 await Ipv6BlockPreferenceTests.RunAsync();
 await SubscriptionTests.RunAsync();
 

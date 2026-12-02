@@ -296,10 +296,13 @@ public class MainViewModel : ViewModelBase, IDisposable
 
     public bool CanRegister => !_isRegistering;
 
-    private void MarkSettingsChanged()
+    private readonly SettingsDraft _settingsDraft = new();
+    private bool _savingSettings;
+
+    private void MarkSettingsChanged([System.Runtime.CompilerServices.CallerMemberName] string field = "")
     {
-        if (!_hasSettingsChanges)
-            HasSettingsChanges = true;
+        _settingsDraft.Edit(field);
+        HasSettingsChanges = true;
     }
 
     private string _serverAddress = "";
@@ -613,6 +616,7 @@ public class MainViewModel : ViewModelBase, IDisposable
 
     private async Task LoadSettingsAsync()
     {
+        var readRevision = _settingsDraft.Revision;
         var addr = await _ipcService.GetServerAddressAsync();
         var name = await _ipcService.GetUsernameAsync();
         var enabled = await _ipcService.GetFallbackWhitelistEnabledAsync();
@@ -629,34 +633,27 @@ public class MainViewModel : ViewModelBase, IDisposable
 
         System.Windows.Application.Current.Dispatcher.BeginInvoke(() =>
         {
-            _serverAddress = addr;
-            OnPropertyChanged(nameof(ServerAddress));
-            _username = name;
-            OnPropertyChanged(nameof(Username));
-            _serverName = srvName;
-            OnPropertyChanged(nameof(ServerName));
-            _serverPort = port;
-            OnPropertyChanged(nameof(ServerPort));
-            _discoveryEnabled = discEnabled;
-            OnPropertyChanged(nameof(DiscoveryEnabled));
-            _networkAuto = netAuto;
-            OnPropertyChanged(nameof(NetworkAuto));
-            _networkGateway = netGw;
-            OnPropertyChanged(nameof(NetworkGateway));
-            _networkMask = netMask;
-            OnPropertyChanged(nameof(NetworkMask));
-            _fallbackWhitelistEnabled = enabled;
-            OnPropertyChanged(nameof(FallbackWhitelistEnabled));
-            _filtrationAutoDisable = filtAuto;
-            OnPropertyChanged(nameof(FiltrationAutoDisable));
-            if (notifications.HasValue)
-            {
-                _windowsNotificationsEnabled = notifications.Value;
-                OnPropertyChanged(nameof(WindowsNotificationsEnabled));
-            }
+            RefreshSetting(ref _serverAddress, addr, nameof(ServerAddress), readRevision);
+            RefreshSetting(ref _username, name, nameof(Username), readRevision);
+            ServerName = srvName;
+            RefreshSetting(ref _serverPort, port, nameof(ServerPort), readRevision);
+            RefreshSetting(ref _discoveryEnabled, discEnabled, nameof(DiscoveryEnabled), readRevision);
+            RefreshSetting(ref _networkAuto, netAuto, nameof(NetworkAuto), readRevision);
+            RefreshSetting(ref _networkGateway, netGw, nameof(NetworkGateway), readRevision);
+            RefreshSetting(ref _networkMask, netMask, nameof(NetworkMask), readRevision);
+            RefreshSetting(ref _fallbackWhitelistEnabled, enabled, nameof(FallbackWhitelistEnabled), readRevision);
+            RefreshSetting(ref _filtrationAutoDisable, filtAuto, nameof(FiltrationAutoDisable), readRevision);
+            if (notifications.HasValue) RefreshSetting(ref _windowsNotificationsEnabled, notifications.Value, nameof(WindowsNotificationsEnabled), readRevision);
             SettingsAvailable = available;
         });
         await RefreshIpv6BlockAsync();
+    }
+
+    private void RefreshSetting<T>(ref T field, T value, string name, long revision)
+    {
+        if (!_settingsDraft.CanRefresh(name, revision)) return;
+        if (SetProperty(ref field, value, name) && name == nameof(NetworkAuto))
+            OnPropertyChanged(nameof(NetworkManualMode));
     }
 
     private async Task RefreshIpv6BlockAsync()
@@ -795,37 +792,65 @@ public class MainViewModel : ViewModelBase, IDisposable
 
     private async Task SaveAllSettingsAsync()
     {
-        await SaveFieldAsync("Адрес сервера", ServerAddress, s => _ipcService.SetServerAddressAsync(s));
-        await SaveFieldAsync("Имя пользователя", Username, s => _ipcService.SetUsernameAsync(s));
-        await SaveFieldAsync("Порт сервера", ServerPort, s => _ipcService.SetServerPortAsync(s));
-        await SaveFieldAsync("Шлюз", NetworkGateway, s => _ipcService.SetNetworkGatewayAsync(s));
-        await SaveFieldAsync("Маска подсети", NetworkMask, s => _ipcService.SetNetworkMaskAsync(s));
-        await _ipcService.SetFallbackWhitelistEnabledAsync(FallbackWhitelistEnabled);
-        await _ipcService.SetDiscoveryEnabledAsync(DiscoveryEnabled);
-        await _ipcService.SetNetworkAutoAsync(NetworkAuto);
-        await _ipcService.SetFiltrationAutoDisableAsync(FiltrationAutoDisable);
-        var ipv6Revision = _ipv6BlockPreference.Revision;
-        var ipv6Saved = await _ipcService.SetIpv6BlockAsync(Ipv6BlockEnabled);
-        if (!ipv6Saved)
-        {
-            AddLog("ERROR", "Ошибка сохранения: блокировка IPv6");
-            return;
-        }
-        _ipv6BlockPreference.ConfirmSave(ipv6Revision);
-        if (!await _ipcService.SetWindowsNotificationsAsync(WindowsNotificationsEnabled))
-        {
-            AddLog("ERROR", "Ошибка сохранения: уведомления Windows");
-            return;
-        }
-        HasSettingsChanges = _ipv6BlockPreference.IsEdited;
-    }
+        if (_savingSettings) return;
+        _savingSettings = true;
+        var revision = _settingsDraft.Revision;
 
-    private async Task SaveFieldAsync(string label, string value, Func<string, Task<bool>> setter)
-    {
-        var v = value?.Trim() ?? "";
-        if (string.IsNullOrEmpty(v)) return;
-        var ok = await setter(v);
-        AddLog(ok ? "INFO" : "ERROR", ok ? $"{label}: сохранено" : $"Ошибка сохранения: {label}");
+        async Task Save(string field, string label, Func<Task<bool>> write)
+        {
+            if (!_settingsDraft.NeedsSave(field, revision)) return;
+            try
+            {
+                if (await write())
+                {
+                    _settingsDraft.Confirm(field, revision);
+                    AddLog("INFO", $"{label}: сохранено");
+                    return;
+                }
+            }
+            catch (IOException ex)
+            {
+                AddLog("ERROR", $"{label}: {ex.Message}");
+                return;
+            }
+            AddLog("ERROR", $"Ошибка сохранения: {label}");
+        }
+
+        try
+        {
+            await Save(nameof(ServerAddress), "Адрес сервера",
+                () => _ipcService.SetServerAddressAsync(ServerAddress.Trim()));
+            await Save(nameof(Username), "Имя пользователя",
+                () => _ipcService.SetUsernameAsync(Username.Trim()));
+            await Save(nameof(ServerPort), "Порт сервера",
+                () => _ipcService.SetServerPortAsync(ServerPort.Trim()));
+            await Save(nameof(NetworkGateway), "Шлюз",
+                () => _ipcService.SetNetworkGatewayAsync(NetworkGateway.Trim()));
+            await Save(nameof(NetworkMask), "Маска подсети",
+                () => _ipcService.SetNetworkMaskAsync(NetworkMask.Trim()));
+            await Save(nameof(FallbackWhitelistEnabled), "Запасной белый список",
+                () => _ipcService.SetFallbackWhitelistEnabledAsync(FallbackWhitelistEnabled));
+            await Save(nameof(DiscoveryEnabled), "Обнаружение сервера",
+                () => _ipcService.SetDiscoveryEnabledAsync(DiscoveryEnabled));
+            await Save(nameof(NetworkAuto), "Автоматическая настройка сети",
+                () => _ipcService.SetNetworkAutoAsync(NetworkAuto));
+            await Save(nameof(FiltrationAutoDisable), "Автоотключение фильтрации",
+                () => _ipcService.SetFiltrationAutoDisableAsync(FiltrationAutoDisable));
+            await Save(nameof(Ipv6BlockEnabled), "Блокировка IPv6", async () =>
+            {
+                var ipv6Revision = _ipv6BlockPreference.Revision;
+                var saved = await _ipcService.SetIpv6BlockAsync(Ipv6BlockEnabled);
+                if (saved) _ipv6BlockPreference.ConfirmSave(ipv6Revision);
+                return saved;
+            });
+            await Save(nameof(WindowsNotificationsEnabled), "Уведомления Windows",
+                () => _ipcService.SetWindowsNotificationsAsync(WindowsNotificationsEnabled));
+        }
+        finally
+        {
+            HasSettingsChanges = _settingsDraft.HasChanges;
+            _savingSettings = false;
+        }
     }
 
     private async Task ToggleFiltrationAsync()

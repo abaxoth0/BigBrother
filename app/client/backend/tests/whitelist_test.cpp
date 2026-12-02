@@ -2,6 +2,7 @@
 #include "../include/ipc_client.h"
 #include "process_monitors.h"
 #include <assert.h>
+#include <filesystem>
 #include <stdio.h>
 #include <string.h>
 
@@ -95,6 +96,23 @@ int main(void) {
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         assert(frontend_request("GET_WHITELIST\n\n") == cases[i].frontend);
     }
+
+    assert(frontend_request("SET_SERVER_PORT\n4\n1984\n\n") == "OK\n\n");
+    wchar_t executable[MAX_PATH]{};
+    assert(GetModuleFileNameW(nullptr, executable, MAX_PATH));
+    auto config = std::filesystem::path(executable).parent_path() / "config" / "config.ini";
+    {
+        client::Handle locked(CreateFileW(config.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+        assert(locked);
+        for (auto request : {"SET_SERVER_PORT\n4\n1234\n\n", "SET_USERNAME\n3\nbob\n\n",
+                             "SET_FALLBACK_WHITELIST\n1\n0\n\n", "SET_FILTRATION_AUTO_DISABLE\n1\n0\n\n",
+                             "SET_NETWORK_AUTO\n1\n0\n\n", "SET_DISCOVERY_ENABLED\n1\n0\n\n"})
+            assert(frontend_request(request).starts_with("ERROR\n"));
+        assert(frontend_request("GET_SERVER_PORT\n\n") == "OK\n4\n1984\n\n");
+    }
+    assert(frontend_request("SET_SERVER_PORT\n4\n1234\n\n") == "OK\n\n");
+    assert(frontend_request("GET_SERVER_PORT\n\n") == "OK\n4\n1234\n\n");
 
     auto& monitors = client::process_monitor_control();
     assert(monitors.set_enabled(false));

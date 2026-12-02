@@ -113,11 +113,12 @@ int IsServerSessionActive(void);
 const char* GetServerIp(void);
 
 /**
- * @brief Update the in-memory server address and attempt to persist it under the config lock.
+ * @brief Persist the address under the config lock before publishing it in memory.
  *
- * @param ip NUL-terminated address, or NULL for no change. Persistence errors are not returned.
+ * @param ip NUL-terminated address.
+ * @return 0 on success or -1 on invalid input or persistence failure.
  */
-void SetServerIp(const char* ip);
+int SetServerIp(const char* ip);
 
 /**
  * @brief Load server IP from config file.
@@ -210,14 +211,17 @@ int IsFiltrationAutoDisableEnabled(void);
  *
  * @param enabled 1 to enable, 0 to disable.
  */
-void SetFiltrationAutoDisableEnabled(int enabled);
+int SetFiltrationAutoDisableEnabled(int enabled);
+
+/** @brief Load the persisted fallback policy before accepting IPC connections. */
+void LoadFallbackWhitelistPreference(void);
 
 /**
  * @brief Enable or disable fallback whitelist (use local file when server sync is unavailable).
  *
  * @param enabled 1 to enable fallback, 0 to disable (block all traffic).
  */
-void SetFallbackWhitelistEnabled(int enabled);
+int SetFallbackWhitelistEnabled(int enabled);
 
 /**
  * @brief Check if fallback whitelist is enabled.
