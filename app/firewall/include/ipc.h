@@ -18,12 +18,15 @@
 #define IPC_MAX_MESSAGE_SIZE (16 * 1024 * 1024)
 
 /**
- * @brief Start the IPC server in a separate thread.
+ * @brief Start the bounded worker pool and create its named pipes before returning.
  *
- * @param stop_event Event to signal for shutdown. If NULL, uses internal event.
+ * @param stop_event Borrowed service stop event, kept valid until IpcStop returns.
  * @return 0 on success, -1 on failure.
  */
 int IpcStart(HANDLE stop_event);
+
+/** @brief Signal shutdown, cancel pipe I/O, join all workers and release their pipes. */
+DWORD IpcStop(void);
 
 /**
  * @brief Reload the whitelist.

@@ -21,7 +21,7 @@ extern volatile LONG g_BlockIpv6;
 /**
  * @brief Load a file into the active policy; NULL selects the configured default path.
  * Call during startup or while holding the exclusive allowlist lock. An unreadable
- * file clears the policy and attempts to create an empty file.
+ * file preserves the active rules and caches.
  * @return STATUS_OK or STATUS_FAILED_TO_READ_WHITELIST on read/parse/allocation failure.
  */
 int LoadWhiteList(char* path);

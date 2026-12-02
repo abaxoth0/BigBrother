@@ -22,16 +22,16 @@ static BOOL test_close(HANDLE);
 static unsigned char input[512], output[512];
 static UINT input_len, output_len;
 static WINDIVERT_ADDRESS input_addr, output_addr;
-static int send_count, fail_send;
+static int send_count, fail_send, fail_open, fail_setup;
 
 static HANDLE test_open(const char* filter, WINDIVERT_LAYER layer, INT16 priority, UINT64 flags) {
     (void)filter; (void)layer; (void)priority; (void)flags;
-    return (HANDLE)1;
+    return fail_open ? INVALID_HANDLE_VALUE : (HANDLE)1;
 }
 
 static BOOL test_set_param(HANDLE handle, WINDIVERT_PARAM param, UINT64 value) {
     (void)handle; (void)param; (void)value;
-    return TRUE;
+    return !fail_setup;
 }
 
 static BOOL test_recv(HANDLE handle, VOID* packet, UINT capacity, UINT* received,
@@ -113,7 +113,11 @@ static void run_packet(void) {
     assert(WinDivertHelperCalcChecksums(input, input_len, &input_addr, 0));
     g_ServiceStopEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
     assert(g_ServiceStopEvent);
-    assert(FirewallServiceThread(NULL) == STATUS_OK);
+    HANDLE ready = CreateEvent(NULL, TRUE, FALSE, NULL);
+    assert(ready);
+    assert(FirewallServiceThread(ready) == STATUS_OK);
+    assert(WaitForSingleObject(ready, 0) == WAIT_OBJECT_0);
+    CloseHandle(ready);
     CloseHandle(g_ServiceStopEvent);
     assert(send_count == 1);
 }
@@ -163,6 +167,16 @@ static void check_response(uint16_t type, uint16_t query_flags, int edns, int fa
 }
 
 int main(void) {
+    HANDLE ready = CreateEvent(NULL, TRUE, FALSE, NULL);
+    assert(ready);
+    fail_open = 1;
+    assert(FirewallServiceThread(ready) != STATUS_OK);
+    fail_open = 0;
+    fail_setup = 1;
+    assert(FirewallServiceThread(ready) != STATUS_OK);
+    fail_setup = 0;
+    assert(WaitForSingleObject(ready, 0) == WAIT_TIMEOUT);
+    CloseHandle(ready);
     check_response(1, 0x0100, 0, 0);
     check_response(28, 0x0100, 1, 0);
     check_response(65, 0x0120, 1, 0);

@@ -13,8 +13,9 @@ SRWLOCK g_AllowlistLock = SRWLOCK_INIT;
 int g_FiltrationEnabled = 1;
 volatile LONG g_BlockIpv6 = 1;
 
-int LoadWhiteList(char* path) { (void)path; return 0; }
-void PreResolveWhitelist(void) {}
+static int load_result, resolutions;
+int LoadWhiteList(char* path) { (void)path; return load_result; }
+void PreResolveWhitelist(void) { ++resolutions; }
 
 static void request(const char* command, const char* expected) {
     HANDLE reader, writer;
@@ -30,7 +31,46 @@ static void request(const char* command, const char* expected) {
     CloseHandle(writer);
 }
 
+static int authorize_fixture(HANDLE pipe) {
+    (void)pipe;
+    return 1;
+}
+
+static void check_ipc_shutdown(void) {
+    char name[128];
+    snprintf(name, sizeof(name), "\\\\.\\pipe\\BigBrother.Firewall.Test.%lu", GetCurrentProcessId());
+    HANDLE stop = CreateEvent(NULL, TRUE, FALSE, NULL);
+    assert(stop);
+    assert(start_workers(name, stop, authorize_fixture) == 0);
+    HANDLE idle = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    HANDLE unread = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    assert(idle != INVALID_HANDLE_VALUE && unread != INVALID_HANDLE_VALUE);
+    DWORD written, available = 0;
+    assert(WriteFile(unread, "PING", 4, &written, NULL) && written == 4);
+    for (int attempt = 0; attempt < 200 && !available; ++attempt) {
+        assert(PeekNamedPipe(unread, NULL, 0, NULL, &available, NULL));
+        if (!available) Sleep(10);
+    }
+    assert(available);
+    ULONGLONG started = GetTickCount64();
+    assert(IpcStop() == ERROR_SUCCESS);
+    assert(GetTickCount64() - started < 5000);
+    CloseHandle(idle);
+    CloseHandle(unread);
+    ResetEvent(stop);
+    assert(start_workers(name, stop, authorize_fixture) == 0);
+    assert(IpcStop() == ERROR_SUCCESS);
+    CloseHandle(stop);
+}
+
 int main(void) {
+    check_ipc_shutdown();
+    load_result = -1;
+    request("RELOAD\n", "ERROR\nfailed to reload whitelist\n");
+    assert(resolutions == 0);
+    load_result = 0;
+    request("RELOAD\n", "OK\n");
+    assert(resolutions == 1);
     request("GET_IPV6_BLOCK\n", "1\n");
     request("SET_IPV6_BLOCK\n0", "OK\n");
     assert(g_BlockIpv6 == 0);

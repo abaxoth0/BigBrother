@@ -40,6 +40,8 @@ explicitly stops the firewall and cancels and joins IPC handlers. Notification
 processes belong to backend-owned jobs, and notification children watch their
 parent. Restarting the backend starts a firewall instance bound to the new backend process.
 
+The firewall initializes its local pipe and WinDivert driver before reporting Running. A failed reload of `whitelist.txt` preserves the previously loaded rules and DNS caches. Restore file access and retry Reload. Saving an intentionally empty file and reloading clears the rules.
+
 Starting or restarting the firewall invalidates its cached policy state. When
 offline with fallback disabled, the backend reapplies the empty whitelist before
 refreshing filtration. Shutdown cancels unfinished pipe requests and unread
