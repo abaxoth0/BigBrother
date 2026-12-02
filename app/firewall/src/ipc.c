@@ -17,13 +17,13 @@
 
 /**
  * @brief Reload rules under the exclusive allowlist lock, then refresh DNS resolution.
- * @return LoadWhiteList() status; pre-resolution is attempted even if loading fails.
+ * @return LoadWhiteList() status; pre-resolution runs only after a successful reload.
  */
 static int reload_whitelist(void) {
     AcquireSRWLockExclusive(&g_AllowlistLock);
     int ret = LoadWhiteList(NULL);
     ReleaseSRWLockExclusive(&g_AllowlistLock);
-    PreResolveWhitelist();
+    if (ret == 0) PreResolveWhitelist();
     return ret;
 }
 
@@ -211,26 +211,15 @@ static int peer_is_backend(HANDLE pipe) {
     return allowed;
 }
 
-/**
- * @brief Own a connected pipe, authorize its peer and handle one bounded message-mode request.
- * Grows the input buffer up to IPC_MAX_MESSAGE_SIZE while consuming ERROR_MORE_DATA.
- * @param param Transferred pipe handle, closed before return.
- * @return 1 on authorization/allocation failure, otherwise 0; malformed or incomplete reads
- * may close the connection without a reply.
- */
-static DWORD WINAPI ipc_client_handler(LPVOID param) {
-    HANDLE pipe = (HANDLE)param;
-    if (!peer_is_backend(pipe)) { CloseHandle(pipe); return 1; }
+/** @brief Serve one bounded request on a borrowed, authorized pipe. */
+static void serve_request(HANDLE pipe) {
 
     // Message-mode named pipes report ERROR_MORE_DATA when a message is larger
     // than the read buffer. Grow the buffer as needed (up to IPC_MAX_MESSAGE_SIZE)
     // so large SET_WHITELIST payloads are not silently truncated.
     size_t cap = 64 * 1024;
     char* buffer = malloc(cap + 1);
-    if (!buffer) {
-        CloseHandle(pipe);
-        return 1;
-    }
+    if (!buffer) return;
 
     size_t total = 0;
     DWORD bytes_read = 0;
@@ -266,101 +255,88 @@ static DWORD WINAPI ipc_client_handler(LPVOID param) {
     }
 
     free(buffer);
-    FlushFileBuffers(pipe);
-    DisconnectNamedPipe(pipe);
-    CloseHandle(pipe);
+    if (ok && total > 0) FlushFileBuffers(pipe);
+}
 
+/** @brief One owned worker and its reusable local pipe. */
+typedef struct {
+    HANDLE pipe;
+    HANDLE thread;
+    HANDLE stop;
+    int (*authorize)(HANDLE);
+} IpcWorker;
+
+static IpcWorker workers[16];
+
+/** @brief Accept and serve requests until service shutdown cancels synchronous I/O. */
+static DWORD WINAPI ipc_worker(LPVOID param) {
+    IpcWorker* worker = param;
+    while (WaitForSingleObject(worker->stop, 0) == WAIT_TIMEOUT) {
+        BOOL connected = ConnectNamedPipe(worker->pipe, NULL);
+        DWORD error = connected ? ERROR_SUCCESS : GetLastError();
+        if (connected || error == ERROR_PIPE_CONNECTED) {
+            if (WaitForSingleObject(worker->stop, 0) == WAIT_TIMEOUT && worker->authorize(worker->pipe))
+                serve_request(worker->pipe);
+        } else if (error != ERROR_NO_DATA && error != ERROR_OPERATION_ABORTED) {
+            if (WaitForSingleObject(worker->stop, 0) == WAIT_OBJECT_0) break;
+            SetEvent(worker->stop);
+            return error;
+        }
+        DisconnectNamedPipe(worker->pipe);
+    }
     return 0;
 }
 
-/**
- * @brief Listen for local firewall requests until the borrowed stop event is signaled.
- * @param param Stop-event handle passed by value; must outlive this listener.
- * @return 0 on listener shutdown, 1 on security-descriptor setup failure.
- * Accepted pipes pass to detached workers; listener shutdown does not join those workers.
- */
-static DWORD WINAPI ipc_server_thread(LPVOID param) {
-    HANDLE stop_event = (HANDLE)(uintptr_t)param;
-    HANDLE pipes[16];
-    int num_pipes = 0;
-
-    // Restrict the pipe to SYSTEM + Administrators + Owner so local processes
-    // can't flip filtration or replace the whitelist (e.g. block-all DoS).
-    SECURITY_ATTRIBUTES sec_attrs;
-    int have_sec = (bb_restrict_pipe_security(&sec_attrs) == 0);
-    if (!have_sec) return 1;
-
-    while (1) {
-        if (num_pipes < 16) {
-            HANDLE pipe = CreateNamedPipe(
-                IPC_PIPE_PREFIX,
-                PIPE_ACCESS_DUPLEX,
-                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                PIPE_UNLIMITED_INSTANCES,
-                IPC_MAX_MESSAGE_SIZE,
-                IPC_MAX_MESSAGE_SIZE,
-                0,
-                have_sec ? &sec_attrs : NULL
-            );
-
-            if (pipe != INVALID_HANDLE_VALUE) {
-                pipes[num_pipes++] = pipe;
+DWORD IpcStop(void) {
+    DWORD error = ERROR_SUCCESS;
+    for (size_t i = 0; i < sizeof(workers) / sizeof(workers[0]); ++i) {
+        IpcWorker* worker = &workers[i];
+        if (worker->thread) {
+            SetEvent(worker->stop);
+            while (WaitForSingleObject(worker->thread, 0) == WAIT_TIMEOUT) {
+                CancelSynchronousIo(worker->thread);
+                CancelIoEx(worker->pipe, NULL);
+                DisconnectNamedPipe(worker->pipe);
+                WaitForSingleObject(worker->thread, 20);
             }
+            DWORD exit_code;
+            if (GetExitCodeThread(worker->thread, &exit_code) && exit_code != ERROR_SUCCESS)
+                error = exit_code;
+            CloseHandle(worker->thread);
         }
-        
-        if (num_pipes == 0) {
-            Sleep(100);
-            continue;
-        }
-        
-        HANDLE handles[17];
-        handles[0] = stop_event;
-        for (int i = 0; i < num_pipes; i++) {
-            handles[i + 1] = pipes[i];
-        }
-        
-        DWORD wait_result = WaitForMultipleObjects(num_pipes + 1, handles, FALSE, 500);
-        
-        if (wait_result == WAIT_TIMEOUT) {
-            continue;
-        }
-        
-        if (wait_result == WAIT_OBJECT_0) {
-            for (int i = 0; i < num_pipes; i++) {
-                CloseHandle(pipes[i]);
-            }
+        if (worker->pipe && worker->pipe != INVALID_HANDLE_VALUE) CloseHandle(worker->pipe);
+        *worker = (IpcWorker){0};
+    }
+    return error;
+}
+
+/** @brief Start the worker pool for a local endpoint and its peer identity check. */
+static int start_workers(const char* endpoint, HANDLE stop_event, int (*authorize)(HANDLE)) {
+    SECURITY_ATTRIBUTES security;
+    if (!stop_event || bb_restrict_pipe_security(&security) != 0) return -1;
+
+    int result = 0;
+    for (size_t i = 0; i < sizeof(workers) / sizeof(workers[0]); ++i) {
+        IpcWorker* worker = &workers[i];
+        worker->stop = stop_event;
+        worker->authorize = authorize;
+        worker->pipe = CreateNamedPipeA(endpoint,
+            PIPE_ACCESS_DUPLEX | (i == 0 ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
+            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, &security);
+        if (worker->pipe == INVALID_HANDLE_VALUE ||
+            !(worker->thread = CreateThread(NULL, 0, ipc_worker, worker, 0, NULL))) {
+            result = -1;
             break;
         }
-        
-        int idx = wait_result - WAIT_OBJECT_0 - 1;
-        HANDLE pipe = pipes[idx];
-        
-        pipes[idx] = pipes[num_pipes - 1];
-        num_pipes--;
-        
-        if (ConnectNamedPipe(pipe, NULL) || GetLastError() == ERROR_PIPE_CONNECTED) {
-            HANDLE thread = CreateThread(NULL, 0, ipc_client_handler, pipe, 0, NULL);
-            if (thread) CloseHandle(thread);
-        } else {
-            CloseHandle(pipe);
-        }
     }
-
-    if (have_sec) {
-        LocalFree(sec_attrs.lpSecurityDescriptor);
-    }
-    return 0;
+    LocalFree(security.lpSecurityDescriptor);
+    if (result != 0) IpcStop();
+    return result;
 }
 
 int IpcStart(HANDLE stop_event) {
-    // Pass the handle by value (cast through LPVOID). Passing &stop_event would hand
-    // the thread a pointer to a stack local that goes out of scope on return.
-    HANDLE thread = CreateThread(NULL, 0, ipc_server_thread, (LPVOID)(uintptr_t)stop_event, 0, NULL);
-    if (!thread) {
-        return -1;
-    }
-    CloseHandle(thread);
-    return 0;
+    return start_workers(IPC_PIPE_PREFIX, stop_event, peer_is_backend);
 }
 
 int IpcReloadWhitelist(void) {
