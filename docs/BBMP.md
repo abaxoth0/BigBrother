@@ -99,7 +99,7 @@ preparation worker. See [client backend architecture](CLIENT-BACKEND.md).
 
 | Command | Arguments | Response Data | Description |
 |---------|-----------|---------------|-------------|
-| `GET_STATUS` | none | Name, IP, firewall status, backend status, whitelist revision, PID, server reachability, subscription status, filtration flag, local blacklist flag, server blacklist flag | The final field is `0`, `1`, or `unknown`. Older backends omit one or both blacklist fields |
+| `GET_STATUS` | none | Name, IP, firewall status, backend status, whitelist revision, PID, server reachability, subscription status, filtration flag, local blacklist flag, server blacklist flag | The backend status is `starting` during its initial firewall restart and `running` when ready. The final field is `0`, `1`, or `unknown`. Older backends omit one or both blacklist fields |
 | `SET_PROCESS_BLACKLIST_ENABLED` | `0` or `1` | none | Persist the blacklist preference for this device |
 | `GET_PROCESS_BLACKLIST` | none | One normalized rule per field | Read this subscription’s latest rule list, including when paused. An empty OK means the list is empty. ERROR means it is unavailable |
 | `GET_WHITELIST` | none | Whitelist entries (one per line) | Get current whitelist |

@@ -309,6 +309,51 @@ public static class ClientUpdates
         using var firewall = new ServiceController("BigBrother Firewall");
         AssertPrivate(Journal(work), false);
         void Save() => UpdateSnapshot.WriteJson(Journal(work), transaction, CreatePrivateFile);
+        async Task WaitForBackend()
+        {
+            using var ipc = new IpcService();
+            var elapsed = Stopwatch.StartNew();
+            while (elapsed.Elapsed < TimeSpan.FromSeconds(90))
+            {
+                var status = await ipc.GetStatusAsync();
+                service.Refresh();
+                if (status.IsConnected && service.Status == ServiceControllerStatus.Running) return;
+                await Task.Delay(1000);
+            }
+            throw new IOException("The client backend did not become ready.");
+        }
+
+        async Task RestoreServices(bool justStarted = false)
+        {
+            service.Refresh();
+            bool starting = justStarted || service.Status != ServiceControllerStatus.Running;
+            await UpdateServiceState.ReconcileAsync(transaction.WasRunning, transaction.FirewallWasRunning,
+                running => RestoreServiceState(service, running), WaitForBackend, async running =>
+                {
+                    if (!transaction.WasRunning)
+                    {
+                        StopService(firewall);
+                        return;
+                    }
+                    // Shipped backends publish SCM_RUNNING before starting the firewall.
+                    if (starting && !running && firewall.StartType != ServiceStartMode.Disabled)
+                    {
+                        try { WaitForService(firewall, ServiceControllerStatus.Running); }
+                        catch (System.ServiceProcess.TimeoutException) { }
+                    }
+                    using var ipc = new IpcService();
+                    if (!await ipc.ControlFirewallAsync(running ? "start" : "stop"))
+                        throw new IOException("Could not restore the firewall state.");
+                },
+                () => {
+                    service.Refresh();
+                    firewall.Refresh();
+                    return (service.Status, firewall.Status) ==
+                        (transaction.WasRunning ? ServiceControllerStatus.Running : ServiceControllerStatus.Stopped,
+                        transaction.WasRunning && transaction.FirewallWasRunning ? ServiceControllerStatus.Running : ServiceControllerStatus.Stopped);
+                });
+        }
+
         async Task Restore()
         {
             if (transaction.Snapshot == null) throw new IOException("Missing update backup.");
@@ -319,16 +364,13 @@ public static class ClientUpdates
             StopService(firewall);
             CloseInstalledProcesses(transaction.Install);
             transaction.Snapshot.Restore(transaction.Install, backup, RestoreSecurity, CreatePrivateFile);
-            RestoreServiceState(service, transaction.WasRunning);
-            if (transaction.WasRunning && transaction.FirewallWasRunning) RestoreServiceState(firewall, true);
+            await RestoreServices();
             transaction.Phase = "restored";
             Save();
-            await Task.CompletedTask;
         }
         if (transaction.Phase == "backing-up")
         {
-            RestoreServiceState(service, transaction.WasRunning);
-            if (transaction.WasRunning && transaction.FirewallWasRunning) RestoreServiceState(firewall, true);
+            await RestoreServices();
             transaction.Phase = "restored";
             Save();
             return;
@@ -367,6 +409,7 @@ public static class ClientUpdates
             }
             else PrivateFile(path);
         });
+        updatePayload.ValidateDestination(transaction.Install);
         if (transaction.ParentPid != 0)
         {
             try
@@ -391,6 +434,8 @@ public static class ClientUpdates
             PrivateDirectory(backup);
             transaction.Snapshot = UpdateSnapshot.Capture(transaction.Install, backup, ReadSecurity, PrivateDirectory, CreatePrivateFile);
             transaction.Snapshot.Verify(transaction.Install, backup);
+            updatePayload.ValidateDestination(transaction.Install);
+            updatePayload.RecordAddedPaths(transaction.Snapshot);
             transaction.Phase = "applying";
             Save();
             progress("Установка обновления…");
@@ -407,19 +452,8 @@ public static class ClientUpdates
             progress("Проверка запуска…");
             service.Start();
             WaitForService(service, ServiceControllerStatus.Running);
-            using var ipc = new IpcService();
-            var healthy = false;
-            for (var attempt = 0; attempt < 30; attempt++)
-            {
-                var status = await ipc.GetStatusAsync();
-                service.Refresh();
-                if (status?.IsConnected == true && service.Status == ServiceControllerStatus.Running) { healthy = true; break; }
-                await Task.Delay(1000);
-            }
-            if (!healthy) throw new IOException("The updated client did not become ready.");
-            if (!transaction.WasRunning) StopService(service);
-            else if (transaction.FirewallWasRunning && !await ipc.ControlFirewallAsync("start"))
-                throw new IOException("Could not restore the firewall state.");
+            if (!transaction.WasRunning) await WaitForBackend();
+            await RestoreServices(justStarted: true);
             transaction.Phase = "complete";
             Save();
         }
@@ -431,8 +465,7 @@ public static class ClientUpdates
                 catch (Exception restoreFailure) { throw new IOException($"Update failed: {failure.Message}\nRecovery remains pending: {restoreFailure.Message}\nBackup: {backup}"); }
                 throw new IOException("Update failed; the previous installation was restored.\n" + failure.Message);
             }
-            RestoreServiceState(service, transaction.WasRunning);
-            if (transaction.WasRunning && transaction.FirewallWasRunning) RestoreServiceState(firewall, true);
+            await RestoreServices();
             transaction.Phase = "restored";
             Save();
             throw;
