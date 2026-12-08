@@ -4,6 +4,16 @@ internal static class StartupRecoveryTests
 {
     public static async Task RunAsync()
     {
+        const string id = "af4672ba8c4d4daf98f0adafbf845770";
+        var journal = "{\"Phase\":\"legacy-setup\"}"u8.ToArray();
+        var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(journal));
+        var receipt = id + "=" + digest + "\n";
+        if (!ClientStartup.SupersededBySetup(id, journal, receipt) ||
+            ClientStartup.SupersededBySetup("another-transaction", journal, receipt) ||
+            ClientStartup.SupersededBySetup(id, "changed after setup"u8.ToArray(), receipt) ||
+            ClientStartup.SupersededBySetup(id, journal, null))
+            throw new Exception("Full Setup did not supersede exactly its pre-existing journals.");
+
         var checkedRecovery = new TaskCompletionSource<string?>();
         bool attached = false;
         string? launched = null;

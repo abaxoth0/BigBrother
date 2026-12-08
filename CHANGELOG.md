@@ -47,6 +47,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Server connections and discovery now work on Public, Private and Domain Windows Firewall profiles by default, including on existing installations. Administrators can disable Public access under **Settings → Network** and restart the server to apply the change.
 - clangd uses the native build flags, repository version and detected MinGW headers across the C/C++ applications. Notification watchdog captures compile with C++17.
 
+## [3.0.3] - 08-12-2026
+
+### Fixed
+
+- Client Setup keeps an identical WinDivert driver or DLL in place during an upgrade. Running Setup over an existing installation also clears the launch-time retry loop for transactions it superseded, preserving the client identity and settings.
+- The elevated client updater can finish replacing files after it stops the backend. The backend still terminates its preparation worker on shutdown.
+
 ## [2.2.0] - 08-11-2026
 
 ### Added

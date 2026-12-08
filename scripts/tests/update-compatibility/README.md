@@ -30,7 +30,10 @@ Each package's manifest hash and size are checked before extraction in a fresh W
 With both `BB_CLIENT_SETUP` and `BB_COMPAT_BRIDGE_UPDATE` set, the Wine suite also
 installs the real Setup over the extracted bridge with its legacy firewall service.
 It verifies the client key, configuration, whitelist, service registrations and
-installed file hashes after migration.
+installed file hashes after migration. The fixture holds a Windows read handle
+that denies driver replacement and checks the repair receipt for an existing
+legacy journal. The 3.0.1 fixture applies the current payload using the pinned
+file installer and checks the deployed inventory and version marker.
 
 Use a disposable Windows VM snapshot for each starting version (2.1.0, 2.1.1 and 2.2.0). Install and register the historical client, connect it to the test server, and enable the bridge and current full Client Setup publications. Close the frontend. In an elevated PowerShell console on the VM, run the script with both publication manifests.
 

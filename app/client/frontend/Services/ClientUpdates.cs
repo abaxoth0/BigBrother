@@ -1,3 +1,4 @@
+using Microsoft.Win32;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -144,6 +145,13 @@ public static class ClientUpdates
     {
         RequireAdmin();
         PrivateDirectory(Root);
+        const string uninstallKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{23D8A0D8-6A0C-4D53-80D8-050C4CD2C1AB}_is1";
+        using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+        using var setup = machine.OpenSubKey(uninstallKey);
+        var install = Path.TrimEndingDirectorySeparator(InstallDirectory);
+        var completed = setup?.GetValue("InstallLocation") is string location &&
+            string.Equals(Path.TrimEndingDirectorySeparator(location), install, StringComparison.OrdinalIgnoreCase)
+            ? setup.GetValue("PreviousUpdateTransactions") as string : null;
         foreach (var directory in Directory.EnumerateDirectories(Root))
         {
             RequireLocal(directory);
@@ -152,8 +160,13 @@ public static class ClientUpdates
             RequireLocal(journal);
             AssertPrivate(directory, true);
             AssertPrivate(journal, false);
-            var transaction = JsonSerializer.Deserialize<UpdateTransaction>(System.IO.File.ReadAllText(journal));
-            if (transaction?.Phase is "backing-up" or "applying" or "restoring" or "legacy-setup") return directory;
+            var contents = System.IO.File.ReadAllBytes(journal);
+            if (ClientStartup.SupersededBySetup(Path.GetFileName(directory), contents, completed)) continue;
+            using var stream = new MemoryStream(contents);
+            var transaction = JsonSerializer.Deserialize<UpdateTransaction>(stream);
+            if (transaction?.Phase is ("backing-up" or "applying" or "restoring" or "legacy-backup" or "legacy-setup") &&
+                string.Equals(Path.TrimEndingDirectorySeparator(transaction.Install), install, StringComparison.OrdinalIgnoreCase))
+                return directory;
         }
         return null;
     }
