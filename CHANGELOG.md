@@ -46,6 +46,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Visual Studio includes folder publish profiles for both frontend applications. Each writes its executable and native WPF DLLs to the checkout’s installer payload directory. Publishing the shared library directly identifies the application project to select.
 - Server connections and discovery now work on Public, Private and Domain Windows Firewall profiles by default, including on existing installations. Administrators can disable Public access under **Settings → Network** and restart the server to apply the change.
 - clangd uses the native build flags, repository version and detected MinGW headers across the C/C++ applications. Notification watchdog captures compile with C++17.
+- Client Setup keeps an identical WinDivert driver or DLL in place. This fixes a 2.2.1 upgrade failure where Windows denied access to the loaded driver and reopening the client retried the same failed update.
+- The 3.0.3 updater stays running when it stops the client backend, so it can finish installing the next update. Older 3.0.0 and 3.0.1 clients could display an available update, stop during backup, and stay on the installed version.
+- To recover a 2.2.1 client caught in the retry loop or a client stuck on 3.0.0 or 3.0.1, close the failed update window if it is open and run BigBrother-3.0.3-Client-Setup.exe as administrator in the existing installation directory. Setup clears the retry loop and preserves the client registration, settings, and whitelist.
 
 ## [2.2.0] - 08-11-2026
 

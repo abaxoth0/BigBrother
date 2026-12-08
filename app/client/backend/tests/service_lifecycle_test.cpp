@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <shellapi.h>
 #include "resource.h"
 #include "backend_lifetime.h"
 #include <cassert>
@@ -101,13 +102,25 @@ static void stop_service(SC_HANDLE service) {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 3 && std::string_view(argv[1]) == "--apply-update") {
+        client::Handle done(OpenEventW(SYNCHRONIZE, FALSE, L"Local\\BigBrother.UpdateLifecycle.Done"));
+        return done && WaitForSingleObject(done.get(), 60000) == WAIT_OBJECT_0 ? 0 : 1;
+    }
     if (argc == 3 && std::string_view(argv[1]) == "--prepare-update") {
         auto approval = request("GET_APPROVED_UPDATE\n\n");
         wchar_t path[MAX_PATH]{};
         assert(GetModuleFileNameW(nullptr, path, MAX_PATH));
         auto directory = std::filesystem::path(path).parent_path();
         { std::ofstream file(directory / "approval.txt"); file << approval; }
-        { std::ofstream file(directory / "worker.txt"); file << GetCurrentProcessId(); }
+        SHELLEXECUTEINFOW launch{sizeof(launch)};
+        launch.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+        launch.lpVerb = L"runas";
+        launch.lpFile = path;
+        launch.lpParameters = L"--apply-update fixture";
+        launch.nShow = SW_HIDE;
+        assert(ShellExecuteExW(&launch));
+        client::Handle runner(launch.hProcess);
+        { std::ofstream file(directory / "worker.txt"); file << GetCurrentProcessId() << ' ' << GetProcessId(runner.get()); }
         client::Handle stop(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         bb_watch_backend(stop.get());
         return 0;
@@ -166,6 +179,8 @@ int main(int argc, char** argv) {
     auto worker_file = directory / "GUI/worker.txt";
     std::filesystem::remove(approval_file);
     std::filesystem::remove(worker_file);
+    client::Handle done(CreateEventW(nullptr, TRUE, FALSE, L"Local\\BigBrother.UpdateLifecycle.Done"));
+    assert(done);
     const std::string metadata = "{\"version\":\"3.0.0\"}";
     assert(request("INSTALL_CLIENT_UPDATE\n" + std::to_string(metadata.size()) + "\n" + metadata + "\n\n") == "OK\n\n");
     auto deadline = GetTickCount64() + 10000;
@@ -174,8 +189,10 @@ int main(int argc, char** argv) {
     std::ifstream approval_input(approval_file);
     std::string approval((std::istreambuf_iterator<char>(approval_input)), {});
     assert(approval == "OK\n" + std::to_string(metadata.size()) + "\n" + metadata + "\n\n");
-    DWORD worker_pid = 0;
-    { std::ifstream file(worker_file); file >> worker_pid; }
+    DWORD worker_pid = 0, runner_pid = 0;
+    { std::ifstream file(worker_file); file >> worker_pid >> runner_pid; }
+    client::Handle runner(OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, runner_pid));
+    assert(runner && WaitForSingleObject(runner.get(), 0) == WAIT_TIMEOUT);
     client::Handle worker(OpenProcess(SYNCHRONIZE, FALSE, worker_pid));
     assert(worker && WaitForSingleObject(worker.get(), 0) == WAIT_TIMEOUT);
     assert(request("GET_APPROVED_UPDATE\n\n").starts_with("ERROR\n"));
@@ -195,6 +212,11 @@ int main(int argc, char** argv) {
     }
     wait_state(firewall.get(), SERVICE_STOPPED);
     assert(WaitForSingleObject(worker.get(), 5000) == WAIT_OBJECT_0);
+    assert(WaitForSingleObject(runner.get(), 0) == WAIT_TIMEOUT);
+    SetEvent(done.get());
+    DWORD runner_exit;
+    assert(WaitForSingleObject(runner.get(), 5000) == WAIT_OBJECT_0 &&
+           GetExitCodeProcess(runner.get(), &runner_exit) && runner_exit == 0);
     assert(StartServiceW(backend.get(), 0, nullptr));
     wait_state(backend.get(), SERVICE_RUNNING);
     assert(request("GET_STATUS\n\n").ends_with("1\n0\n7\nunknown\n\n"));

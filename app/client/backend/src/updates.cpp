@@ -33,8 +33,9 @@ std::optional<Reply> UpdatesModule::dispatch(std::string_view command, Arguments
     }
 
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    // ShellExecuteEx("runas") cannot request CREATE_BREAKAWAY_FROM_JOB for the staged installer.
     limits.BasicLimitInformation.LimitFlags =
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
     if (!job_ ||
         !SetInformationJobObject(job_.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
         return Reply::error("could not supervise update worker");

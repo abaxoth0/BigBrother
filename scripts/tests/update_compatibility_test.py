@@ -60,7 +60,14 @@ def build_validators(directory):
     safe_paths.add((directory / "UpdateFiles.cs").read_text())
     if len(safe_paths) != 1:
         raise AssertionError("The pinned clients need separate UpdateFiles.cs sources.")
-    dispatch.append('case "3.0.1": UpdatePayload.Read(args[1], args[2]); break;')
+    dispatch.append('''case "3.0.1":
+            var payload = UpdatePayload.Read(args[1], args[2]);
+            if (args.Length == 5) {
+                var snapshot = UpdateSnapshot.Capture(args[3], args[4], (_, _) => "");
+                snapshot.Verify(args[3], args[4]);
+                payload.Install(args[3], snapshot);
+            }
+            break;''')
     main = """
 using frontend.Services;
 try {
@@ -220,6 +227,18 @@ class UpdateCompatibilityTests(unittest.TestCase):
                             inventory = self.check_inventory(payload)
                             if installed_files is not None:
                                 check_route_layout(installed_files, inventory)
+                                fixed = prefix / "drive_c/fixed"
+                                driver = fixed / "WinDivert64.sys"
+                                original = driver.stat()
+                                subprocess.run(["dotnet", str(self.validators), "3.0.1", str(payload),
+                                                metadata["version"], str(fixed), str(fixed.parent / "fixed-backup")],
+                                               check=True, timeout=120)
+                                self.assertEqual(self.check_inventory(fixed, installed=True), inventory)
+                                self.assertEqual((fixed / "client-version.txt").read_text().strip(), metadata["version"])
+                                with (fixed.parent / "fixed-backup" / driver.name).open("rb") as previous:
+                                    same_driver = hashlib.file_digest(previous, "sha256").hexdigest() == inventory[driver.name]
+                                if same_driver:
+                                    self.assertTrue(os.path.samestat(driver.stat(), original))
                             self.check_first_inventory_reader(payload, metadata["version"])
                             self.check_evolved_package(payload, metadata["version"], run, extract)
                 if os.environ.get("BB_COMPAT_BRIDGE_UPDATE") and os.environ.get("BB_CLIENT_SETUP"):
@@ -246,8 +265,30 @@ class UpdateCompatibilityTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
 
-        run("wine", str(setup.resolve()), "/SP-", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
-            r"/DIR=C:\bridge", "/TASKS=servicemanual")
+        transaction = "af4672ba8c4d4daf98f0adafbf845770"
+        work = installation.parent / "ProgramData" / "BigBrotherClientUpdates" / transaction
+        work.mkdir(parents=True)
+        journal = work / "transaction.json"
+        journal.write_text(json.dumps({"Phase": "legacy-setup", "Install": r"C:\bridge"}))
+        (installation / "WinDivert.dll").write_bytes(b"outdated library")
+        # Keep a Windows read handle open without write or delete sharing during the migration.
+        locker = installation.parent / "lock-driver.exe"
+        subprocess.run(["x86_64-w64-mingw32-gcc", str(ROOT / "scripts/tests/update-compatibility/lock-driver.c"),
+                        "-o", str(locker)], check=True)
+        with subprocess.Popen(["wine", str(locker)], env=dict(os.environ, WINEPREFIX=str(installation.parents[1]),
+                              WINEDEBUG="-all"), stdin=subprocess.PIPE, stdout=subprocess.PIPE) as lock:
+            try:
+                self.assertEqual(lock.stdout.readline().strip(), b"locked")
+                run("wine", str(setup.resolve()), "/SP-", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+                    r"/DIR=C:\bridge", "/TASKS=servicemanual")
+            finally:
+                lock.communicate(b"\n", timeout=15)
+        self.assertEqual(lock.returncode, 0)
+        key = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{23D8A0D8-6A0C-4D53-80D8-050C4CD2C1AB}_is1"
+        location = run("wine", "reg", "query", key, "/v", "InstallLocation", capture=True)
+        self.assertIn(rb"C:\bridge", location.stdout)
+        receipt = run("wine", "reg", "query", key, "/v", "PreviousUpdateTransactions", capture=True)
+        self.assertIn((transaction + "=" + hashlib.sha256(journal.read_bytes()).hexdigest()).encode(), receipt.stdout.lower())
         for name, content in state.items():
             self.assertEqual((installation / name).read_bytes(), content, name)
         self.assertEqual((installation / "client-version.txt").read_text().strip(), metadata["version"])

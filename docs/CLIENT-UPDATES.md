@@ -172,6 +172,29 @@ and returns the service to its previous state. Retrying requires another
 explicit check and installation action; failed packages are never retried in
 the background.
 
+### Repairing a client stuck on 2.2.1 or 3.0.1
+
+If 2.2.1 opens the updater on every launch, close its progress window once the
+attempt finishes. The bridge retries the local Setup recorded in its journal,
+even after a new package has been published. A 3.0.1 client can also return to
+its old version if its backend stops the staged updater during replacement.
+
+On either machine, run **BigBrother-3.0.3-Client-Setup.exe** (or later) directly
+as administrator and select the existing installation directory. Match the desired
+backend and firewall startup settings in Setup. Leave the existing installation
+and its transaction backups in place. Setup retains registration, configuration
+and whitelist, and keeps an identical WinDivert driver or DLL in place even
+while Windows holds it open. After Setup completes, open the client normally
+and check the version in **Обновления**.
+
+Successful full Setup records the existing transaction IDs and journal hashes
+for the installation. Startup skips those exact journals during recovery.
+A failed Setup or a subsequent change to a pending journal still permits recovery.
+On clients running 3.0.3 or later the preparation worker is supervised until
+handoff, and its elevated updater survives the backend service stop.
+
+### Recovering an interrupted inventory update
+
 Journals survive termination/reboot. The next GUI launch starts the retained
 runner to finish recovery. If the installed GUI cannot start, run the retained
 copy from an elevated PowerShell session, substituting the transaction ID:
