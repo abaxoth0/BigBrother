@@ -290,11 +290,14 @@ public class MainViewModel : ViewModelBase, IDisposable
         set
         {
             if (SetProperty(ref _isRegistering, value))
+            {
                 OnPropertyChanged(nameof(CanRegister));
+                CommandManager.InvalidateRequerySuggested();
+            }
         }
     }
 
-    public bool CanRegister => !_isRegistering;
+    public bool CanRegister => !IsRegistering && !CertificateBusy;
 
     private readonly SettingsDraft _settingsDraft = new();
     private bool _savingSettings;
@@ -585,7 +588,7 @@ public class MainViewModel : ViewModelBase, IDisposable
         DisconnectCommand = new RelayCommand(async _ => await DisconnectAsync(), _ => Controls.BackendAvailable && ServerConnected);
         ChangeServerCommand = new RelayCommand(async _ => await ChangeServerAsync(), _ => DiscoveryEnabled);
         SaveSettingsCommand = new RelayCommand(async _ => await SaveAllSettingsAsync());
-        InspectCertificateCommand = new RelayCommand(async _ => await InspectCertificateAsync(), _ => !CertificateBusy);
+        InspectCertificateCommand = new RelayCommand(async _ => await InspectCertificateAsync(), _ => !CertificateBusy && !IsRegistering);
         ApplyCertificateFingerprintCommand = new RelayCommand(async _ => await ApplyCertificateFingerprintAsync(), _ => CanApplyCertificateFingerprint);
         ToggleFiltrationCommand = new RelayCommand(async _ => await ToggleFiltrationAsync(),
             _ => Controls.BackendAvailable && FirewallRunning);
@@ -669,17 +672,24 @@ public class MainViewModel : ViewModelBase, IDisposable
         {
             var pin = await _ipcService.GetSavedServerFingerprintAsync();
             var error = _ipcService.SavedFingerprintError;
+            var deviceKey = await _ipcService.GetDeviceKeyFingerprintAsync();
             await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
             {
                 if (_disposed) return;
+                DeviceKeyFingerprint = deviceKey switch
+                {
+                    null => "Недоступен",
+                    "" => "Ключ ещё не создан",
+                    _ => deviceKey
+                };
                 if (pin != null) PinnedCertificateFingerprint = pin;
                 if (_certificateInspection != null || CertificateBusy) return;
                 CertificateStatus = pin == null
                     ? (error.Contains("unknown command", StringComparison.OrdinalIgnoreCase)
-                        ? "Клиентский демон не поддерживает чтение отпечатка. Обновите демон и перезапустите службу Firewall."
+                        ? "Клиентский демон не поддерживает чтение отпечатка. Обновите клиентскую службу BigBrother Client."
                         : $"Не удалось прочитать сохранённый отпечаток: {error}")
                     : pin.Length == 0
-                        ? "В настройках клиентского демона нет сохранённого отпечатка."
+                        ? "Для первого подключения проверьте сертификат и введите отпечаток, полученный у администратора сервера."
                         : "Сохранённый отпечаток загружен. Проверка сервера ещё не выполнена.";
             });
         }
@@ -698,6 +708,9 @@ public class MainViewModel : ViewModelBase, IDisposable
     private string _certificateStatus = "Проверьте сертификат сохранённого сервера.";
     private bool _certificateBusy;
 
+    private string _deviceKeyFingerprint = "";
+    public string DeviceKeyFingerprint { get => _deviceKeyFingerprint; private set => SetProperty(ref _deviceKeyFingerprint, value); }
+
     public string CertificateEndpoint { get => _certificateEndpoint; private set => SetProperty(ref _certificateEndpoint, value); }
     public string PinnedCertificateFingerprint { get => _pinnedCertificateFingerprint; private set => SetProperty(ref _pinnedCertificateFingerprint, value); }
     public string ObservedCertificateFingerprint { get => _observedCertificateFingerprint; private set => SetProperty(ref _observedCertificateFingerprint, value); }
@@ -705,7 +718,14 @@ public class MainViewModel : ViewModelBase, IDisposable
     public bool CertificateBusy
     {
         get => _certificateBusy;
-        private set { if (SetProperty(ref _certificateBusy, value)) CommandManager.InvalidateRequerySuggested(); }
+        private set
+        {
+            if (SetProperty(ref _certificateBusy, value))
+            {
+                OnPropertyChanged(nameof(CanRegister));
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
     }
     public string VerifiedCertificateFingerprint
     {
@@ -717,7 +737,7 @@ public class MainViewModel : ViewModelBase, IDisposable
         var hex = string.Concat(value.Where(c => !char.IsWhiteSpace(c) && c != ':')).ToUpperInvariant();
         return hex.Length == 64 && hex.All(char.IsAsciiHexDigit) ? hex : "";
     }
-    public bool CanApplyCertificateFingerprint => !CertificateBusy && _certificateInspection != null &&
+    public bool CanApplyCertificateFingerprint => !CertificateBusy && !IsRegistering && _certificateInspection != null &&
         NormalizeFingerprint(VerifiedCertificateFingerprint).Length == 64 &&
         NormalizeFingerprint(VerifiedCertificateFingerprint) == _certificateInspection.Observed;
 
@@ -740,9 +760,11 @@ public class MainViewModel : ViewModelBase, IDisposable
             CertificateEndpoint = $"{inspection.Address}:{inspection.Port}";
             PinnedCertificateFingerprint = inspection.Pinned;
             ObservedCertificateFingerprint = inspection.Observed;
-            CertificateStatus = NormalizeFingerprint(inspection.Pinned) == inspection.Observed
-                ? "Сертификат соответствует сохранённому отпечатку."
-                : "Отпечаток отличается. Сверьте его с действующим отпечатком в настройках сервера.";
+            CertificateStatus = inspection.Pinned.Length == 0
+                ? "Для первого подключения введите отпечаток, полученный у администратора сервера."
+                : NormalizeFingerprint(inspection.Pinned) == inspection.Observed
+                    ? "Сертификат соответствует сохранённому отпечатку."
+                    : "Отпечаток отличается. Сверьте его с действующим отпечатком в настройках сервера.";
         }
         catch (Exception ex)
         {
@@ -868,15 +890,37 @@ public class MainViewModel : ViewModelBase, IDisposable
             return;
         }
 
+        if (!CanRegister) return;
         IsRegistering = true;
         try
         {
-            var ok = await _ipcService.RegisterAsync(name);
+            var result = await _ipcService.RegisterAsync(name);
+            if (result == RegistrationResult.PinRequired)
+            {
+                await InspectCertificateAsync();
+                MessageDialog.Show("Получите отпечаток SHA-256 у администратора сервера по доверенному каналу. " +
+                    "В разделе «Сертификат сервера» введите его в поле проверенного отпечатка и примените. " +
+                    "Затем нажмите «Зарегистрироваться».", "Подтвердите сертификат сервера",
+                    System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
+                return;
+            }
+            if (result == RegistrationResult.PinUnavailable)
+            {
+                MessageDialog.Show("Не удалось подтвердить сохранённый отпечаток сервера. Проверьте раздел «Сертификат сервера» и версию клиентской службы.",
+                    "Регистрация", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
+                return;
+            }
+            var ok = result == RegistrationResult.Accepted;
             AddLog(ok ? "INFO" : "ERROR", ok ? $"Запрос на регистрацию отправлен: {name}" : "Ошибка регистрации");
             if (ok)
             {
-                MessageDialog.Show("Запрос на регистрацию принят. Ожидайте подтверждения.",
-                    "Регистрация", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
+                var fingerprint = await _ipcService.GetDeviceKeyFingerprintAsync();
+                DeviceKeyFingerprint = string.IsNullOrEmpty(fingerprint) ? "Недоступен" : fingerprint;
+                var text = string.IsNullOrEmpty(fingerprint)
+                    ? "Запрос на регистрацию принят. Для сверки ключа устройства проверьте версию клиентской службы."
+                    : $"Передайте администратору этот SHA-256 ключа устройства для сверки заявки {name}:\n\n{fingerprint}";
+                MessageDialog.Show(text, "Заявка на регистрацию принята",
+                    System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
             }
             else
             {

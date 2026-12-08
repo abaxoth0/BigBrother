@@ -33,6 +33,41 @@ internal static class BrokerTests
             return await pending;
         }
 
+        var digest = new string('A', 64);
+        foreach (var (value, expected) in new (string, string?)[] { (digest.ToLowerInvariant(), digest), ("", ""), ("invalid", null) })
+        {
+            if (await Exchange(ipc.GetDeviceKeyFingerprintAsync, "GET_DEVICE_KEY_FINGERPRINT", [], [value]) != expected)
+                throw new Exception("Incorrect device-key fingerprint reply");
+        }
+        foreach (var (value, received, expected) in new[] {
+            ("", true, RegistrationResult.PinRequired),
+            ("invalid", true, RegistrationResult.PinUnavailable),
+            ("unknown command", false, RegistrationResult.PinUnavailable) })
+        {
+            if (await Exchange(() => ipc.RegisterAsync("device"), "GET_SAVED_SERVER_FINGERPRINT", [], [value], received) != expected)
+                throw new Exception("Registration advanced without a valid saved pin");
+        }
+
+        using (var preflight = new NamedPipeServerStream(name, PipeDirection.InOut, 2, PipeTransmissionMode.Byte, PipeOptions.Asynchronous))
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+        {
+            var pending = ipc.RegisterAsync("device");
+            await preflight.WaitForConnectionAsync(timeout.Token);
+            using var reader = new StreamReader(preflight, leaveOpen: true);
+            if (await reader.ReadLineAsync(timeout.Token) != "GET_SAVED_SERVER_FINGERPRINT" || await reader.ReadLineAsync(timeout.Token) != "")
+                throw new Exception("Registration skipped pin verification");
+            using var registration = new NamedPipeServerStream(name, PipeDirection.InOut, 2, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+            await preflight.WriteAsync(Encoding.UTF8.GetBytes($"OK\n64\n{digest}\n\n"), timeout.Token);
+            await preflight.FlushAsync(timeout.Token);
+            await registration.WaitForConnectionAsync(timeout.Token);
+            using var request = new StreamReader(registration, leaveOpen: true);
+            foreach (var line in new[] { "REGISTER", "6", "device", "" })
+                if (await request.ReadLineAsync(timeout.Token) != line) throw new Exception("Incorrect registration request");
+            await registration.WriteAsync("OK\n\n"u8.ToArray(), timeout.Token);
+            await registration.FlushAsync(timeout.Token);
+            if (await pending.WaitAsync(timeout.Token) != RegistrationResult.Accepted) throw new Exception("Pinned registration failed");
+        }
+
         var offline = await ipc.GetStatusAsync();
         if (offline.IsConnected || offline.ClientPid != 0 || offline.DaemonStatus != "NOT_RUNNING")
             throw new Exception("Unavailable backend did not report stopped status.");

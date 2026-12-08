@@ -59,6 +59,9 @@
                                 <TextBox Text="{Binding Username, UpdateSourceTrigger=PropertyChanged}" Width="200" Margin="5,0"/>
                                 <Button Content="Зарегистрироваться" Style="{StaticResource PrimaryButton}" Command="{Binding RegisterCommand}" IsEnabled="{Binding CanRegister}" Padding="8,2" Margin="5,0,0,0"/>
                             </StackPanel>
+                            <TextBlock Text="SHA-256 ключа этого устройства" Margin="0,6,0,2"/>
+                            <TextBox Text="{Binding DeviceKeyFingerprint, Mode=OneWay}" IsReadOnly="True"
+                                     FontFamily="Consolas" TextWrapping="Wrap"/>
                             <StackPanel Orientation="Horizontal" Margin="0,5">
                                 <TextBlock Text="Порт:" Width="{DynamicResource Scaled120}" VerticalAlignment="Center"/>
                                 <TextBox Text="{Binding ServerPort, UpdateSourceTrigger=PropertyChanged}" Width="100" Margin="5,0"/>

@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- New client registrations require a verified server certificate pin and a local signing key. The client settings and administrator CLI expose the public device-key fingerprint for approval.
 - Client status refreshes and server selection now finish applying their UI updates before completing.
 
 - The server writes accepted log records in order and flushes queued records before shutdown or a fatal exit.

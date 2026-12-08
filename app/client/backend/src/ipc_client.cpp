@@ -481,10 +481,11 @@ static DWORD handle_client(LPVOID param) {
     } else if (strcmp(buffer, "REGISTER") == 0) {
         if (arg_count < 1 || !args[0] || strlen(args[0]) == 0) {
             write_error_tlv(pipe, "missing username");
-        } else if (ServerRegister(args[0]) != 0) {
-            write_error_tlv(pipe, "failed to register");
         } else {
-            write_save_result(pipe, SaveUserName(args[0]));
+            int result = ServerRegister(args[0]);
+            if (result == REGISTRATION_REQUIRES_SERVER_PIN) write_error_tlv(pipe, "verify and save the server certificate fingerprint before registering");
+            else if (result != 0) write_error_tlv(pipe, "failed to register");
+            else write_save_result(pipe, SaveUserName(args[0]));
         }
 
     } else if (strcmp(buffer, "CONNECT") == 0) {
@@ -716,6 +717,15 @@ static DWORD handle_client(LPVOID param) {
         ini_get_string("network", "mask", buf, sizeof(buf));
         const char* data[1] = {buf};
         write_response_tlv(pipe, "OK", data, 1);
+
+    } else if (strcmp(buffer, "GET_DEVICE_KEY_FINGERPRINT") == 0) {
+        char fingerprint[65] = {};
+        if (arg_count != 0 || ReadDeviceKeyFingerprint(fingerprint) != 0) {
+            write_error_tlv(pipe, "could not read the device key fingerprint");
+        } else {
+            const char* data[] = {fingerprint};
+            write_response_tlv(pipe, "OK", data, 1);
+        }
 
     } else if (strcmp(buffer, "GET_SAVED_SERVER_FINGERPRINT") == 0) {
         char pinned[65] = {};
