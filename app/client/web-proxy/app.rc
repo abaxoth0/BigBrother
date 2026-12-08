@@ -1,0 +1,2 @@
+#define BB_APP_NAME "BigBrother Web Proxy"
+#include "../../../lib/common/version-resource.rc"

@@ -1,4 +1,5 @@
 using System.IO;
+using BigBrother.Security;
 using System.Security.Cryptography;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -11,7 +12,13 @@ internal sealed record ClientUpdatePublication(string Metadata, bool IsBundle)
 {
     public static ClientUpdatePublication Read(string location)
     {
-        var primary = ReadVerified(location);
+        using var key = ReleaseSignature.OpenTrustedKey();
+        return Read(location, key);
+    }
+
+    internal static ClientUpdatePublication Read(string location, RSA key)
+    {
+        var primary = ReadVerified(location, key);
         bool bundle = primary.ContainsKey("publication_format");
         if (bundle)
         {
@@ -24,9 +31,9 @@ internal sealed record ClientUpdatePublication(string Metadata, bool IsBundle)
             var directory = Path.GetDirectoryName(location)!;
             var inventoryBridge = version == "3.0.1"
                 ? primary.DeepClone()
-                : ReadVerified(Path.Combine(directory, "BigBrother-3.0.1-Client-Update.exe"));
-            primary["legacy_bridge"] = ReadVerified(Path.Combine(directory, "BigBrother-2.2.1-Client-Update.exe"));
-            primary["legacy_setup"] = ReadVerified(Path.Combine(directory, $"BigBrother-{version}-Client-Setup.exe"));
+                : ReadVerified(Path.Combine(directory, "BigBrother-3.0.1-Client-Update.exe"), key);
+            primary["legacy_bridge"] = ReadVerified(Path.Combine(directory, "BigBrother-2.2.1-Client-Update.exe"), key);
+            primary["legacy_setup"] = ReadVerified(Path.Combine(directory, $"BigBrother-{version}-Client-Setup.exe"), key);
             primary["inventory_bridge"] = inventoryBridge;
         }
         else if (Path.GetFileName(location).EndsWith("-Client-Setup.exe", StringComparison.OrdinalIgnoreCase))
@@ -37,7 +44,7 @@ internal sealed record ClientUpdatePublication(string Metadata, bool IsBundle)
         return new(primary.ToJsonString(new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }), bundle);
     }
 
-    private static JsonObject ReadVerified(string path)
+    private static JsonObject ReadVerified(string path, RSA key)
     {
         var manifest = new FileInfo(Path.ChangeExtension(path, ".manifest.json"));
         if (!manifest.Exists || manifest.Length >= 128 * 1024)
@@ -49,6 +56,15 @@ internal sealed record ClientUpdatePublication(string Metadata, bool IsBundle)
         if (package.Length != data["size"]?.GetValue<long>() ||
             Convert.ToHexStringLower(SHA256.HashData(package)) != data["sha256"]?.GetValue<string>())
             throw new IOException($"Размер или SHA-256 пакета не совпадает с манифестом: {Path.GetFileName(path)}");
+        var sidecar = new FileInfo(path + ".sig");
+        if (!sidecar.Exists || sidecar.Length > 2048)
+            throw new IOException($"Missing or invalid release signature: {sidecar.Name}");
+        var signature = File.ReadAllText(sidecar.FullName).Trim();
+        if (data["file"]?.GetValue<string>() != Path.GetFileName(path))
+            throw new IOException("Release filename differs from its manifest.");
+        ReleaseSignature.Verify(key, data["version"]!.GetValue<string>(), Path.GetFileName(path),
+            package.Length, data["sha256"]!.GetValue<string>(), signature);
+        data["signature"] = signature;
         data["location"] = path;
         return data;
     }

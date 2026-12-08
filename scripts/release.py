@@ -42,6 +42,7 @@ MANUAL = (
     "interrupted-recovery",
 )
 NATIVE = (
+    "BigBrother Web Proxy.exe",
     "BigBrother Firewall.exe",
     "BigBrother Notifications.exe",
     "BigBrother Process Monitor.exe",
@@ -290,6 +291,7 @@ def managed(projects):
 
 
 def portable(release=False):
+    subprocess.run(["go", "test", "-count=1", "-race", "./..."], cwd=ROOT / "app/client/web-proxy", check=True)
     subprocess.run(["go", "test", "-count=1", "-race", "./..."], cwd=ROOT / "app/server/backend", check=True)
     managed(
         [

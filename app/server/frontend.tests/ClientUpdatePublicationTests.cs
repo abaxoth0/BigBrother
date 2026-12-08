@@ -7,6 +7,7 @@ internal static class ClientUpdatePublicationTests
     public static void Run()
     {
         var root = Directory.CreateTempSubdirectory();
+        using var key = RSA.Create(3072);
         string Package(string version, string kind, bool routed = false)
         {
             string name = $"BigBrother-{version}-Client-{kind}.exe";
@@ -18,12 +19,15 @@ internal static class ClientUpdatePublicationTests
             };
             if (routed) manifest["publication_format"] = 2;
             File.WriteAllText(Path.ChangeExtension(path, ".manifest.json"), manifest.ToJsonString());
+            string message = $"BigBrother release v1\n{version}\n{name}\n{new FileInfo(path).Length}\n{manifest["sha256"]}\n";
+            File.WriteAllText(path + ".sig", Convert.ToBase64String(key.SignData(
+                System.Text.Encoding.UTF8.GetBytes(message), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)));
             return path;
         }
 
-        static void ExpectFailure(string path)
+        void ExpectFailure(string path)
         {
-            try { ClientUpdatePublication.Read(path); }
+            try { ClientUpdatePublication.Read(path, key); }
             catch (IOException) { return; }
             throw new Exception($"Accepted incomplete or corrupt publication: {path}");
         }
@@ -31,14 +35,14 @@ internal static class ClientUpdatePublicationTests
         try
         {
             string legacy = Package("2.2.1", "Update");
-            if (ClientUpdatePublication.Read(legacy).IsBundle) throw new Exception("Incorrect legacy format");
+            if (ClientUpdatePublication.Read(legacy, key).IsBundle) throw new Exception("Incorrect legacy format");
             string first = Package("3.0.1", "Update", true);
             string setup = Package("3.0.1", "Setup");
             string later = Package("4.1.0", "Update", true);
             string laterSetup = Package("4.1.0", "Setup");
             foreach (var (path, targetSetup) in new[] { (first, setup), (later, laterSetup) })
             {
-                var publication = ClientUpdatePublication.Read(path);
+                var publication = ClientUpdatePublication.Read(path, key);
                 var metadata = JsonNode.Parse(publication.Metadata)!;
                 if (!publication.IsBundle || metadata["location"]!.GetValue<string>() != path ||
                     metadata["legacy_bridge"]!["location"]!.GetValue<string>() != legacy ||
@@ -48,6 +52,12 @@ internal static class ClientUpdatePublicationTests
                     throw new Exception("Publication lost a migration route or nested unrelated packages");
             }
 
+            File.Copy(first + ".sig", legacy + ".sig", true);
+            ExpectFailure(later);
+            Package("2.2.1", "Update");
+            File.Delete(later + ".sig");
+            ExpectFailure(later);
+            Package("4.1.0", "Update", true);
             ExpectFailure(setup);
             foreach (string path in new[] { first, laterSetup, legacy, later })
             {

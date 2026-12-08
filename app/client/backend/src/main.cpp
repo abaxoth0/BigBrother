@@ -184,6 +184,11 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    if (argc == 3 && strcmp(argv[1], "--offline-filtering") == 0) {
+        if (strcmp(argv[2], "pause") && strcmp(argv[2], "enforce")) return 1;
+        if (PrepareClientSecretPermissions() != 0) return 1;
+        return ini_set_string("filtration", "auto_disable", strcmp(argv[2], "pause") == 0 ? "1" : "0") != 0;
+    }
     bool daemon_mode = argc == 1 || strcmp(argv[1], "-d") == 0;
     bool secure_storage = argc == 2 && strcmp(argv[1], "--secure-storage") == 0;
     if (!daemon_mode && !secure_storage) return run_command(argc, argv);

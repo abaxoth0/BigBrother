@@ -19,6 +19,7 @@ type Manifest struct {
 	Location     string        `json:"location"`
 	Size         int64         `json:"size"`
 	SHA256       string        `json:"sha256"`
+	Signature    string        `json:"signature,omitempty"`
 	ReleaseNotes *ReleaseNotes `json:"release_notes,omitempty"`
 }
 

@@ -61,7 +61,10 @@ int main(void) {
 
     assert(ini_set_string("server", "fingerprint", "") == 0);
     assert(InspectServerCertificate(address, &port, pinned, observed) == 0);
-    check_pin(""); // Inspection cannot create TOFU trust either.
+    check_pin("");
+    bb_tls_t untrusted{};
+    assert(tls_connect_socket(INVALID_SOCKET, &untrusted) == -1);
+    check_pin("");
     assert(UpdateServerFingerprint(address, port, "", next) == 0);
     check_pin(next);
 

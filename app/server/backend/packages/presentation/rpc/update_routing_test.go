@@ -100,6 +100,10 @@ func TestMixedRoomUpdateRouting(t *testing.T) {
 		LegacySetup:     pkg("3.10.2", "Setup", "c"),
 		InventoryBridge: pkg("3.0.1", "Update", "d"),
 	}
+	sign := testReleaseSigner(t, admin, backend)
+	for _, pkg := range []*updates.Package{&p.Package, p.LegacyBridge, p.LegacySetup, p.InventoryBridge} {
+		sign(&pkg.Manifest)
+	}
 	p.PublicationFormat = 2
 	data, _ := json.Marshal(p)
 	publish := request("SET_CLIENT_UPDATE_BUNDLE", string(data))
@@ -118,6 +122,7 @@ func TestMixedRoomUpdateRouting(t *testing.T) {
 		{admin, request("SET_CLIENT_UPDATE", string(data))},
 		{admin, request("SET_CLIENT_UPDATE_BUNDLE", strings.Replace(string(data), p.LegacySetup.SHA256, "broken", 1))},
 		{admin, request("SET_CLIENT_UPDATE_BUNDLE", "")},
+		{admin, request("SET_CLIENT_UPDATE_BUNDLE", strings.Replace(string(data), p.LegacyBridge.Signature, p.Signature, 1))},
 		{backend, publish},
 	} {
 		if got := handlerResponse(t, bad.handler, bad.query); !strings.HasPrefix(got, "ERROR\n") || changes != 1 {

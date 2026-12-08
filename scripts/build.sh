@@ -39,6 +39,9 @@ echo "Building process monitor..."
 make -C "$REPO_ROOT/app/process-monitor" -j"$BUILD_JOBS" "$BUILD_MODE"
 cp "$REPO_ROOT/app/process-monitor/build/BigBrother Process Monitor.exe" "$OUTPUT_DIR/"
 
+make -C "$REPO_ROOT/app/client/web-proxy" "$BUILD_MODE"
+cp "$REPO_ROOT/app/client/web-proxy/build/BigBrother Web Proxy.exe" "$OUTPUT_DIR/"
+
 echo "Building client backend..."
 make -C "$REPO_ROOT/app/client/backend" -j"$BUILD_JOBS" "$BUILD_MODE"
 cp "$REPO_ROOT/app/client/backend/build/BigBrother Client Daemon.exe" "$OUTPUT_DIR/"

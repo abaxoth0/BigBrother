@@ -4,10 +4,13 @@ package rpc
 
 import (
 	"bufio"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -26,6 +29,24 @@ import (
 	"bigbrother_server_backend/packages/infrastructure/database/sqlite"
 	"bigbrother_server_backend/packages/infrastructure/notification"
 )
+
+func testReleaseSigner(t *testing.T, admin *FrontendHandler, client *BackendHandler) func(*updates.Manifest) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 3072)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin.releaseKey = func() (*rsa.PublicKey, error) { return &key.PublicKey, nil }
+	client.releaseKey = admin.releaseKey
+	return func(m *updates.Manifest) {
+		digest := sha256.Sum256([]byte(fmt.Sprintf("BigBrother release v1\n%s\n%s\n%d\n%s\n", m.Version, m.File, m.Size, m.SHA256)))
+		sig, err := rsa.SignPKCS1v15(nil, key, crypto.SHA256, digest[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Signature = base64.StdEncoding.EncodeToString(sig)
+	}
+}
 
 func TestClientUpdatePublication(t *testing.T) {
 	db := sqlite.New(filepath.Join(t.TempDir(), "updates.db"))
@@ -47,7 +68,9 @@ func TestClientUpdatePublication(t *testing.T) {
 	})
 	frontend := NewFrontendHandler(db, nil, nil, bus)
 	backend := NewBackendHandler(db, nil, nil, nil)
-	m := updates.Manifest{Version: "1.4.0", Location: `Z:\shared\tmp\BigBrother Updater.exe`, Size: 100, SHA256: strings.Repeat("a", 64)}
+	sign := testReleaseSigner(t, frontend, backend)
+	m := updates.Manifest{Version: "1.4.0", File: "BigBrother-1.4.0-Client-Update.exe", Location: `Z:\shared\tmp\BigBrother Updater.exe`, Size: 100, SHA256: strings.Repeat("a", 64)}
+	sign(&m)
 	data, _ := json.Marshal(m)
 	request := fmt.Sprintf("SET_CLIENT_UPDATE\n%d\n%s\n\n", len(data), data)
 	if got := handlerResponse(t, frontend, request); got != "OK\n\n" {
@@ -70,6 +93,7 @@ func TestClientUpdatePublication(t *testing.T) {
 		t.Fatalf("bad metadata: %q, events %d", got, events)
 	}
 	failed := NewFrontendHandler(failingPortDB{}, nil, nil, bus)
+	failed.releaseKey = frontend.releaseKey
 	if got := handlerResponse(t, failed, request); !strings.HasPrefix(got, "ERROR\n") || events != 1 {
 		t.Fatalf("failed write: %q, events %d", got, events)
 	}

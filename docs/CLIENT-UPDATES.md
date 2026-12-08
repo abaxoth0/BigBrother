@@ -70,6 +70,30 @@ preserved; common inline Markdown is converted to plain text. The server retains
 these notes when publishing, and the client displays translated section headings.
 Older manifests without notes still work and show that no description was supplied.
 
+## Release signatures
+
+Keep the RSA private signing key on a release workstation separate from the publishing server. Provision its public SubjectPublicKeyInfo PEM in the 64-bit machine registry on the server and each updated client. For a new signing identity, generate the key on the release workstation and deliver only the public key to the machines through your trusted administrative channel.
+
+```sh
+openssl genpkey -algorithm RSA -aes-256-cbc -pkeyopt rsa_keygen_bits:3072 -out release-private.pem
+openssl pkey -in release-private.pem -pubout -out release-public.pem
+```
+
+On each target, run 64-bit PowerShell as administrator with your verified public key.
+
+```powershell
+$key = New-Item 'HKLM:\SOFTWARE\BigBrother\Updates' -Force
+New-ItemProperty $key.PSPath -Name ReleasePublicKey -PropertyType String -Value (Get-Content .\release-public.pem -Raw) -Force
+```
+
+After verifying the candidate and the hash index for the historical bridges, sign the exact update and setup artifacts on the release workstation. The command writes a detached `.exe.sig` beside each package, leaving the frozen executables and manifests intact.
+
+```sh
+python3 scripts/sign-client-release.py --key release-private.pem /path/to/qualified/BigBrother-*-Client-{Update,Setup}.exe
+```
+
+The signature binds the package version, file name, size and SHA-256. Copy each signature alongside its manifest and package. The server verifies all routes before publication and rechecks stored publications before distribution. The client verifies the publisher with its own configured key before executing an update. Existing unsigned publications require signing and republication. Older client binaries receive the server's verification until they have been upgraded. To rotate the publisher key, use the same trusted administrative channel on both sides, sign the artifacts again and republish.
+
 Copy the following files from the installer output directory to the **same
 shared folder**. Keep the filenames and the companion `.manifest.json` for each
 executable. An administrator can reuse the two transition packages across
@@ -156,7 +180,7 @@ The package runs with a protected local temporary directory and cannot reboot
 the machine automatically.
 
 After extraction and payload validation, the updater closes installed client
-processes, stops the backend and firewall services, and backs up the entire installation,
+processes, stops the backend and firewall services, and the optional managed web proxy, and backs up the entire installation,
 including configuration, identity keys and whitelist. Backups are flushed and
 hashed before the journal permits any replacement. It saves file/directory
 permissions, ownership, attributes and last-write times. Unchanged files, including unchanged driver files, are left in place. Changed

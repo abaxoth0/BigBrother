@@ -4,6 +4,7 @@ package rpc
 
 import (
 	buildlog "bigbrother_server_backend/packages/common/log"
+	"crypto/rsa"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -31,6 +32,7 @@ type ServerStatus struct {
 }
 
 type FrontendHandler struct {
+	releaseKey             func() (*rsa.PublicKey, error)
 	db                     database.DBInstance
 	connManager            connection.Manager
 	pendingUsers           *pending.UserStorage
@@ -51,6 +53,7 @@ func NewFrontendHandler(
 		activeFingerprint = fingerprint[0]
 	}
 	return &FrontendHandler{
+		releaseKey:             machineReleaseKey,
 		db:                     db,
 		connManager:            connManager,
 		pendingUsers:           pendingUsers,
@@ -169,6 +172,9 @@ func (h *FrontendHandler) handle(conn net.Conn) {
 			data := args[0]
 			if data != "" || cmd == "SET_CLIENT_UPDATE_BUNDLE" {
 				publication, err := updates.ParsePublication(data)
+				if err == nil {
+					err = verifyPublication(publication, h.releaseKey)
+				}
 				if err != nil {
 					writeErrorTLV(conn, err.Error())
 					continue

@@ -58,7 +58,7 @@ See [VERSIONING.md](VERSIONING.md) for the release workflow.
 
 The payload must contain:
 
-- `BigBrother Process Monitor.exe`
+- `BigBrother Process Monitor.exe` and `BigBrother Web Proxy.exe`
 - `BigBrother Firewall.exe`, `WinDivert.dll`, and `WinDivert64.sys`
 - `BigBrother Client Daemon.exe` and `BigBrother Server Daemon.exe`
 - `BigBrother Notifications.exe` (built by `make -C app/notifications`)
@@ -228,6 +228,12 @@ backend stops or crashes. If setup leaves the backend stopped, use
 See [client backend architecture](CLIENT-BACKEND.md).
 Clients with the old firewall-owned backend can migrate through the Updates tab
 using the 2.2.1 transition release, or by running Client Setup directly.
+
+Client Setup also offers two independent network policy choices. **Offline network filtering** defaults to preserving the configured preference. On a new installation filtering pauses until an authenticated server session exists. Choose **Continue network filtering while disconnected** for offline enforcement. The existing fallback whitelist setting determines which destinations are available offline. Use `/OFFLINEFILTERING=keep|pause|enforce` for unattended deployment.
+
+**Managed HTTPS filtering** enables per-site HTTP and HTTPS policy on shared IPv4 addresses. Select it during full Client Setup or pass `/WEBPROXY=enable`. Its default is `keep`, with the feature off on a fresh install. Setup creates a unique local certificate authority under the protected client configuration directory, trusts its public certificate in the local machine root store, starts **BigBrother Web Proxy**, and sets Edge and Chrome machine proxy policies to `127.0.0.1:28194`. Setup reports conflicting enterprise proxy policies. Configure other compatible applications to use the same explicit HTTP proxy and the machine trust store. The Edge policy uses the documented fixed-server configuration. [Microsoft Edge proxy policy](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-browser-policies/proxysettings)
+
+The proxy verifies the upstream certificate and checks the requested authority against the firewall rules for the resolved IPv4 address and destination port. HTTPS connections terminate locally. The proxy handles HTTP/1.1 and does not record page contents. Applications requiring certificate pinning, client certificates, WebSockets or raw CONNECT tunnels need a separate deployment decision. With filtering active, direct web connections and IPv6 are blocked in managed mode. If policy cannot be read, the proxy denies the request. Republish proxy settings after coordinating with any enterprise GPO. To disable the feature, use `/WEBPROXY=disable` in Client Setup. Disable and uninstall revoke the local root trust and remove browser policies installed by Setup. Each PC needs its own CA. Keep its private configuration protected when making backups.
 
 For unattended installs, select the startup mode with `/TASKS="servicemanual"`
 or `/TASKS="serviceautomatic"`. Include `firewallautomatic` to configure Automatic

@@ -1061,15 +1061,19 @@ int UpdateServerFingerprint(const char* address, int port, const char* original_
 }
 
 /**
- * @brief Initialize TLS on a borrowed connected socket and enforce or establish the stored pin.
+ * @brief Initialize TLS on a borrowed connected socket and enforce the independently provisioned pin.
  * Rechecks configuration after the handshake before accepting concurrent pin changes.
- * Only normal connections use this trust-on-first-use path; inspection does not.
+ * An empty pin permits certificate inspection only, never application requests.
  * @return 0 with live TLS state the caller must free, -1 with TLS state cleaned up.
  * The caller retains ownership of sock on either outcome.
  */
 static int tls_connect_socket(SOCKET sock, bb_tls_t* tls) {
     char pinned[65] = {0}, got[65] = {};
     ini_get_string("server", "fingerprint", pinned, sizeof(pinned));
+    if (!pinned[0]) {
+        LOGF("[TLS] Verify the server fingerprint in client settings before enrollment");
+        return -1;
+    }
     if (bb_tls_init(tls) != 0) return -1;
     if (bb_tls_connect(tls, sock, pinned, got, sizeof(got)) != 0) {
         bb_tls_free(tls);
@@ -1079,8 +1083,7 @@ static int tls_connect_socket(SOCKET sock, bb_tls_t* tls) {
     EnterCriticalSection(&g_config_lock);
     char current[65] = {};
     ini_get_string_locked("server", "fingerprint", current, sizeof(current));
-    int accepted = current[0] ? _stricmp(current, got) == 0 :
-        ini_set_string_locked("server", "fingerprint", got) == 0;
+    bool accepted = current[0] && _stricmp(current, got) == 0;
     LeaveCriticalSection(&g_config_lock);
     if (!accepted) { bb_tls_free(tls); return -1; }
     return 0;
@@ -1492,11 +1495,13 @@ static void sync_whitelist_from_server(const char* username) {
             } else {
                 LOGF("[Daemon] Server whitelist sync is disabled, fallback off - blocking all traffic");
                 char ok_buf[16];
-                if (DaemonSetWhitelist("", 0, ok_buf, sizeof(ok_buf)) == 0) {
-                    g_whitelist_revision++;
-                    g_blocked_all_pushed = 1;
-                    NotifyStateChanged();
+                if (DaemonSetWhitelist("", 0, ok_buf, sizeof(ok_buf)) != 0) {
+                    free(response);
+                    return;
                 }
+                g_whitelist_revision++;
+                g_blocked_all_pushed = 1;
+                NotifyStateChanged();
             }
             wl_last_set("SYNC_DISABLED");
         }

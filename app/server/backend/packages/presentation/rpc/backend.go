@@ -5,6 +5,7 @@ package rpc
 import (
 	buildlog "bigbrother_server_backend/packages/common/log"
 	"context"
+	"crypto/rsa"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -29,6 +30,7 @@ import (
 )
 
 type BackendHandler struct {
+	releaseKey   func() (*rsa.PublicKey, error)
 	db           database.DBInstance
 	connManager  connection.Manager
 	pendingUsers *pending.UserStorage
@@ -66,6 +68,7 @@ func NewBackendHandler(
 	bus *notification.Manager,
 ) *BackendHandler {
 	return &BackendHandler{
+		releaseKey:   machineReleaseKey,
 		db:           db,
 		connManager:  connManager,
 		pendingUsers: pendingUsers,
@@ -149,6 +152,9 @@ func (h *BackendHandler) handle(conn net.Conn) {
 				continue
 			}
 			publication, err := updates.ParsePublication(data)
+			if err == nil {
+				err = verifyPublication(publication, h.releaseKey)
+			}
 			if err != nil {
 				writeErrorTLV(conn, err.Error())
 				continue

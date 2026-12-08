@@ -26,6 +26,39 @@ var
   BackupDir, StateFile: String;
   FileCount: Integer;
 
+#if Product == "Client"
+var
+  OfflinePage, WebProxyPage: TInputOptionWizardPage;
+
+procedure InitializeWizard;
+var
+  Offline, Web: String;
+begin
+  OfflinePage := CreateInputOptionPage(wpSelectTasks, 'Offline network filtering',
+    'Choose how this client behaves without an authenticated server session.',
+    'The local fallback whitelist setting determines which rules apply offline.', True, False);
+  OfflinePage.Add('Keep existing setting (fresh installation: pause filtering)');
+  OfflinePage.Add('Pause network filtering while disconnected');
+  OfflinePage.Add('Continue network filtering while disconnected');
+  Offline := Lowercase(ExpandConstant('{param:OFFLINEFILTERING|keep}'));
+  if Offline = 'keep' then OfflinePage.SelectedValueIndex := 0
+  else if Offline = 'pause' then OfflinePage.SelectedValueIndex := 1
+  else if Offline = 'enforce' then OfflinePage.SelectedValueIndex := 2
+  else RaiseException('OFFLINEFILTERING must be keep, pause or enforce.');
+  WebProxyPage := CreateInputOptionPage(OfflinePage.ID, 'Managed HTTPS filtering',
+    'Enforce individual website rules on shared IP addresses.',
+    'Enabling this option trusts a unique local certificate authority on this PC and configures Edge and Chrome to use the local inspection service. HTTPS clients must support this proxy.', True, False);
+  WebProxyPage.Add('Keep existing setting (fresh installation: off)');
+  WebProxyPage.Add('Enable managed HTTPS filtering');
+  WebProxyPage.Add('Disable managed HTTPS filtering and remove local certificate trust');
+  Web := Lowercase(ExpandConstant('{param:WEBPROXY|keep}'));
+  if Web = 'keep' then WebProxyPage.SelectedValueIndex := 0
+  else if Web = 'enable' then WebProxyPage.SelectedValueIndex := 1
+  else if Web = 'disable' then WebProxyPage.SelectedValueIndex := 2
+  else RaiseException('WEBPROXY must be keep, enable or disable.');
+end;
+#endif
+
 function OpenSCManager(MachineName, DatabaseName, Access: LongWord): LongWord;
   external 'OpenSCManagerW@advapi32.dll stdcall';
 function OpenService(Manager: LongWord; Name: String; Access: LongWord): LongWord;
@@ -173,6 +206,7 @@ begin
     BeginRecovery;
     StopService('{#ServiceName}', False);
 #if Product == "Client"
+    StopService('BigBrother Web Proxy', False);
     StopService('BigBrother.Client', False);
     StopService('BigBrother Firewall', False);
 #endif
@@ -209,6 +243,8 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  OldUninstaller: String;
 begin
   if CurStep = ssPostInstall then
   begin
@@ -220,6 +256,29 @@ begin
       'Coordinates client applications, server communication and firewall controls.');
     InstallService('BigBrother Firewall', ExpandConstant('{app}\BigBrother Firewall.exe'), 'firewallautomatic',
       'Filters traffic under control of BigBrother Client.');
+    if OfflinePage.SelectedValueIndex <> 0 then
+    begin
+      SaveField('policy', 'offline', GetIniString('filtration', 'auto_disable', 'missing', ExpandConstant('{app}\config\config.ini')));
+      if OfflinePage.SelectedValueIndex = 1 then
+        RunRequired(ExpandConstant('{app}\{#DaemonName}'), '--offline-filtering pause', 'Cannot set offline policy.')
+      else RunRequired(ExpandConstant('{app}\{#DaemonName}'), '--offline-filtering enforce', 'Cannot set offline policy.');
+    end;
+    if WebProxyPage.SelectedValueIndex = 1 then
+    begin
+      SaveField('policy', 'changingWeb', '1');
+      RunRequired(ExpandConstant('{app}\BigBrother Web Proxy.exe'), '--enable', 'Cannot enable managed HTTPS.');
+      InstallService('BigBrother Web Proxy', ExpandConstant('{app}\BigBrother Web Proxy.exe'), 'serviceautomatic',
+        'Validates approved website destinations for local browsers.');
+      StartAndWait('BigBrother Web Proxy');
+    end
+    else if WebProxyPage.SelectedValueIndex = 2 then
+    begin
+      SaveField('policy', 'changingWeb', '1');
+      RunRequired(ExpandConstant('{app}\BigBrother Web Proxy.exe'), '--disable', 'Cannot remove managed HTTPS settings.');
+      { Keep an existing stopped definition until recovery commits. }
+    end
+    else if GetIniString('BigBrother Web Proxy', 'running', '', StateFile) = '1' then
+      StartAndWait('BigBrother Web Proxy');
     if WizardIsTaskSelected('startclientservice') then StartAndWait('{#ServiceName}');
 #else
     InstallService('{#ServiceName}', ExpandConstant('{app}\{#ServiceExe}'), 'serviceautomatic',
@@ -236,6 +295,15 @@ begin
       PostInstallFailed := True;
     end;
     RemoveLegacyClientRules;
+    if WebProxyPage.SelectedValueIndex = 2 then StopService('BigBrother Web Proxy', True);
+    if RegQueryStringValue(HKLM32, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\BigBrother',
+       'UninstallString', OldUninstaller) and
+       (CompareText(RemoveQuotes(OldUninstaller), ExpandConstant('{app}\uninstall.exe')) = 0) then
+      RegDeleteKeyIncludingSubkeys(HKLM32, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\BigBrother');
+    if RegQueryStringValue(HKLM64, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\BigBrother',
+       'UninstallString', OldUninstaller) and
+       (CompareText(RemoveQuotes(OldUninstaller), ExpandConstant('{app}\uninstall.exe')) = 0) then
+      RegDeleteKeyIncludingSubkeys(HKLM64, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\BigBrother');
 #endif
     DeleteFile(ExpandConstant('{app}\uninstall.exe'));
     RegDeleteKeyIncludingSubkeys(HKLM32, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#ProductName}');
@@ -265,6 +333,10 @@ begin
   begin
     StopService('{#ServiceName}', True);
 #if Product == "Client"
+    StopService('BigBrother Web Proxy', False);
+    if RegValueExists(HKLM64, 'Software\BigBrother\WebProxy', 'RootCertificate') then
+      RunRequired(ExpandConstant('{app}\BigBrother Web Proxy.exe'), '--disable', 'Cannot remove managed HTTPS settings.');
+    StopService('BigBrother Web Proxy', True);
     StopService('BigBrother Firewall', True);
 #endif
     if FileExists(ExpandConstant('{app}\BigBrother Notifications.exe')) then

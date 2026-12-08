@@ -362,7 +362,7 @@ The client<->server TCP channel (:1984) is **TLS 1.2+**:
 
 - The server listener presents a self-signed EC certificate (generated on first run,
   stored under the data directory in `tls/`).
-- The client pins the server certificate's SHA-256 fingerprint (trust-on-first-use,
+- The client pins the server certificate's SHA-256 fingerprint (independently verified before application requests and
   persisted in `config.ini` under `[server] fingerprint`).
 - The client authenticates itself with a **per-user token** sent with every
   authenticated command (`CONNECT`, `DISCONNECT`, `REFRESH`, `GET_WHITELIST`,

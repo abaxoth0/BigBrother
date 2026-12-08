@@ -1,6 +1,7 @@
 #emit PayloadFile("", "client-version.txt")
 #emit PayloadFile("", "BigBrother Client Daemon.exe")
 #emit PayloadFile("", "BigBrother Firewall.exe")
+#emit PayloadFile("", "BigBrother Web Proxy.exe")
 #emit PayloadFile("", "BigBrother Notifications.exe")
 #emit PayloadFile("", "BigBrother Process Monitor.exe")
 #emit PayloadFile("", "WinDivert.dll")
