@@ -32,9 +32,13 @@ func parseP256Public(hexPoint string) (*ecdsa.PublicKey, bool) {
 	if err != nil || len(b) != signPublicPointSize || b[0] != 0x04 {
 		return nil, false
 	}
+	x, y := new(big.Int).SetBytes(b[1:33]), new(big.Int).SetBytes(b[33:65])
+	if !elliptic.P256().IsOnCurve(x, y) {
+		return nil, false
+	}
 	return &ecdsa.PublicKey{
 		Curve: elliptic.P256(),
-		X:     new(big.Int).SetBytes(b[1:33]),
-		Y:     new(big.Int).SetBytes(b[33:65]),
+		X:     x,
+		Y:     y,
 	}, true
 }

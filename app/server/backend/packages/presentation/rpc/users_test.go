@@ -61,6 +61,9 @@ func TestFrontendRegisteredUsers(t *testing.T) {
 		t.Fatal("registry response exposed credentials")
 	}
 	backend := NewBackendHandler(db, manager, nil, nil)
+	if response := handlerResponse(t, backend, "GET_STATUS\n\n"); response != "OK\n\n" {
+		t.Fatalf("public health included instance details: %q", response)
+	}
 	if response := handlerResponse(t, backend, "GET_REGISTERED_USERS\n\n"); !strings.HasPrefix(response, "ERROR\n") {
 		t.Fatalf("remote client read the registry: %q", response)
 	}

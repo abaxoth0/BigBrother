@@ -109,13 +109,19 @@ static async Task<T> WhitelistReply<T>(string name, Func<IpcService, Task<T>> ac
 }
 
 var registrationId = Guid.NewGuid().ToString();
-var pendingRequest = new[] { "GET_PENDING", "16", "registration-ids" };
+var pendingRequest = new[] { "GET_PENDING", "16", "identity-details" };
 var currentPending = await WhitelistReply(name, service => service.GetPendingAsync(), pendingRequest,
-    ["registration-ids", "alice", "[::1]", "1", registrationId]);
-Check(currentPending.Single().RegistrationId == registrationId && currentPending.Single().Address == "[::1]",
+    ["identity-details", "alice", "[::1]", "1", registrationId, "192.0.2.1", fingerprint]);
+Check(currentPending.Single().RegistrationId == registrationId && currentPending.Single().Address == "[::1]" &&
+    currentPending.Single().ObservedAddress == "192.0.2.1" && currentPending.Single().KeyFingerprint == fingerprint,
     "Pending request identity or address lost");
 await WhitelistReply(name, service => service.ApproveUserAsync("alice", registrationId),
     ["APPROVE", "5", "alice", "36", registrationId], []);
+var target = await WhitelistReply(name, service => service.GetReplacementTargetAsync("alice"),
+    ["GET_REPLACEMENT_TARGET", "5", "alice"], ["alice", "192.0.2.10", fingerprint, fingerprint]);
+Check(target.Address == "192.0.2.10" && target.Revision == fingerprint, "Replacement target lost");
+await WhitelistReply(name, async service => { await service.ReplaceRegistrationAsync("alice", registrationId, target.Revision); return true; },
+    ["REPLACE_REGISTRATION", "5", "alice", "36", registrationId, "64", fingerprint], []);
 var legacyPending = await WhitelistReply(name, service => service.GetPendingAsync(), pendingRequest, ["alice:127.0.0.1:1"]);
 Check(legacyPending.Single().RegistrationId == null, "Legacy registration carried an ID");
 await WhitelistReply(name, service => service.RejectUserAsync("alice"), ["REJECT", "5", "alice"], []);

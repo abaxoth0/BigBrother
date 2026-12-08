@@ -83,7 +83,7 @@ func TestReadRequestRequiresTerminatorBeforeApplyingPolicy(t *testing.T) {
 }
 
 func TestRequestFrameBudgets(t *testing.T) {
-	for _, cmd := range []string{"SET_CLIENT_UPDATE", "SET_CLIENT_UPDATE_BUNDLE"} {
+	for _, cmd := range []string{"SET_CLIENT_UPDATE", "SET_CLIENT_UPDATE_BUNDLE", "REGISTER"} {
 		budget, _ := requestLimits(cmd)
 		data := strings.Repeat("x", budget)
 		if _, args, err := runReadRequest(t, cmd+"\n"+strconv.Itoa(len(data))+"\n"+data+"\n\n"); err != nil || len(args) != 1 {

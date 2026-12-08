@@ -188,6 +188,8 @@ public class MainViewModel : ViewModelBase
 
         ApproveCommand = new RelayCommand(async o => await RunUserActionAsync(() => ApproveUserAsync(o?.ToString())),
             o => CanRunUserAction && GetPendingTargets(o?.ToString()).Count > 0);
+        ReplaceRegistrationCommand = new RelayCommand(async o => await RunUserActionAsync(() => ReplaceRegistrationAsync(o as PendingRegistration)),
+            o => CanRunUserAction && o is PendingRegistration { RegistrationId: not null, KeyFingerprint.Length: 64 });
         RejectCommand = new RelayCommand(async o => await RunUserActionAsync(() => RejectUserAsync(o?.ToString())),
             o => CanRunUserAction && GetPendingTargets(o?.ToString()).Count > 0);
         ShowUserTokenCommand = new RelayCommand(async o => await RunUserActionAsync(() => ShowUserTokenAsync(o?.ToString())),
@@ -540,6 +542,7 @@ public class MainViewModel : ViewModelBase
     }
 
     public ICommand ApproveCommand { get; }
+    public ICommand ReplaceRegistrationCommand { get; }
     public ICommand ShowUserTokenCommand { get; }
     public ICommand RegenerateTokenCommand { get; }
     public ICommand RejectCommand { get; }
@@ -1235,11 +1238,37 @@ public class MainViewModel : ViewModelBase
         ClearUserSelection(targets);
         foreach (var user in targets)
         {
+            if (user.ObservedAddress.Length == 0)
+            {
+                AddLog("ERROR", "Для проверки адреса и ключа заявки обновите сервер.");
+                continue;
+            }
+            if (MessageDialog.Show(RegistrationDetails(user), "Одобрить новое устройство?",
+                MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) continue;
             var ok = await _ipcService.ApproveUserAsync(user.Name, user.RegistrationId);
             AddLog(ok ? "INFO" : "ERROR", ok
                 ? $"Пользователь {user.Name} одобрен — токен будет доставлен клиенту автоматически"
-                : $"Ошибка одобрения {user.Name}");
+                : $"Ошибка одобрения {user.Name}: {_ipcService.LastError}");
         }
+        await RefreshPendingAsync();
+        await RefreshClientsAsync();
+    }
+
+    private static string RegistrationDetails(PendingRegistration user) =>
+        $"Устройство: {user.Name}\nАдрес соединения: {user.ObservedAddress}\nЗаявленный адрес: {(user.Address.Length == 0 ? "не указан" : user.Address)}\n" +
+        $"SHA-256 ключа устройства: {(user.KeyFingerprint.Length == 0 ? "ключ отсутствует" : user.KeyFingerprint)}";
+
+    private async Task ReplaceRegistrationAsync(PendingRegistration? user)
+    {
+        if (user?.RegistrationId == null || user.KeyFingerprint.Length != 64) return;
+        var target = await _ipcService.GetReplacementTargetAsync(user.Name);
+        var previousKey = target.Fingerprint.Length == 0 ? "ключ отсутствует" : target.Fingerprint;
+        var message = $"Заменить учётные данные устройства {user.Name}? Предыдущий токен перестанет действовать.\n" +
+            $"Прежний адрес: {target.Address}\nПрежний SHA-256 ключа: {previousKey}\n\n" + RegistrationDetails(user);
+        if (MessageDialog.Show(message, "Замена зарегистрированного устройства", MessageBoxButton.YesNo,
+            MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+        await _ipcService.ReplaceRegistrationAsync(user.Name, user.RegistrationId, target.Revision);
+        AddLog("INFO", $"Учётные данные устройства {user.Name} заменены.");
         await RefreshPendingAsync();
         await RefreshClientsAsync();
     }

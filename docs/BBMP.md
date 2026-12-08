@@ -5,7 +5,7 @@
 BBMP (Big Brother Messaging Protocol) is a simple text-based protocol used for communication between all components of the Big Brother system:
 
 - **Client Backend** (`\\.\pipe\BigBrother.Client.Backend`) - Daemon client backend
-- **Server Backend** (`\\.\pipe\BigBrother.Server.Backend`) - Server backend for clients
+- **Server backend** uses TLS over TCP on the configured port (default 1984).
 - **Server Frontend** (`\\.\pipe\BigBrother.Server.Frontend`) - Server frontend
 
 The protocol uses **Type-Length-Value (TLV)** format for both requests and responses, with newline-delimited messages for easy debugging.
@@ -124,18 +124,18 @@ If the firewall is stopped when the preference is saved, it is applied on startu
 
 ---
 
-### Server Backend (`\\.\pipe\BigBrother.Server.Backend`)
+### Server backend (TLS over TCP)
 
 Used by Big Brother clients to communicate with the server.
 
 | Command | Arguments | Response Data | Description |
 |---------|-----------|---------------|-------------|
 | `GET_WHITELIST` | `username` | Whitelist entries | Get user's whitelist entries |
-| `REGISTER` | `name` | none | Register as pending user |
+| `REGISTER` | Name, optional reported IP and P-256 public key | none | Submit a pending registration |
 | `CONNECT` | `name` | none | Connect user |
 | `DISCONNECT` | `name` | none | Disconnect user |
 | `REFRESH` | `name` | none | Refresh connection TTL |
-| `GET_STATUS` | none | `uptime:...`, `name:addr:status` lines | Get server status + connections |
+| `GET_STATUS` | none | Empty OK | Public health check. Administrators can read uptime and connections through frontend IPC. |
 | `GET_CLIENT_UPDATE` | `username`, `token` | One JSON metadata value, or no data | Get the small update reference without notes for legacy clients |
 | `GET_PROCESS_BLACKLIST_STATE` | `username`, `token` | Global flag (`0` or `1`), then one normalized rule per field | Return the configured switch and rules even when blocking is off |
 | `GET_CLIENT_UPDATE_DETAILS` | `username`, `token` | One JSON metadata value, or no data | Get the compatible historic update reference and structured release notes over pinned TLS |
@@ -241,7 +241,9 @@ remains limited to `LocalSubnet`. Port and profile changes require a server rest
 | `GET_SERVER_STATUS` | none | none | Check if server is running |
 | `GET_FIREWALL_PUBLIC` | none | 0/1 | Read Public-profile firewall access (default 1) |
 | `SET_FIREWALL_PUBLIC` | enabled (0/1) | none | Persist Public-profile access for the next server start; administrator pipe only |
-| `APPROVE` | `name`, optional registration ID | none | Approve pending user |
+| `APPROVE` | `name`, optional registration ID | none | Approve a new device. Existing names or addresses require administrator review. |
+| `GET_REPLACEMENT_TARGET` | Registered name | Name, stored address, key fingerprint, revision | Review the existing device |
+| `REPLACE_REGISTRATION` | Name, registration ID, target revision | none | Replace a same-name device after explicit review |
 | `REJECT` | `name`, optional registration ID | none | Reject pending user |
 | `DISCONNECT` | `name` | none | Disconnect a user |
 | `DELETE_USERS` | `name` | none | Delete user(s) |
@@ -250,7 +252,7 @@ remains limited to `LocalSubnet`. Port and profile changes require a server rest
 | `GET_CLIENTS_DETAILS` | none | One JSON array | Get connected clients with policy reports and activity timestamps |
 | `GET_REGISTERED_USERS` | none | One JSON array of `name`/`address` objects | List all registered users, including offline users, through the administrator pipe; credentials are excluded |
 | `SET_CLIENT_IPV6_BLOCK` | `name`, `0` or `1` | none | Request a persisted IPv6 blocking preference for a connected client supporting remote control |
-| `GET_PENDING` | optional `registration-ids` | `name:addr:unix_time` lines or versioned registration fields | Get pending users |
+| `GET_PENDING` | optional `registration-ids` or `identity-details` | `name:addr:unix_time` lines or versioned registration fields | Get pending users |
 | `GET_WHITELISTS` | none | `name:count:active` lines | Get all regular and temporary whitelists (legacy response) |
 | `GET_WHITELISTS_DETAILS` | none | JSON array | Get names, active flags, parsed rule counts (`entryCount`, including inherited rules, optional on older servers) and optional `temporary` timer metadata (`durationSeconds`, `remainingSeconds`, `autoDelete`) |
 | `CREATE_TEMPORARY_WHITELIST` | name, durationSeconds, autoDelete (0/1) | OK | Create an inactive temporary whitelist with a positive duration |
@@ -375,11 +377,21 @@ The client<->server TCP channel (:1984) is **TLS 1.2+**:
    approval. Approval saves the identity and its token in one transaction. If storage
    fails, the pending registration remains available for retry until it expires.
    A concurrent decision on the same registration returns an error. Current
-   frontends request `GET_PENDING registration-ids`. The response starts with
-   `registration-ids`, followed by name, address, Unix creation time and request
-   ID for each pending registration. Passing this ID as the second argument to
-   `APPROVE` or `REJECT` prevents a stale decision from consuming a replacement.
-   Legacy requests retain the name-only form.
+   frontends request `GET_PENDING identity-details`. After the response marker,
+   each row contains name, reported address, Unix creation time, request ID, observed
+   peer IP, and SHA-256 of the uncompressed SEC1 public key. An absent key has an
+   empty fingerprint. Older clients may enroll without a key for manual token setup.
+   Earlier frontends can still read the four-field `registration-ids` response.
+   Passing the request ID to `APPROVE` or `REJECT` binds the decision to that request.
+   Ordinary approval only creates a new record. Explicit replacement requires the
+   existing name, a valid pending key, a matching request ID and the reviewed
+   target revision. It rotates credentials and retains the device ID and policy.
+   A conflict with another device's address requires resolving that conflict first.
+
+   The queue holds 128 registrations, including up to eight per observed peer.
+   The server accepts up to 128 registration attempts per minute, including up to
+   twelve per observed peer. Requests expire after ten minutes. Names and addresses
+   are limited to 128 bytes each. A supplied key must be a valid P-256 point.
 2. To fetch its token the client runs:
    - `GET_TOKEN_CHALLENGE <name>` → returns a single-use nonce (60s TTL).
    - `GET_TOKEN <name> <nonce> <signature_hex>` — the signature is ECDSA-P256/SHA-256

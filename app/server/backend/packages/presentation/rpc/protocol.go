@@ -25,6 +25,8 @@ func requestLimits(command string) (int, int) {
 	switch command {
 	case "SAVE_WHITELIST", "EDIT_WHITELIST", "SAVE_PROCESS_BLACKLIST", "SET_WHITELISTS_ACTIVE", "RESET_WHITELIST_TIMERS", "DELETE_USERS", "SAVE_WHITELIST_PRESET":
 		return maxFrameBytes, maxFrameFields
+	case "REGISTER":
+		return 512, 3
 	case "SET_CLIENT_UPDATE_BUNDLE":
 		return 512 * 1024, 1
 	case "SET_CLIENT_UPDATE":
