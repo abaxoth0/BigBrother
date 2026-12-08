@@ -42,6 +42,12 @@ parent. Restarting the backend starts a firewall instance bound to the new backe
 
 The firewall initializes its local pipe and WinDivert driver before reporting Running. A failed reload of `whitelist.txt` preserves the previously loaded rules and DNS caches. Restore file access and retry Reload. Saving an intentionally empty file and reloading clears the rules.
 
+The firewall applies IPv4 destination policy to the LAN and internet. Bootstrap traffic includes DHCP broadcasts and renewals to the adapter's DHCP server, DNS on the adapter's configured resolvers, and BigBrother discovery on the local link. The backend can connect to its configured management endpoint. SCM identity and the Windows TCP endpoint table authenticate the management flow. Add a numeric IPv4 address and destination port for each additional LAN service, including SMB update shares.
+
+Activation imports exact domain rules from the Windows DNS cache. The firewall logs the lookup result for each name. For live DNS it matches a reply to the outstanding query, interface, resolver, socket and transaction, then learns only IN A answers belonging to the queried name or its validated CNAME chain. Packet-mode hostname rules authorize resolved addresses, including services sharing those addresses. Wildcard rules in packet mode start learning when a matching lookup is observed.
+
+When the managed web proxy is enabled and filtration is active, domain rules apply to the hostname and IPv4 endpoint supplied by the proxy for each request. The firewall checks the service process behind each upstream TCP flow. Ordinary applications reach the proxy at `127.0.0.1:28194`. Direct network exceptions require a numeric IPv4 rule with an explicit destination port. Direct connections to ports 80 and 443 and outbound IPv6 are blocked in this mode. The verified proxy service may only use the firewall pipe's read-only `CHECK_WEB_DESTINATION` request.
+
 Starting or restarting the firewall invalidates its cached policy state. When
 offline with fallback disabled, the backend reapplies the empty whitelist before
 refreshing filtration. Shutdown cancels unfinished pipe requests and unread

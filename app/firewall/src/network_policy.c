@@ -1,0 +1,278 @@
+/** @file network_policy.c
+ * @brief Adapter-aware bootstrap and managed service socket checks.
+ */
+#include "../include/network_policy.h"
+#include "service_identity.h"
+#include <stdlib.h>
+#include <string.h>
+
+/** @brief Return a host-order IPv4 address, or zero when absent. */
+static uint32_t ipv4(SOCKET_ADDRESS addr) {
+    if (!addr.lpSockaddr || addr.lpSockaddr->sa_family != AF_INET) {
+        return 0;
+    }
+    return ntohl(((struct sockaddr_in*)addr.lpSockaddr)->sin_addr.s_addr);
+}
+
+/** @brief Keep the service process object alive while its PID is used to classify sockets. */
+static void refresh_service(ServiceIdentity* identity, const wchar_t* name) {
+    DWORD pid = name ? bb_service_pid(name) : 0;
+    if (identity->process && identity->pid == pid &&
+        WaitForSingleObject(identity->process, 0) == WAIT_TIMEOUT) {
+        return;
+    }
+    if (identity->process) {
+        CloseHandle(identity->process);
+    }
+    *identity = (ServiceIdentity){0};
+    HANDLE process = pid ? OpenProcess(SYNCHRONIZE, FALSE, pid) : NULL;
+    if (process && bb_service_pid(name) == pid) {
+        identity->pid = pid;
+        identity->process = process;
+    } else if (process) {
+        CloseHandle(process);
+    }
+}
+
+void NetworkPolicyClose(NetworkPolicy* policy) {
+    refresh_service(&policy->backend, NULL);
+    refresh_service(&policy->server_service, NULL);
+    refresh_service(&policy->proxy, NULL);
+    free(policy->adapters);
+    policy->adapters = NULL;
+}
+
+void NetworkPolicyRefresh(NetworkPolicy* policy, const char* path) {
+    ULONGLONG now = GetTickCount64();
+    if (now < policy->refresh_at) {
+        return;
+    }
+    policy->refresh_at = now + 3000;
+
+    DWORD enabled = 0, bytes_read = sizeof(enabled);
+    LONG result_code = RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\BigBrother\\WebProxy", L"Enabled",
+                                    RRF_SUBKEY_WOW6464KEY | RRF_RT_REG_DWORD, NULL, &enabled, &bytes_read);
+    policy->managed_web = result_code == ERROR_SUCCESS
+                              ? enabled != 0
+                              : result_code != ERROR_FILE_NOT_FOUND && result_code != ERROR_PATH_NOT_FOUND;
+    refresh_service(&policy->backend, L"BigBrother Client");
+    refresh_service(&policy->server_service, L"BigBrother Server");
+    refresh_service(&policy->proxy, policy->managed_web ? L"BigBrother Web Proxy" : NULL);
+    char host[64] = {0};
+    struct in_addr ip = {0};
+    GetPrivateProfileStringA("server", "address", "", host, sizeof(host), path);
+    if (!strcmp(host, ".")) {
+        strcpy(host, "127.0.0.1");
+    }
+    policy->server = inet_pton(AF_INET, host, &ip) == 1 ? ntohl(ip.s_addr) : 0;
+    policy->server_port = GetPrivateProfileIntA("server", "port", 1984, path);
+    if (!policy->server_port || policy->server_port > 65535) {
+        policy->server_port = 1984;
+    }
+
+    ULONG bytes = 15000;
+    IP_ADAPTER_ADDRESSES* next = NULL;
+    ULONG result = ERROR_BUFFER_OVERFLOW;
+    for (int attempt = 0; result == ERROR_BUFFER_OVERFLOW && attempt < 3; ++attempt) {
+        free(next);
+        next = malloc(bytes);
+        if (!next) {
+            break;
+        }
+        result = GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST, NULL, next,
+                                      &bytes);
+    }
+    free(policy->adapters);
+    policy->adapters = result == NO_ERROR ? next : NULL;
+    if (result != NO_ERROR) {
+        free(next);
+    }
+}
+
+bool NetworkResolver(const NetworkPolicy* policy, ULONG iface, uint32_t ip) {
+    if (!ip) {
+        return false;
+    }
+    for (const IP_ADAPTER_ADDRESSES* adapter = policy->adapters; adapter; adapter = adapter->Next) {
+        if (adapter->OperStatus != IfOperStatusUp) {
+            continue;
+        }
+        // Windows delivers traffic to a configured local DNS stub over loopback.
+        if (adapter->IfIndex != iface && (ip >> 24) != 127) {
+            continue;
+        }
+        for (const IP_ADAPTER_DNS_SERVER_ADDRESS* server = adapter->FirstDnsServerAddress; server;
+             server = server->Next) {
+            if (ipv4(server->Address) == ip) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/** @brief Match an outbound discovery reply to the local server's unique UDP endpoint. */
+static bool discovery_server(const ServiceIdentity* service, uint32_t src) {
+    if (!service->process || WaitForSingleObject(service->process, 0) != WAIT_TIMEOUT) {
+        return false;
+    }
+    DWORD size = 0;
+    if (GetExtendedUdpTable(NULL, &size, FALSE, AF_INET, UDP_TABLE_OWNER_PID, 0) !=
+        ERROR_INSUFFICIENT_BUFFER) {
+        return false;
+    }
+    MIB_UDPTABLE_OWNER_PID* table = malloc(size);
+    bool found = false;
+    if (table && GetExtendedUdpTable(table, &size, FALSE, AF_INET, UDP_TABLE_OWNER_PID, 0) == NO_ERROR) {
+        for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+            const MIB_UDPROW_OWNER_PID* row = &table->table[i];
+            if (ntohs((u_short)row->dwLocalPort) != 42069 ||
+                (row->dwLocalAddr && ntohl(row->dwLocalAddr) != src)) {
+                continue;
+            }
+            if (row->dwOwningPid != service->pid) {
+                found = false;
+                break;
+            }
+            found = true;
+        }
+    }
+    free(table);
+    return found;
+}
+
+bool NetworkBootstrap(const NetworkPolicy* policy, ULONG iface, bool loopback, uint32_t src, uint32_t dst,
+                      bool tcp, unsigned source_port, unsigned dest_port, const void* payload,
+                      size_t length) {
+    if (tcp) {
+        return policy->server && ((dst == policy->server && dest_port == policy->server_port) ||
+                                  (loopback && src == policy->server && source_port == policy->server_port));
+    }
+    bool dhcp = source_port == 68 && dest_port == 67;
+    const char request[] = "BIGBROTHER_DISCOVERY\n1\n";
+    bool discover = source_port == 42068 && dest_port == 42069 && length == sizeof(request) - 1 &&
+                    !memcmp(payload, request, length);
+    const char reply[] = "BIGBROTHER_DISCOVERY_RESPONSE\n";
+    bool reply_to_lan = source_port == 42069 && dest_port == 42068 && length > sizeof(reply) - 1 &&
+                        !memcmp(payload, reply, sizeof(reply) - 1) &&
+                        discovery_server(&policy->server_service, src);
+    if (loopback && (discover || reply_to_lan)) {
+        return true;
+    }
+    if (!dhcp && !discover && !reply_to_lan) {
+        return false;
+    }
+    if (dst == UINT32_MAX && (dhcp || discover)) {
+        return true;
+    }
+    for (const IP_ADAPTER_ADDRESSES* adapter = policy->adapters; adapter; adapter = adapter->Next) {
+        if (adapter->IfIndex != iface || adapter->OperStatus != IfOperStatusUp) {
+            continue;
+        }
+        if (dhcp && dst && dst == ipv4(adapter->Dhcpv4Server)) {
+            return true;
+        }
+        for (const IP_ADAPTER_UNICAST_ADDRESS* address = adapter->FirstUnicastAddress; address;
+             address = address->Next) {
+            uint32_t ip = ipv4(address->Address);
+            unsigned bits = address->OnLinkPrefixLength;
+            if (!ip || !bits || bits > 32) {
+                continue;
+            }
+            uint32_t mask = UINT32_MAX << (32 - bits);
+            if (discover && bits < 31 && dst == (ip | ~mask)) {
+                return true;
+            }
+            if (reply_to_lan && (dst & mask) == (ip & mask)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/** @brief Locate the bounded ownership slot for a TCP tuple. */
+static SocketOwner* flow_slot(NetworkPolicy* policy, uint32_t src, uint32_t dst, unsigned sport,
+                              unsigned dport) {
+    uint32_t hash = ((src * 31 + dst) * 31 + sport) * 31 + dport;
+    return &policy->trusted[hash % (sizeof(policy->trusted) / sizeof(policy->trusted[0]))];
+}
+
+void NetworkNewFlow(NetworkPolicy* policy, uint32_t src, uint32_t dst, unsigned sport, unsigned dport) {
+    flow_slot(policy, src, dst, sport, dport)->until = 0;
+    flow_slot(policy, dst, src, dport, sport)->until = 0;
+}
+
+/** @brief Snapshot the Windows IPv4 TCP table, retrying when its size changes. */
+static MIB_TCPTABLE_OWNER_PID* tcp_table(TCP_TABLE_CLASS type) {
+    DWORD bytes = 0;
+    MIB_TCPTABLE_OWNER_PID* table = NULL;
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        DWORD rc = GetExtendedTcpTable(table, &bytes, FALSE, AF_INET, type, 0);
+        if (rc == NO_ERROR) {
+            return table;
+        }
+        free(table);
+        if (rc != ERROR_INSUFFICIENT_BUFFER || !(table = malloc(bytes))) {
+            return NULL;
+        }
+    }
+    free(table);
+    return NULL;
+}
+
+bool NetworkServiceListening(const ServiceIdentity* service, uint32_t ip, unsigned port, bool allow_wildcard) {
+    if (!service->process || WaitForSingleObject(service->process, 0) != WAIT_TIMEOUT) {
+        return false;
+    }
+    MIB_TCPTABLE_OWNER_PID* table = tcp_table(TCP_TABLE_OWNER_PID_LISTENER);
+    bool found = false;
+    for (DWORD i = 0; table && i < table->dwNumEntries; ++i) {
+        const MIB_TCPROW_OWNER_PID* row = &table->table[i];
+        if (ntohs((u_short)row->dwLocalPort) != port ||
+            (row->dwLocalAddr && ntohl(row->dwLocalAddr) != ip)) {
+            continue;
+        }
+        if (row->dwOwningPid != service->pid || (!row->dwLocalAddr && !allow_wildcard)) {
+            found = false;
+            break;
+        }
+        found = true;
+    }
+    free(table);
+    return found;
+}
+
+bool NetworkServiceFlow(NetworkPolicy* policy, uint32_t src, uint32_t dst, unsigned sport, unsigned dport,
+                        const ServiceIdentity* service, bool closing) {
+    if (!service->process || WaitForSingleObject(service->process, 0) != WAIT_TIMEOUT) {
+        return false;
+    }
+    SocketOwner* cached = flow_slot(policy, src, dst, sport, dport);
+    ULONGLONG now = GetTickCount64();
+    if (cached->until > now && cached->src == src && cached->dst == dst && cached->sport == sport &&
+        cached->dport == dport) {
+        if (closing) {
+            cached->until = now + 2000;
+        }
+        return cached->pid == service->pid;
+    }
+    MIB_TCPTABLE_OWNER_PID* table = tcp_table(TCP_TABLE_OWNER_PID_ALL);
+    DWORD pid = 0;
+    if (table) {
+        for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+            const MIB_TCPROW_OWNER_PID* row = &table->table[i];
+            if (ntohl(row->dwLocalAddr) == src && ntohl(row->dwRemoteAddr) == dst &&
+                ntohs((u_short)row->dwLocalPort) == sport && ntohs((u_short)row->dwRemotePort) == dport) {
+                pid = row->dwOwningPid;
+                break;
+            }
+        }
+    }
+    free(table);
+    if (pid) {
+        *cached = (SocketOwner){
+            src, dst, (unsigned short)sport, (unsigned short)dport, pid, now + (closing ? 2000 : 30000)};
+    }
+    return pid == service->pid;
+}

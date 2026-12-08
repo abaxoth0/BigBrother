@@ -1,6 +1,9 @@
+#include <assert.h>
 #include <winsock2.h>
 #include <windows.h>
 #include <windivert.h>
+#include <windns.h>
+#include "../include/network_policy.h"
 
 // Run the packet loop with real packet helpers and no WinDivert driver.
 static HANDLE test_open(const char*, WINDIVERT_LAYER, INT16, UINT64);
@@ -10,6 +13,28 @@ static BOOL test_recv(HANDLE, VOID*, UINT, UINT*, UINT64,
 static BOOL test_send(HANDLE, const VOID*, UINT, UINT*, const WINDIVERT_ADDRESS*);
 static BOOL test_close(HANDLE);
 
+static bool test_resolver(const NetworkPolicy *policy, ULONG iface, uint32_t ip) {
+    (void)policy;
+    return iface == 7 && ip == 0x08080808;
+}
+static PDNS_RECORD warm_records;
+static unsigned cache_reads;
+static DNS_STATUS test_query(PCSTR name, WORD type, DWORD options, PIP4_ARRAY servers, PDNS_RECORD *records,
+                             PVOID *reserved) {
+    (void)servers;
+    (void)reserved;
+    assert(!strcmp(name, "example.com") && type == DNS_TYPE_A && (options & DNS_QUERY_NO_WIRE_QUERY));
+    ++cache_reads;
+    *records = warm_records;
+    return ERROR_SUCCESS;
+}
+static void test_free_records(PDNS_RECORD records, DNS_FREE_TYPE type) {
+    assert(records == warm_records && type == DnsFreeRecordList);
+}
+#define DnsQuery_A test_query
+#undef DnsRecordListFree
+#define DnsRecordListFree test_free_records
+#define NetworkResolver test_resolver
 #define WinDivertOpen test_open
 #define WinDivertSetParam test_set_param
 #define WinDivertRecvEx test_recv
@@ -119,11 +144,11 @@ static void run_packet(void) {
     assert(WaitForSingleObject(ready, 0) == WAIT_OBJECT_0);
     CloseHandle(ready);
     CloseHandle(g_ServiceStopEvent);
-    assert(send_count == 1);
 }
 
 static void assert_passthrough(void) {
     run_packet();
+    assert(send_count == 1);
     assert(output_len == input_len);
     assert(memcmp(input, output, input_len) == 0);
     assert(memcmp(&input_addr, &output_addr, sizeof(input_addr)) == 0);
@@ -133,6 +158,7 @@ static void check_response(uint16_t type, uint16_t query_flags, int edns, int fa
     UINT expected_len = make_query(type, query_flags, edns);
     fail_send = fail;
     run_packet();
+    assert(send_count == 1);
     assert(output_len == expected_len);
     assert(!output_addr.Outbound);
     assert(output_addr.Network.IfIdx == input_addr.Network.IfIdx);
@@ -166,7 +192,98 @@ static void check_response(uint16_t type, uint16_t query_flags, int edns, int fa
     assert(parsed.question.type == type && parsed.question.qclass == 1);
 }
 
+static void socket_owner_test(void) {
+    WSADATA wsa;
+    assert(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+    SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    SOCKET client = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    int size = sizeof(addr);
+    assert(listener != INVALID_SOCKET && client != INVALID_SOCKET);
+    assert(bind(listener, (const struct sockaddr *)&addr, size) == 0 && listen(listener, 1) == 0);
+    assert(getsockname(listener, (struct sockaddr *)&addr, &size) == 0);
+    unsigned server_port = ntohs(addr.sin_port);
+    assert(connect(client, (const struct sockaddr *)&addr, size) == 0);
+    SOCKET accepted = accept(listener, NULL, NULL);
+    assert(accepted != INVALID_SOCKET && getsockname(client, (struct sockaddr *)&addr, &size) == 0);
+    unsigned port = ntohs(addr.sin_port);
+    NetworkPolicy policy = {0};
+    ServiceIdentity owner = {GetCurrentProcessId(), GetCurrentProcess()};
+    ServiceIdentity absent = {0};
+    assert(NetworkServiceListening(&owner, INADDR_LOOPBACK, server_port, false));
+    assert(NetworkServiceFlow(&policy, INADDR_LOOPBACK, INADDR_LOOPBACK, port, server_port, &owner, false));
+    assert(!NetworkServiceFlow(&policy, INADDR_LOOPBACK, INADDR_LOOPBACK, port, server_port, &absent, false));
+    NetworkNewFlow(&policy, INADDR_LOOPBACK, INADDR_LOOPBACK, port, server_port);
+    assert(NetworkServiceFlow(&policy, INADDR_LOOPBACK, INADDR_LOOPBACK, server_port, port, &owner, false));
+    closesocket(accepted);
+    closesocket(client);
+    closesocket(listener);
+    WSACleanup();
+}
+
+static void policy_tests(void) {
+    const char rules[] = "example.com:443";
+    assert(!WhitelistLoadFromData(&g_Whitelist, &g_Blacklist, rules, strlen(rules)));
+    DNS_RECORD records[3] = {0};
+    records[0].wType = DNS_TYPE_CNAME;
+    records[0].Flags.S.Section = DnsSectionAnswer;
+    records[0].pName = "example.com";
+    records[0].Data.CNAME.pNameHost = "cdn.example.test";
+    records[0].dwTtl = 60;
+    records[0].pNext = &records[1];
+    records[1].wType = DNS_TYPE_A;
+    records[1].Flags.S.Section = DnsSectionAnswer;
+    records[1].pName = "cdn.example.test";
+    records[1].Data.A.IpAddress = htonl(0xc0000201);
+    records[1].dwTtl = 300;
+    records[1].pNext = &records[2];
+    records[2].wType = DNS_TYPE_A;
+    records[2].Flags.S.Section = DnsSectionAnswer;
+    records[2].pName = "other.example.test";
+    records[2].Data.A.IpAddress = htonl(0xc0000202);
+    warm_records = records;
+    PreResolveWhitelist();
+    assert(cache_reads == 1);
+    warm_records = NULL;
+    assert(WhitelistAllows(&g_Whitelist, &g_Blacklist, &g_IpAllowlist, &g_IpBlocklist, 0xc0000201, 443, time(NULL)));
+    assert(!IpAllowlistContains(&g_IpAllowlist, 0xc0000202));
+    assert(!WhitelistAllowsRequest(&g_Whitelist, &g_Blacklist, "other.test", 0xc0000201, 443));
+    assert(!WhitelistAllowsRequest(&g_Whitelist, &g_Blacklist, NULL, 0xc0000201, 443));
+
+    const uint8_t resolver_reply[] = {
+        0,1, 0x81,0x80, 0,1, 0,3, 0,0, 0,0,
+        1,'a',4,'t','e','s','t',0, 0,1,0,1,
+        0xc0,12, 0,5,0,1, 0,0,0,30, 0,4, 1,'b',0xc0,14,
+        1,'b',0xc0,14, 0,1,0,1, 0,0,0,60, 0,4, 192,0,2,1,
+        1,'c',0xc0,14, 0,1,0,1, 0,0,0,90, 0,4, 192,0,2,2
+    };
+    DnsPacket answer = DnsParse(resolver_reply, sizeof(resolver_reply));
+    assert(answer.is_valid && answer.answer_count == 1);
+    assert(answer.answers[0].ttl == 30 && answer.answers[0].ips[0] == 0xc0000201);
+    assert(DnsParse(resolver_reply, sizeof(resolver_reply) - 1).answer_count == 0);
+
+    static PendingDns pending[512];
+    DnsPacket q = {.is_valid = true, .header = {.transaction_id = 1},
+                   .question = {.domain = "example.com", .type = 1, .qclass = 1}};
+    assert(dns_exchange(pending, &q, false, 1, 2, 3, 53000));
+    assert(!dns_exchange(pending, &q, true, 1, 2, 4, 53000));
+    assert(!dns_exchange(pending, &q, true, 1, 7, 3, 53000));
+    assert(dns_exchange(pending, &q, true, 1, 2, 3, 53000));
+    assert(!dns_exchange(pending, &q, true, 1, 2, 3, 53000));
+
+    NetworkPolicy policy = {.server = 0xc0000201, .server_port = 1984};
+    assert(NetworkBootstrap(&policy, 7, false, 1, policy.server, true, 53001, 1984, NULL, 0));
+    assert(!NetworkBootstrap(&policy, 7, false, 1, 0x0a000002, true, 53001, 1984, NULL, 0));
+    assert(NetworkBootstrap(&policy, 7, false, 0, UINT32_MAX, false, 68, 67, NULL, 0));
+    assert(!NetworkBootstrap(&policy, 7, false, 0, 0xc0000203, false, 68, 67, NULL, 0));
+    WhitelistFree(&g_Whitelist);
+    WhitelistFree(&g_Blacklist);
+    IpAllowlistFree(&g_IpAllowlist);
+}
+
 int main(void) {
+    socket_owner_test();
+    policy_tests();
     HANDLE ready = CreateEvent(NULL, TRUE, FALSE, NULL);
     assert(ready);
     fail_open = 1;
@@ -190,17 +307,20 @@ int main(void) {
     input_addr.Outbound = 0;
     assert_passthrough();
     make_query(1, 0x8180, 0);
-    assert_passthrough();
+    run_packet();
+    assert(!send_count);
     make_query(1, 0x0100, 0);
     DnsHeader* dns = (DnsHeader*)(input + 28);
     dns->question_count = htons(2);
-    assert_passthrough();
+    run_packet();
+    assert(!send_count);
     make_query(1, 0x0100, 0);
     input[41] = 'X';
     assert_passthrough();
     make_query(1, 0x0100, 0);
     input[input_len - 1] = 3;
-    assert_passthrough();
+    run_packet();
+    assert(!send_count);
 
     uint8_t malformed[32] = {0};
     malformed[5] = 1;

@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Ordinary device approval rejects registered names and addresses. Administrators can review the observed peer and key fingerprint and explicitly replace a same-name device. Enrollment now has per-peer and global quotas, and public health responses omit the client inventory.
+- Firewall confines network bootstrap to configured peers, validates DNS answers, and uses the Windows DNS cache when applying exact-name rules. Managed web filtering checks the requested hostname and permits upstream web connections from the proxy service.
+
 - Client status refreshes and server selection now finish applying their UI updates before completing.
 
 - The server writes accepted log records in order and flushes queued records before shutdown or a fatal exit.

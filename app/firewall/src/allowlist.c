@@ -355,6 +355,21 @@ int WhitelistAllows(const Whitelist* wl, const Whitelist* bl, const IpAllowlist*
     return 0;
 }
 
+/** @brief Return the highest matching request priority, or -1 when no rule applies. */
+static int64_t request_priority(const Whitelist *list, const char *host, uint32_t ip, int port, int direct_allow) {
+    for (size_t i = 0; i < list->count; ++i) {
+        const WhitelistEntry *rule = &list->entries[i];
+        if (!port_matches(rule, port) || (direct_allow && !rule->port_count)) continue;
+        if (rule->is_ip ? rule->ip == ip : host && DnsCheckDomainLower(host, rule->pattern_lower))
+            return rule->priority;
+    }
+    return -1;
+}
+
+int WhitelistAllowsRequest(const Whitelist *wl, const Whitelist *bl, const char *host, uint32_t ip, int port) {
+    return request_priority(wl, host, ip, port, host == NULL) > request_priority(bl, host, ip, port, 0);
+}
+
 int WhitelistLoadFromData(Whitelist* wl, Whitelist* bl, const char* data, size_t size) {
     if (!wl || !bl || !data || size == 0) {
         return -1;
@@ -504,9 +519,7 @@ int IpAllowlistAdd(IpAllowlist* al, uint32_t ip, const char* domain, uint32_t tt
         return -1;
     }
 
-    if (ttl < 300) {
-        ttl = 300;
-    }
+    if (!ttl) ttl = 1;
     time_t now = time(NULL);
     if (now - al->last_sweep >= IP_ALLOWLIST_SWEEP_INTERVAL) {
         IpAllowlistCleanup(al);

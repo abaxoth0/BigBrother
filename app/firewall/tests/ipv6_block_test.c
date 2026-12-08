@@ -65,6 +65,19 @@ static void check_ipc_shutdown(void) {
 
 int main(void) {
     check_ipc_shutdown();
+    const char rules[] = "[10]*.example.test:443\n[10]!private.example.test:443\n192.0.2.1:22";
+    assert(!WhitelistLoadFromData(&g_Whitelist, &g_Blacklist, rules, strlen(rules)));
+    char allowed[] = "www.example.test\n192.0.2.7\n443";
+    char denied[] = "private.example.test\n192.0.2.7\n443";
+    char unrelated[] = "other.test\n192.0.2.7\n443";
+    char literal[] = "192.0.2.1\n192.0.2.1\n22";
+    char mismatch[] = "192.0.2.2\n192.0.2.1\n22";
+    assert(!strcmp(web_decision(allowed), "ALLOW\n"));
+    assert(!strcmp(web_decision(denied), "DENY\n"));
+    assert(!strcmp(web_decision(unrelated), "DENY\n"));
+    assert(!strcmp(web_decision(literal), "ALLOW\n"));
+    assert(!strcmp(web_decision(mismatch), "DENY\n"));
+    IpcSetWhitelist(NULL, 0);
     load_result = -1;
     request("RELOAD\n", "ERROR\nfailed to reload whitelist\n");
     assert(resolutions == 0);

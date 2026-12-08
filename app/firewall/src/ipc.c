@@ -3,11 +3,14 @@
  * @brief Named pipe IPC server implementation for BigBrother daemon.
  */
 
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include "../include/ipc.h"
 #include "../include/allowlist.h"
 #include "../include/firewall.h"
 #include "encoding/encoding.h"
 #include "pipe_security.h"
+#include "service_identity.h"
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
@@ -152,14 +155,14 @@ static int parse_and_execute(HANDLE pipe, char* buffer, size_t size) {
         case MSG_SET_FILTRATION: {
             char* data = newline ? newline + 1 : buffer + strlen(buffer);
             int new_state = (data[0] == '1');
+            AcquireSRWLockExclusive(&g_AllowlistLock);
             g_FiltrationEnabled = new_state;
             if (new_state) {
                 // Filtration turned on — clear allowlist so only IPs from
                 // DNS responses received while filtration is on will be allowed.
-                AcquireSRWLockExclusive(&g_AllowlistLock);
                 IpAllowlistClear(&g_IpAllowlist);
-                ReleaseSRWLockExclusive(&g_AllowlistLock);
             }
+            ReleaseSRWLockExclusive(&g_AllowlistLock);
             PreResolveWhitelist();
             write_ok(pipe);
             break;
@@ -191,29 +194,58 @@ static int parse_and_execute(HANDLE pipe, char* buffer, size_t size) {
     return 0;
 }
 
-/**
- * @brief Match the pipe peer PID to the running BigBrother Client service reported by SCM.
- * @return 1 for a match, 0 on identity mismatch or any lookup failure.
- */
-static int peer_is_backend(HANDLE pipe) {
+enum { BACKEND_PEER = 1, WEB_PROXY_PEER = 2 };
+
+/** @brief Identify the actual connected service before reading any request. */
+static int service_peer(HANDLE pipe) {
     ULONG pid = 0;
-    if (!GetNamedPipeClientProcessId(pipe, &pid)) return 0;
-    SC_HANDLE manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
-    if (!manager) return 0;
-    SC_HANDLE service = OpenServiceW(manager, L"BigBrother Client", SERVICE_QUERY_STATUS);
-    SERVICE_STATUS_PROCESS status;
-    DWORD bytes;
-    int allowed = service && QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO,
-        (BYTE*)&status, sizeof(status), &bytes) &&
-        status.dwCurrentState == SERVICE_RUNNING && status.dwProcessId == pid;
-    if (service) CloseServiceHandle(service);
-    CloseServiceHandle(manager);
-    return allowed;
+    if (!GetNamedPipeClientProcessId(pipe, &pid) || !pid) return 0;
+    if (pid == bb_service_pid(L"BigBrother Client")) return BACKEND_PEER;
+    if (pid == bb_service_pid(L"BigBrother Web Proxy")) return WEB_PROXY_PEER;
+    return 0;
 }
 
-/** @brief Serve one bounded request on a borrowed, authorized pipe. */
-static void serve_request(HANDLE pipe) {
+/** @brief Evaluate a canonical host, IPv4 address and TCP port supplied by the managed proxy. */
+static const char *web_decision(char *fields) {
+    char *ip = strchr(fields, '\n');
+    if (!ip) return "DENY\n";
+    *ip++ = 0;
+    char *port = strchr(ip, '\n');
+    if (!port) return "DENY\n";
+    *port++ = 0;
+    size_t length = strlen(fields);
+    if (!length || length > 253 || strlen(port) > 5 || !*port ||
+        strspn(port, "0123456789") != strlen(port)) return "DENY\n";
+    size_t label = 0;
+    for (size_t i = 0; i < length; ++i) {
+        char c = fields[i];
+        if (c == '.') {
+            if (!label || fields[i - 1] == '-') return "DENY\n";
+            label = 0;
+        } else {
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (label && c == '-')) ||
+                ++label > 63) return "DENY\n";
+        }
+    }
+    struct in_addr address, literal;
+    int number = atoi(port);
+    bool is_literal = inet_pton(AF_INET, fields, &literal) == 1;
+    if (!label || fields[length - 1] == '-' || number < 1 || number > 65535 ||
+        inet_pton(AF_INET, ip, &address) != 1 || (is_literal && literal.s_addr != address.s_addr))
+        return "DENY\n";
+    AcquireSRWLockShared(&g_AllowlistLock);
+    const char *reply = "OFF\n";
+    if (g_FiltrationEnabled) {
+        int allowed = WhitelistAllowsRequest(&g_Whitelist, &g_Blacklist, is_literal ? "" : fields,
+                                             ntohl(address.s_addr), number);
+        reply = allowed ? "ALLOW\n" : "DENY\n";
+    }
+    ReleaseSRWLockShared(&g_AllowlistLock);
+    return reply;
+}
 
+/** @brief Serve one bounded request, restricting proxy callers to their policy check. */
+static void serve_request(HANDLE pipe, int role) {
     // Message-mode named pipes report ERROR_MORE_DATA when a message is larger
     // than the read buffer. Grow the buffer as needed (up to IPC_MAX_MESSAGE_SIZE)
     // so large SET_WHITELIST payloads are not silently truncated.
@@ -251,7 +283,15 @@ static void serve_request(HANDLE pipe) {
     }
 
     if (ok && total > 0) {
-        parse_and_execute(pipe, buffer, total);
+        static const char check[] = "CHECK_WEB_DESTINATION\n";
+        buffer[total] = 0;
+        if (total >= sizeof(check) - 1 && !memcmp(buffer, check, sizeof(check) - 1)) {
+            write_str(pipe, memchr(buffer, 0, total) ? "DENY\n" : web_decision(buffer + sizeof(check) - 1));
+        } else if (role == BACKEND_PEER) {
+            parse_and_execute(pipe, buffer, total);
+        } else {
+            write_str(pipe, "DENY\n");
+        }
     }
 
     free(buffer);
@@ -275,8 +315,10 @@ static DWORD WINAPI ipc_worker(LPVOID param) {
         BOOL connected = ConnectNamedPipe(worker->pipe, NULL);
         DWORD error = connected ? ERROR_SUCCESS : GetLastError();
         if (connected || error == ERROR_PIPE_CONNECTED) {
-            if (WaitForSingleObject(worker->stop, 0) == WAIT_TIMEOUT && worker->authorize(worker->pipe))
-                serve_request(worker->pipe);
+            if (WaitForSingleObject(worker->stop, 0) == WAIT_TIMEOUT) {
+                int role = worker->authorize(worker->pipe);
+                if (role) serve_request(worker->pipe, role);
+            }
         } else if (error != ERROR_NO_DATA && error != ERROR_OPERATION_ABORTED) {
             if (WaitForSingleObject(worker->stop, 0) == WAIT_OBJECT_0) break;
             SetEvent(worker->stop);
@@ -336,7 +378,7 @@ static int start_workers(const char* endpoint, HANDLE stop_event, int (*authoriz
 }
 
 int IpcStart(HANDLE stop_event) {
-    return start_workers(IPC_PIPE_PREFIX, stop_event, peer_is_backend);
+    return start_workers(IPC_PIPE_PREFIX, stop_event, service_peer);
 }
 
 int IpcReloadWhitelist(void) {

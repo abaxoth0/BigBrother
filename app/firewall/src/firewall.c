@@ -18,6 +18,8 @@
 #include <winsvc.h>
 #include <inttypes.h>
 #include <ws2tcpip.h>
+#include <windns.h>
+#include "../include/network_policy.h"
 #include "../include/common.h"
 #include "../include/allowlist.h"
 #include "../include/dns.h"
@@ -124,149 +126,67 @@ static void init_logging(void) {
 
 
 
-/** @brief Resolved IPv4 address with its originating domain and allow/exception classification. */
-typedef struct {
-    uint32_t ip;
-    int is_exception;
-    char domain[MAX_DOMAIN_LEN];
-} PreResolvedIp;
+/** @brief Admit only answer records on the queried name's CNAME chain from the Windows DNS cache. */
+static size_t warm_cached_domain(char *domain, PDNS_RECORD records) {
+    char *terminal = domain;
+    uint32_t ttl = UINT32_MAX;
+    for (unsigned depth = 0;; ++depth) {
+        const DNS_RECORD *alias = NULL;
+        for (const DNS_RECORD *r = records; r; r = r->pNext) {
+            if (r->Flags.S.Section != DnsSectionAnswer || r->wType != DNS_TYPE_CNAME ||
+                !r->pName || !DnsNameCompare_A(terminal, r->pName)) continue;
+            if (alias || !r->Data.CNAME.pNameHost) return 0;
+            alias = r;
+        }
+        if (!alias) break;
+        if (depth >= DNS_MAX_IPS) return 0;
+        if (ttl > alias->dwTtl) ttl = alias->dwTtl;
+        terminal = alias->Data.CNAME.pNameHost;
+    }
+    AcquireSRWLockExclusive(&g_AllowlistLock);
+    bool allow = WhitelistMatches(&g_Whitelist, domain, RULE_ANY_PORT);
+    bool deny = WhitelistMatches(&g_Blacklist, domain, RULE_ANY_PORT);
+    size_t count = 0;
+    for (const DNS_RECORD *r = records; r && (allow || deny); r = r->pNext) {
+        if (r->Flags.S.Section != DnsSectionAnswer || r->wType != DNS_TYPE_A ||
+            !r->pName || !DnsNameCompare_A(terminal, r->pName)) continue;
+        uint32_t ip = ntohl(r->Data.A.IpAddress);
+        if (allow) IpAllowlistAdd(&g_IpAllowlist, ip, domain, ttl < r->dwTtl ? ttl : r->dwTtl);
+        if (deny) IpAllowlistAdd(&g_IpBlocklist, ip, domain, IP_BLOCKLIST_TTL);
+        ++count;
+    }
+    ReleaseSRWLockExclusive(&g_AllowlistLock);
+    return count;
+}
 
 void PreResolveWhitelist(void) {
     if (!g_FiltrationEnabled) return;
-
-    WSADATA wsa;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return;
-
-    // Snapshot domains under the shared lock: cheap and non-blocking, and
-    // protects against a concurrent whitelist reload freeing the entries array.
-    typedef struct {
-        char domain[MAX_DOMAIN_LEN];
-        int is_exception;
-    } PreResolveDomain;
-    PreResolveDomain* doms = NULL;
-    size_t dom_count = 0;
-    size_t dom_cap = 0;
-
     AcquireSRWLockShared(&g_AllowlistLock);
-    for (int list = 0; list < 2; list++) {
-        const Whitelist* wl = list == 0 ? &g_Whitelist : &g_Blacklist;
-        for (size_t i = 0; i < wl->count; i++) {
-            const char* domain = wl->entries[i].domain;
-            if (domain[0] == '*' || domain[0] == '"') continue;
-
-            if (dom_count == dom_cap) {
-                size_t new_cap = dom_cap > 0 ? dom_cap * 2 : 64;
-                PreResolveDomain* tmp = realloc(doms, new_cap * sizeof(PreResolveDomain));
-                if (!tmp) {
-                    ReleaseSRWLockShared(&g_AllowlistLock);
-                    free(doms);
-                    WSACleanup();
-                    return;
-                }
-                doms = tmp;
-                dom_cap = new_cap;
+    size_t capacity = g_Whitelist.count + g_Blacklist.count, count = 0;
+    char (*domains)[MAX_DOMAIN_LEN] = calloc(capacity, sizeof(*domains));
+    if (domains) {
+        for (int i = 0; i < 2; ++i) {
+            const Whitelist *list = i ? &g_Blacklist : &g_Whitelist;
+            for (size_t j = 0; j < list->count; ++j) {
+                const WhitelistEntry *rule = &list->entries[j];
+                if (!rule->is_ip && rule->domain[0] != '*' && rule->domain[0] != '"')
+                    strcpy(domains[count++], rule->pattern_lower);
             }
-            strncpy(doms[dom_count].domain, domain, MAX_DOMAIN_LEN - 1);
-            doms[dom_count].domain[MAX_DOMAIN_LEN - 1] = '\0';
-            doms[dom_count].is_exception = list == 1;
-            dom_count++;
         }
     }
     ReleaseSRWLockShared(&g_AllowlistLock);
 
-    // Resolve domains WITHOUT holding the allowlist lock: getaddrinfo is a
-    // blocking network call and must not stall the packet thread.
-    PreResolvedIp* ips = NULL;
-    size_t ip_count = 0;
-    size_t ip_cap = 0;
-    int resolved = 0;
-    int blocked = 0;
-
-    for (size_t i = 0; i < dom_count; i++) {
+    // Cold lookups are learned from the subsequent Windows resolver exchange.
+    for (size_t i = 0; i < count; ++i) {
         if (g_ServiceStopEvent && WaitForSingleObject(g_ServiceStopEvent, 0) == WAIT_OBJECT_0) break;
-        ADDRINFOEXW hints;
-        memset(&hints, 0, sizeof(hints));
-        hints.ai_family = AF_INET;
-        hints.ai_socktype = SOCK_STREAM;
-
-        wchar_t host[MAX_DOMAIN_LEN];
-        if (!MultiByteToWideChar(CP_ACP, 0, doms[i].domain, -1, host, MAX_DOMAIN_LEN)) continue;
-        PADDRINFOEXW result = NULL;
-        struct timeval timeout = {2, 0};
-        int ret = GetAddrInfoExW(host, NULL, NS_ALL, NULL, &hints, &result, &timeout, NULL, NULL, NULL);
-        if (ret != 0 || !result) continue;
-
-        for (PADDRINFOEXW rp = result; rp; rp = rp->ai_next) {
-            if (rp->ai_family == AF_INET) {
-                struct sockaddr_in* sin = (struct sockaddr_in*)rp->ai_addr;
-                uint32_t ip = ntohl(sin->sin_addr.s_addr);
-
-                if (ip_count == ip_cap) {
-                    size_t new_cap = ip_cap > 0 ? ip_cap * 2 : 64;
-                    PreResolvedIp* tmp = realloc(ips, new_cap * sizeof(PreResolvedIp));
-                    if (!tmp) {
-                        FreeAddrInfoExW(result);
-                        goto done;
-                    }
-                    ips = tmp;
-                    ip_cap = new_cap;
-                }
-                ips[ip_count].ip = ip;
-                ips[ip_count].is_exception = doms[i].is_exception;
-                strncpy(ips[ip_count].domain, doms[i].domain, MAX_DOMAIN_LEN - 1);
-                ips[ip_count].domain[MAX_DOMAIN_LEN - 1] = '\0';
-                ip_count++;
-                if (doms[i].is_exception) blocked++; else resolved++;
-            }
-        }
-        FreeAddrInfoExW(result);
+        PDNS_RECORD records = NULL;
+        DNS_STATUS status = DnsQuery_A(domains[i], DNS_TYPE_A, DNS_QUERY_NO_WIRE_QUERY | DNS_QUERY_TREAT_AS_FQDN,
+                                       NULL, &records, NULL);
+        size_t learned = status == ERROR_SUCCESS ? warm_cached_domain(domains[i], records) : 0;
+        LOGF("[Firewall] DNS cache %s: %zu address(es), status %ld", domains[i], learned, (long)status);
+        if (records) DnsRecordListFree(records, DnsFreeRecordList);
     }
-
-    // Apply resolved IPs under the exclusive lock (cheap, non-blocking).
-    // Re-validate each domain against the CURRENT whitelist first: a reload or
-    // SET_WHITELIST may have landed between the snapshot and this point, so
-    // domains removed in the meantime must not be (re)allowed.
-    AcquireSRWLockExclusive(&g_AllowlistLock);
-    for (size_t i = 0; i < ip_count; i++) {
-        int still_valid;
-        if (ips[i].is_exception) {
-            still_valid = 0;
-            for (size_t w = 0; w < g_Blacklist.count; w++) {
-                if (DnsCheckDomainLower(ips[i].domain, g_Blacklist.entries[w].pattern_lower)) {
-                    still_valid = 1;
-                    break;
-                }
-            }
-
-            if (still_valid) {
-                IpAllowlistAdd(&g_IpBlocklist, ips[i].ip, ips[i].domain, IP_BLOCKLIST_TTL);
-            }
-        } else {
-            still_valid = 0;
-            for (size_t w = 0; w < g_Whitelist.count; w++) {
-                if (DnsCheckDomainLower(ips[i].domain, g_Whitelist.entries[w].pattern_lower)) {
-                    still_valid = 1;
-                    break;
-                }
-            }
-
-            if (still_valid) {
-                IpAllowlistAdd(&g_IpAllowlist, ips[i].ip, ips[i].domain, 300);
-            }
-        }
-    }
-    ReleaseSRWLockExclusive(&g_AllowlistLock);
-
-done:
-    free(ips);
-    free(doms);
-    WSACleanup();
-    if (resolved > 0) {
-        LOGF("[INFO] Pre-resolved %d IPs for whitelisted domains", resolved);
-    }
-    if (blocked > 0) {
-        LOGF("[INFO] Pre-resolved %d IPs for exception rules", blocked);
-    }
+    free(domains);
 }
 
 /**
@@ -400,6 +320,34 @@ static int should_log_block(uint32_t dest_ip) {
     return 1;
 }
 
+/** @brief A short-lived resolver request tracked on the packet-processing thread. */
+typedef struct {
+    uint32_t client, resolver, iface;
+    uint16_t port, id, type;
+    char domain[MAX_DOMAIN_LEN];
+    ULONGLONG until;
+} PendingDns;
+
+/** @brief Bind an IPv4 answer to a recent allowed query on the same socket, interface and resolver. */
+static bool dns_exchange(PendingDns *pending, const DnsPacket *dns, bool response, uint32_t client,
+                         uint32_t resolver, uint32_t iface, uint16_t port) {
+    if (!dns->is_valid || dns->question.qclass != 1) return false;
+    size_t slot = (client ^ resolver ^ iface ^ port ^ dns->header.transaction_id) % 512;
+    PendingDns *entry = &pending[slot];
+    ULONGLONG now = GetTickCount64();
+    if (response) {
+        if (entry->until <= now || entry->client != client || entry->resolver != resolver ||
+            entry->iface != iface || entry->port != port || entry->id != dns->header.transaction_id || entry->type != dns->question.type ||
+            strcmp(entry->domain, dns->question.domain)) return false;
+        entry->until = 0;
+        return true;
+    }
+    *entry = (PendingDns){.client = client, .resolver = resolver, .iface = iface,
+        .port = port, .id = dns->header.transaction_id, .type = dns->question.type, .until = now + 10000};
+    strcpy(entry->domain, dns->question.domain);
+    return true;
+}
+
 #define WINDIVERT_FILTER "ip or ipv6"
 #define PACKET_QUEUE_TIMEOUT 500 // ms
 
@@ -450,6 +398,14 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
     void* payload_ptr = NULL;
     UINT payload_len = 0;
 
+    PendingDns *pending = calloc(512, sizeof(*pending));
+    if (!pending) {
+        CloseHandle(recv_event);
+        WinDivertClose(handle);
+        free(packet);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    NetworkPolicy network = {0};
     if (lpParam) SetEvent((HANDLE)lpParam);
     DLOGF("Firewall started");
 
@@ -509,17 +465,18 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
             NULL, NULL
         );
 
+        NetworkPolicyRefresh(&network, g_ConfigPath);
         if (addr.IPv6) {
             // IPv6 passes without whitelist checks when the client opts out.
             if (!g_FiltrationEnabled || !addr.Outbound ||
-                !InterlockedCompareExchange(&g_BlockIpv6, 0, 0)) {
+                (!network.managed_web && !InterlockedCompareExchange(&g_BlockIpv6, 0, 0))) {
                 SendPacket(handle, packet, recv_len, &addr);
             }
             continue;
         }
 
         if (!ok || ip_hdr == NULL) {
-            SendPacket(handle, packet, recv_len, &addr);
+            if (!g_FiltrationEnabled || !addr.Outbound) SendPacket(handle, packet, recv_len, &addr);
             continue;
         }
 
@@ -536,7 +493,18 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
         }
 #endif
 
-        if (udp_hdr && (ntohs(udp_hdr->DstPort) == 53 || ntohs(udp_hdr->SrcPort) == 53)) {
+        uint32_t src_ip = ntohl(ip_hdr->SrcAddr), dest_ip = ntohl(ip_hdr->DstAddr);
+        uint16_t sport = udp_hdr ? ntohs(udp_hdr->SrcPort) : tcp_hdr ? ntohs(tcp_hdr->SrcPort) : 0;
+        uint16_t dport = udp_hdr ? ntohs(udp_hdr->DstPort) : tcp_hdr ? ntohs(tcp_hdr->DstPort) : 0;
+        bool opening = tcp_hdr && tcp_hdr->Syn && !tcp_hdr->Ack;
+        if (opening) NetworkNewFlow(&network, src_ip, dest_ip, sport, dport);
+        bool dns_out = (udp_hdr || tcp_hdr) && addr.Outbound && dport == 53 &&
+                       NetworkResolver(&network, addr.Network.IfIdx, dest_ip);
+        bool dns_in = udp_hdr && (!addr.Outbound || addr.Loopback) && sport == 53 &&
+                      NetworkResolver(&network, addr.Network.IfIdx, src_ip);
+        bool allow_dns = tcp_hdr && (dns_out || (addr.Loopback && sport == 53 &&
+                                      NetworkResolver(&network, addr.Network.IfIdx, src_ip)));
+        if (udp_hdr && (dns_out || dns_in)) {
             // Not char* cuz DNS packets contain binary data, not a null-terminated strings
             uint8_t* dns_data = (uint8_t*)payload_ptr;
             size_t dns_len = payload_len;
@@ -559,6 +527,10 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
                     goto filtering;
                 }
 
+                if (dns_out && !dns.is_response && dns.question.qclass == 1) {
+                    allow_dns = true;
+                    dns_exchange(pending, &dns, false, src_ip, dest_ip, addr.Network.IfIdx, sport);
+                }
                 if (g_FiltrationEnabled && addr.Outbound &&
                     ntohs(udp_hdr->DstPort) == 53 && !dns.is_response &&
                     dns.header.question_count == 1 && dns.question.qclass == 1 &&
@@ -589,111 +561,70 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
                         SendPacket(handle, packet, new_len, &response_addr)) {
                         DLOGF("[DNS-SPOOF] NXDOMAIN for %s", dns.question.domain);
                     }
-                    DnsFree(&dns);
                     continue;
                 }
 
                 // Only process DNS responses (not queries) with answer records
-                if (!dns.is_response || dns.answer_count == 0) {
+                if (!dns_in || !dns.is_response || !dns_exchange(pending, &dns, true, dest_ip, src_ip,
+                                                                  addr.Network.IfIdx, dport)) {
                     goto filtering;
                 }
 
-                int domain_whitelisted = 0;
-                int domain_excepted = 0;
-
-                // Single lock acquisition: check whitelist/blacklist membership
-                // then apply the allowlist/blocklist changes atomically.
+                allow_dns = true;
                 AcquireSRWLockExclusive(&g_AllowlistLock);
-
-                for (size_t w = 0; w < g_Whitelist.count; w++) {
-                    if (DnsCheckDomainLower(dns.question.domain, g_Whitelist.entries[w].pattern_lower)) {
-                        domain_whitelisted = 1;
-                        break;
-                    }
-                }
-
-                for (size_t w = 0; w < g_Blacklist.count; w++) {
-                    if (DnsCheckDomainLower(dns.question.domain, g_Blacklist.entries[w].pattern_lower)) {
-                        domain_excepted = 1;
-                        break;
-                    }
-                }
-
-                // Keep both associations: an exception may cover only some ports.
-                if (g_FiltrationEnabled && domain_whitelisted) {
-                    for (uint32_t i = 0; i < dns.answer_count; i++) {
-                        for (uint32_t j = 0; j < dns.answers[i].ip_count; j++) {
-                            IpAllowlistAdd(&g_IpAllowlist, dns.answers[i].ips[j], dns.question.domain, dns.answers[i].ttl);
-                        }
-                    }
-                }
-                if (domain_excepted) {
-                    for (uint32_t i = 0; i < dns.answer_count; i++) {
-                        for (uint32_t j = 0; j < dns.answers[i].ip_count; j++) {
-                            IpAllowlistAdd(&g_IpBlocklist, dns.answers[i].ips[j], dns.question.domain, IP_BLOCKLIST_TTL);
-                        }
-                    }
+                bool permit = g_FiltrationEnabled && WhitelistMatches(&g_Whitelist, dns.question.domain, RULE_ANY_PORT);
+                bool deny = WhitelistMatches(&g_Blacklist, dns.question.domain, RULE_ANY_PORT);
+                for (uint32_t i = 0; i < dns.answer_count; ++i) {
+                    const DnsAnswer *record = &dns.answers[i];
+                    uint32_t ip = record->ips[0];
+                    if (permit) IpAllowlistAdd(&g_IpAllowlist, ip, dns.question.domain, record->ttl);
+                    if (deny) IpAllowlistAdd(&g_IpBlocklist, ip, dns.question.domain, IP_BLOCKLIST_TTL);
                 }
                 ReleaseSRWLockExclusive(&g_AllowlistLock);
 
-            filtering:
-                DnsFree(&dns);
             }
         }
 
-        // IP header fields are in network byte order, convert to host for comparisons
-        uint32_t src_ip = ntohl(ip_hdr->SrcAddr);
-        uint32_t dest_ip = ntohl(ip_hdr->DstAddr);
-
-        /*
-         * Blocking logic:
-         * - Only block outbound packets (inbound are always allowed)
-         * - Allow DNS queries (UDP port 53) so we can resolve domains
-         * - Allow packets to local IP ranges (127.x.x.x, 192.168.x.x, 10.x.x.x, 172.16-31.x.x)
-         * - Allow packets to IPs that were resolved from whitelisted domains
-         * - Block everything else
-         */
-        // Track stats for diagnostics
-        static int packet_count = 0;
-        static int blocked_count = 0;
-        packet_count++;
-
-        // is_local is only needed when filtration is active, so compute it
-        // lazily instead of on every packet.
-        int is_local = 0;
+    filtering:
         if (g_FiltrationEnabled && addr.Outbound) {
-            int is_local_src = ((src_ip & 0xFF000000) == 0x7F000000) ||
-                ((src_ip & 0xFFF00000) == 0xAC100000) || ((src_ip & 0xFFFF0000) == 0xC0A80000) ||
-                ((src_ip & 0xFF000000) == 0x0A000000);
-            int is_local_dst = ((dest_ip & 0xFF000000) == 0x7F000000) ||
-                ((dest_ip & 0xFFF00000) == 0xAC100000) || ((dest_ip & 0xFFFF0000) == 0xC0A80000) ||
-                ((dest_ip & 0xFF000000) == 0x0A000000);
-            is_local = is_local_src && is_local_dst;
-        }
-
-        if (g_FiltrationEnabled && addr.Outbound && !is_local) {
-            int is_dns_udp = (udp_hdr && (ntohs(udp_hdr->DstPort) == 53));
-            int is_dns_tcp = (tcp_hdr && (ntohs(tcp_hdr->DstPort) == 53));
-            int is_discovery = (udp_hdr && (ntohs(udp_hdr->SrcPort) == 42069 || ntohs(udp_hdr->DstPort) == 42069));
-            if (is_dns_udp || is_dns_tcp || is_discovery) {
+            bool bootstrap = (tcp_hdr || udp_hdr) && NetworkBootstrap(&network, addr.Network.IfIdx, addr.Loopback,
+                src_ip, dest_ip, tcp_hdr != NULL, sport, dport, payload_ptr, payload_len);
+            bool closing = tcp_hdr && (tcp_hdr->Fin || tcp_hdr->Rst);
+            if (tcp_hdr && bootstrap) {
+                const ServiceIdentity *owner = dport == network.server_port && dest_ip == network.server ?
+                                               &network.backend : &network.server_service;
+                bootstrap = NetworkServiceFlow(&network, src_ip, dest_ip, sport, dport, owner, closing);
+            }
+            if (network.managed_web && tcp_hdr && addr.Loopback &&
+                dest_ip == 0x7f000001 && dport == 28194)
+                bootstrap = (!opening && NetworkServiceFlow(&network, dest_ip, src_ip, dport, sport,
+                                                              &network.proxy, closing)) ||
+                            NetworkServiceListening(&network.proxy, dest_ip, dport, false);
+            if (!bootstrap && tcp_hdr && tcp_hdr->Syn && tcp_hdr->Ack && !payload_len && sport == network.server_port)
+                bootstrap = NetworkServiceListening(&network.server_service, src_ip, sport, true);
+            if (allow_dns || bootstrap) {
                 SendPacket(handle, packet, recv_len, &addr);
                 continue;
             }
 
             char domain_buf[MAX_DOMAIN_LEN] = {0};
-            int port = tcp_hdr ? ntohs(tcp_hdr->DstPort) : udp_hdr ? ntohs(udp_hdr->DstPort) : RULE_NO_PORT;
+            int port = tcp_hdr || udp_hdr ? (int)dport : RULE_NO_PORT;
             time_t now = time(NULL);
             AcquireSRWLockShared(&g_AllowlistLock);
-            int allowed = WhitelistAllows(&g_Whitelist, &g_Blacklist, &g_IpAllowlist,
-                                          &g_IpBlocklist, dest_ip, port, now);
+            int allowed = network.managed_web ?
+                (port != 80 && port != 443 && WhitelistAllowsRequest(&g_Whitelist, &g_Blacklist, NULL, dest_ip, port)) :
+                WhitelistAllows(&g_Whitelist, &g_Blacklist, &g_IpAllowlist, &g_IpBlocklist, dest_ip, port, now);
             if (!allowed) {
                 const char* learned = IpAllowlistGetDomain(&g_IpAllowlist, dest_ip);
                 if (learned) strncpy(domain_buf, learned, sizeof(domain_buf) - 1);
             }
             ReleaseSRWLockShared(&g_AllowlistLock);
 
+            if (!allowed && tcp_hdr && !opening && sport == network.server_port && network.server_service.process)
+                allowed = NetworkServiceFlow(&network, src_ip, dest_ip, sport, dport, &network.server_service, closing);
+            if (!allowed && network.managed_web && tcp_hdr)
+                allowed = NetworkServiceFlow(&network, src_ip, dest_ip, sport, dport, &network.proxy, closing);
             if (!allowed) {
-                blocked_count++;
                 // Format the destination only when actually logging a block,
                 // and throttle per-destination to avoid log-lock saturation.
                 if (should_log_block(dest_ip)) {
@@ -709,17 +640,11 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
             }
         }
 
-        if (packet_count % 100 == 0) {
-            AcquireSRWLockShared(&g_AllowlistLock);
-            DLOGF("[STATS] processed=%d blocked=%d allowlist=%zu whitelist=%zu blacklist=%zu outbound=%d local=%d",
-                  packet_count, blocked_count, g_IpAllowlist.count, g_Whitelist.count, g_Blacklist.count,
-                  addr.Outbound, is_local);
-            ReleaseSRWLockShared(&g_AllowlistLock);
-        }
-
         SendPacket(handle, packet, recv_len, &addr);
     }
 
+    NetworkPolicyClose(&network);
+    free(pending);
     CloseHandle(recv_event);
     free(packet);
     WinDivertClose(handle);
