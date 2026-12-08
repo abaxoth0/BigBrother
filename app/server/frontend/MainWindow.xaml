@@ -496,6 +496,7 @@
                         <DataGrid.ContextMenu>
                             <ContextMenu>
                                 <MenuItem Header="Одобрить" Command="{Binding ApproveCommand}" CommandParameter="{Binding PlacementTarget.SelectedItem.Pending.Name, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                <MenuItem Header="Заменить зарегистрированное устройство…" Command="{Binding ReplaceRegistrationCommand}" CommandParameter="{Binding PlacementTarget.SelectedItem.Pending, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                                 <MenuItem Header="Отклонить" Command="{Binding RejectCommand}" CommandParameter="{Binding PlacementTarget.SelectedItem.Pending.Name, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                                 <Separator/>
                                 <MenuItem Header="Отключить" Command="{Binding DisconnectCommand}" CommandParameter="{Binding PlacementTarget.SelectedItem.Client.Name, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
@@ -533,12 +534,15 @@
                                 </DataGridTemplateColumn.HeaderTemplate>
                             </DataGridTemplateColumn>
                             <DataGridTextColumn Header="Имя" Binding="{Binding Name}" Width="200"/>
-                            <DataGridTextColumn Header="Адрес" Binding="{Binding Address}" Width="200"/>
+                            <DataGridTextColumn Header="Адрес соединения" Binding="{Binding ObservedAddress}" Width="170"/>
+                            <DataGridTextColumn Header="Заявленный адрес" Binding="{Binding Address}" Width="170"/>
+                            <DataGridTextColumn Header="SHA-256 ключа" Binding="{Binding KeyFingerprint}" Width="240"/>
                             <DataGridTextColumn Header="Запрошено" Binding="{Binding CreatedAt, StringFormat=yyyy-MM-dd HH:mm}" Width="180"/>
                         </DataGrid.Columns>
                         <DataGrid.ContextMenu>
                             <ContextMenu>
                                 <MenuItem Header="Одобрить" Command="{Binding ApproveCommand}" CommandParameter="{Binding PlacementTarget.SelectedItem.Name, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                <MenuItem Header="Заменить зарегистрированное устройство…" Command="{Binding ReplaceRegistrationCommand}" CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                                 <MenuItem Header="Отклонить" Command="{Binding RejectCommand}" CommandParameter="{Binding PlacementTarget.SelectedItem.Name, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                             </ContextMenu>
                         </DataGrid.ContextMenu>

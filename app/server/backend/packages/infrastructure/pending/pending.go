@@ -10,13 +10,20 @@ import (
 )
 
 const PendingUserTimeout = time.Minute * 10
+const maxPending = 128
+const maxPendingPerPeer = 8
+const requestsPerMinute = 128
+const peerRequestsPerMinute = 12
 
 // TODO add interface
 
 type UserStorage struct {
-	users   map[string]*entity.PendingUser
-	claimed map[string]bool
-	mu      sync.Mutex
+	users        map[string]*entity.PendingUser
+	claimed      map[string]bool
+	mu           sync.Mutex
+	periodEnd    time.Time
+	requests     int
+	peerRequests map[string]int
 }
 
 func NewUserStorage() *UserStorage {
@@ -48,18 +55,44 @@ func (s *UserStorage) GetAll() []*entity.PendingUser {
 	return users
 }
 
-func (s *UserStorage) Add(username, addr string, extra ...string) error {
+func (s *UserStorage) AllowRequest(peer string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	if !now.Before(s.periodEnd) {
+		s.periodEnd = now.Add(time.Minute)
+		s.requests = 0
+		s.peerRequests = make(map[string]int)
+	}
+	if s.requests >= requestsPerMinute || s.peerRequests[peer] >= peerRequestsPerMinute {
+		return false
+	}
+	s.requests++
+	s.peerRequests[peer]++
+	return true
+}
+
+func (s *UserStorage) Add(username, addr, observedAddr, signPublic string) error {
+	if username == "" || len(username) > 128 || len(addr) > 128 || len(observedAddr) > 128 || len(signPublic) > 130 {
+		return fmt.Errorf("invalid registration fields")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.invalidate()
-
+	if len(s.users) >= maxPending {
+		return fmt.Errorf("registration queue full")
+	}
 	if _, ok := s.users[username]; ok {
 		return fmt.Errorf("user already pending")
 	}
-
-	signPublic := ""
-	if len(extra) > 0 {
-		signPublic = extra[0]
+	count := 0
+	for _, request := range s.users {
+		if request.ObservedAddr == observedAddr {
+			count++
+		}
+	}
+	if count >= maxPendingPerPeer {
+		return fmt.Errorf("too many pending registrations from this peer")
 	}
 
 	s.users[username] = &entity.PendingUser{
@@ -67,6 +100,7 @@ func (s *UserStorage) Add(username, addr string, extra ...string) error {
 		Name:           username,
 		Addr:           addr,
 		SignPublic:     signPublic,
+		ObservedAddr:   observedAddr,
 		CreatedAt:      time.Now(),
 	}
 
@@ -89,7 +123,7 @@ func (s *UserStorage) Pop(username string, registrationID ...string) (*entity.Us
 	delete(s.users, username)
 	return &entity.User{
 		Name:       user.Name,
-		Addr:       user.Addr,
+		Addr:       user.EnrollmentAddress(),
 		SignPublic: user.SignPublic,
 	}, nil
 }

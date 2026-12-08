@@ -18,6 +18,7 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -259,14 +260,24 @@ func handlerResponse(t *testing.T, h Handler, request string) string {
 	}
 	reader := bufio.NewReader(client)
 	var response strings.Builder
-	for {
+	readLine := func() string {
+		t.Helper()
 		line, err := reader.ReadString('\n')
 		if err != nil {
 			t.Fatal(err)
 		}
 		response.WriteString(line)
-		if line == "\n" {
+		return strings.TrimSuffix(line, "\n")
+	}
+	readLine()
+	for {
+		header := readLine()
+		if header == "" {
 			break
+		}
+		length, err := strconv.Atoi(header)
+		if err != nil || len(readLine()) != length {
+			t.Fatalf("invalid response field length %q", header)
 		}
 	}
 	client.Close()

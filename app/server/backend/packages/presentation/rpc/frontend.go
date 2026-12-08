@@ -5,7 +5,10 @@ package rpc
 import (
 	buildlog "bigbrother_server_backend/packages/common/log"
 	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -25,11 +28,6 @@ import (
 	"bigbrother_server_backend/packages/infrastructure/notification"
 	"bigbrother_server_backend/packages/infrastructure/pending"
 )
-
-type ServerStatus struct {
-	Connections []*connection.Connection
-	Uptime      time.Duration
-}
 
 type FrontendHandler struct {
 	releaseKey             func() (*rsa.PublicKey, error)
@@ -370,14 +368,31 @@ func (h *FrontendHandler) handle(conn net.Conn) {
 				filt)
 			writeTLVResponse(conn, status)
 
-		case "APPROVE":
-			if len(args) < 1 {
-				writeErrorTLV(conn, "Missing name")
+		case "GET_REPLACEMENT_TARGET":
+			if len(args) != 1 {
+				writeErrorTLV(conn, "expected existing device name")
 				continue
 			}
-			log.Info("Approving user \""+args[0]+"\"...", nil)
-			if _, err := h.ApproveUser(args[0], args[1:]...); err != nil {
-				log.Error("Approving user \""+args[0]+"\"", err.Error(), nil)
+			user, err := h.db.GetUserByName(args[0])
+			if err != nil {
+				writeErrorTLV(conn, "registered device not found")
+				continue
+			}
+			writeTLVResponse(conn, user.Name, user.Addr, keyFingerprint(user.SignPublic), enrollmentRevision(user))
+
+		case "APPROVE", "REPLACE_REGISTRATION":
+			var err error
+			switch {
+			case cmd == "APPROVE" && (len(args) == 1 || len(args) == 2):
+				_, err = h.ApproveUser(args[0], args[1:]...)
+			case cmd == "REPLACE_REGISTRATION" && len(args) == 3 && args[1] != "" && args[2] != "":
+				err = h.replaceRegistration(args[0], args[1], args[2])
+			default:
+				writeErrorTLV(conn, "invalid registration decision")
+				continue
+			}
+			if err != nil {
+				log.Error("Registration decision for "+args[0], err.Error(), nil)
 				writeErrorTLV(conn, err.Error())
 			} else {
 				// The token is NOT broadcast in the event — the client fetches it
@@ -386,7 +401,6 @@ func (h *FrontendHandler) handle(conn net.Conn) {
 					Type: notification.UserApproved,
 					Data: map[string]string{"name": args[0]},
 				})
-				log.Info("Approving user \""+args[0]+"\": OK", nil)
 				writeOK(conn)
 			}
 
@@ -524,16 +538,24 @@ func (h *FrontendHandler) handle(conn net.Conn) {
 
 		case "GET_PENDING":
 			var data []string
-			withIDs := len(args) == 1 && args[0] == "registration-ids"
+			withDetails := len(args) == 1 && args[0] == "identity-details"
+			withIDs := withDetails || (len(args) == 1 && args[0] == "registration-ids")
 			if withIDs {
-				data = append(data, "registration-ids")
+				data = append(data, args[0])
 			}
 			for _, user := range h.pendingUsers.GetAll() {
 				if withIDs {
-					data = append(data, user.Name, user.Addr, strconv.FormatInt(user.CreatedAt.Unix(), 10), user.RegistrationID)
+					address := user.EnrollmentAddress()
+					if withDetails {
+						address = user.Addr
+					}
+					data = append(data, user.Name, address, strconv.FormatInt(user.CreatedAt.Unix(), 10), user.RegistrationID)
+					if withDetails {
+						data = append(data, user.ObservedAddr, keyFingerprint(user.SignPublic))
+					}
 					continue
 				}
-				data = append(data, fmt.Sprintf("%s:%s:%d", user.Name, user.Addr, user.CreatedAt.Unix()))
+				data = append(data, fmt.Sprintf("%s:%s:%d", user.Name, user.EnrollmentAddress(), user.CreatedAt.Unix()))
 			}
 			writeTLVResponse(conn, data...)
 
@@ -912,11 +934,64 @@ func validateWhitelistEntries(entries []string) error {
 func (h *FrontendHandler) ApproveUser(name string, registrationID ...string) (string, error) {
 	token := issueToken()
 	if err := h.pendingUsers.Approve(name, func(registration entity.PendingUser) error {
-		return h.db.EnrollUser(registration, token)
+		if err := h.db.EnrollUser(registration, token); err != nil {
+			return err
+		}
+		logRegistrationDecision("Device enrollment approved", registration, "")
+		return nil
 	}, registrationID...); err != nil {
 		return "", err
 	}
 	return token, nil
+}
+
+func logRegistrationDecision(decision string, registration entity.PendingUser, previousKey string) {
+	log.Info(decision, map[string]any{
+		"name":                registration.Name,
+		"request_id":          registration.RegistrationID,
+		"reported_address":    registration.Addr,
+		"observed_address":    registration.ObservedAddr,
+		"key_sha256":          keyFingerprint(registration.SignPublic),
+		"previous_key_sha256": keyFingerprint(previousKey),
+	})
+}
+
+func keyFingerprint(key string) string {
+	raw, err := hex.DecodeString(key)
+	if err != nil || len(raw) != signPublicPointSize {
+		return ""
+	}
+	digest := sha256.Sum256(raw)
+	return fmt.Sprintf("%X", digest)
+}
+
+func enrollmentRevision(user *entity.User) string {
+	state, _ := json.Marshal([]string{user.Id, user.Name, user.Addr, user.Token, user.SignPublic})
+	return fmt.Sprintf("%x", sha256.Sum256(state))
+}
+
+func (h *FrontendHandler) replaceRegistration(name, registrationID, revision string) error {
+	token := issueToken()
+	return h.pendingUsers.Approve(name, func(registration entity.PendingUser) error {
+		previous, err := h.db.GetUserByName(name)
+		if err != nil {
+			return err
+		}
+		if enrollmentRevision(previous) != revision {
+			return errors.New("registered identity changed; review again")
+		}
+		if _, ok := parseP256Public(registration.SignPublic); !ok {
+			return errors.New("replacement requires a valid device key")
+		}
+		if err := h.db.ReplaceEnrollment(registration, token, *previous); err != nil {
+			return err
+		}
+		logRegistrationDecision("Device credentials replaced", registration, previous.SignPublic)
+		if session, err := h.connManager.GetConnection(name); err == nil && session.GetUser().Token != token {
+			h.connManager.DeleteSession(name, session.ID())
+		}
+		return nil
+	}, registrationID)
 }
 
 func (h *FrontendHandler) RejectUser(name string, registrationID ...string) error {

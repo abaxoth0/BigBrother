@@ -8,7 +8,7 @@ type User struct {
 	Addr        string
 	WhitelistID string
 	Token       string
-	SignPublic  string // Ed25519 public key (hex, 64 chars) set at approval
+	SignPublic  string // Uncompressed P-256 public point, hex encoded
 }
 
 type PendingUser struct {
@@ -16,5 +16,13 @@ type PendingUser struct {
 	Name           string
 	Addr           string
 	CreatedAt      time.Time
-	SignPublic     string // Ed25519 public key (hex) supplied at registration
+	SignPublic     string
+	ObservedAddr   string
+}
+
+func (user PendingUser) EnrollmentAddress() string {
+	if user.Addr != "" {
+		return user.Addr
+	}
+	return user.ObservedAddr
 }

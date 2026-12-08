@@ -3,6 +3,7 @@ package pending
 import (
 	"bigbrother_server_backend/packages/domain/entity"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -10,13 +11,13 @@ import (
 func TestPendingAddPop(t *testing.T) {
 	s := NewUserStorage()
 
-	if err := s.Add("alice", "1.2.3.4"); err != nil {
+	if err := s.Add("alice", "1.2.3.4", "1.2.3.4", ""); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
-	if err := s.Add("alice", "1.2.3.4"); err == nil {
+	if err := s.Add("alice", "1.2.3.4", "1.2.3.4", ""); err == nil {
 		t.Fatal("expected duplicate add to fail")
 	}
-	if err := s.Add("bob", "5.6.7.8"); err != nil {
+	if err := s.Add("bob", "5.6.7.8", "5.6.7.8", ""); err != nil {
 		t.Fatalf("Add bob: %v", err)
 	}
 
@@ -40,7 +41,7 @@ func TestPendingAddPop(t *testing.T) {
 func TestPendingExpiry(t *testing.T) {
 	s := NewUserStorage()
 
-	if err := s.Add("old", "1.1.1.1"); err != nil {
+	if err := s.Add("old", "1.1.1.1", "1.1.1.1", ""); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 
@@ -55,7 +56,7 @@ func TestPendingExpiry(t *testing.T) {
 
 func TestApprovalFailureRetainsExactRequest(t *testing.T) {
 	s := NewUserStorage()
-	if err := s.Add("alice", "addr", "original-key"); err != nil {
+	if err := s.Add("alice", "addr", "peer", "original-key"); err != nil {
 		t.Fatal(err)
 	}
 	writing := make(chan struct{})
@@ -75,7 +76,7 @@ func TestApprovalFailureRetainsExactRequest(t *testing.T) {
 	if _, err := s.Pop("alice"); err == nil {
 		t.Fatal("rejected during approval")
 	}
-	if err := s.Add("alice", "other", "other-key"); err == nil {
+	if err := s.Add("alice", "other", "peer", "other-key"); err == nil {
 		t.Fatal("replaced during approval")
 	}
 	close(release)
@@ -93,7 +94,48 @@ func TestApprovalFailureRetainsExactRequest(t *testing.T) {
 	if got := s.GetAll(); len(got) != 0 {
 		t.Fatalf("committed claim retained: %v", got)
 	}
-	if err := s.Add("alice", "other", "other-key"); err != nil {
+	if err := s.Add("alice", "other", "peer", "other-key"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEnrollmentBudgets(t *testing.T) {
+	store := NewUserStorage()
+	for i := range peerRequestsPerMinute {
+		if !store.AllowRequest("peer") {
+			t.Fatalf("request %d rejected", i)
+		}
+	}
+	if store.AllowRequest("peer") {
+		t.Fatal("peer exceeded request quota")
+	}
+	for i := peerRequestsPerMinute; i < requestsPerMinute; i++ {
+		if !store.AllowRequest(fmt.Sprint(i)) {
+			t.Fatal("independent peer denied early")
+		}
+	}
+	if store.AllowRequest("next") {
+		t.Fatal("global request quota exceeded")
+	}
+	store.periodEnd = time.Now().Add(-time.Second)
+	if !store.AllowRequest("peer") {
+		t.Fatal("quota failed to reset")
+	}
+
+	for i := range maxPendingPerPeer {
+		if err := store.Add(fmt.Sprint(i), "claimed", "peer", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Add("extra", "another claimed address", "peer", ""); err == nil {
+		t.Fatal("peer exceeded queue quota")
+	}
+	for i := maxPendingPerPeer; i < maxPending; i++ {
+		if err := store.Add(fmt.Sprint(i), "reported", fmt.Sprint(i), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Add("extra", "addr", "new-peer", ""); err == nil {
+		t.Fatal("global queue quota exceeded")
 	}
 }
