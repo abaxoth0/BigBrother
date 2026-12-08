@@ -81,12 +81,6 @@ bool DnsIsDnsPacket(const uint8_t* payload, size_t payload_len);
 DnsPacket DnsParse(const uint8_t* payload, size_t payload_len);
 
 /**
- * @brief Clean up a parsed DNS packet.
- * @param[in,out] packet Pointer to DnsPacket to free.
- */
-void DnsFree(DnsPacket* packet);
-
-/**
  * @brief Check if a (lowercased) domain matches a (lowercased) whitelist pattern.
  *
  * Supports exact match (e.g., "github.com"), wildcard suffix

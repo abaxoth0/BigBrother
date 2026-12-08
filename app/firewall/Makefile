@@ -13,9 +13,9 @@ COMMON_FLAGS = $(BB_VERSION_FLAGS) -Wall -Wno-format-truncation -mconsole \
 DEBUG_FLAGS = -DDEBUG -g3 -O0
 RELEASE_FLAGS = -DNDEBUG -O2
 
-LDFLAGS = -L$(CURDIR)/include/third-party/WinDivert-2.2.2-A/x64 -lWinDivert -lws2_32 -ladvapi32 -static
+LDFLAGS = -L$(CURDIR)/include/third-party/WinDivert-2.2.2-A/x64 -lWinDivert -liphlpapi -ldnsapi -lws2_32 -ladvapi32 -static
 
-t-units = src/firewall.c src/common.c src/dns.c src/allowlist.c src/ipc.c \
+t-units = src/firewall.c src/network_policy.c src/common.c src/dns.c src/allowlist.c src/ipc.c \
 	$(CURDIR)/../../lib/common/encoding/encoding.c \
 	$(CURDIR)/../../lib/common/log/log.c
 OBJECTS = $(addprefix build/$(BUILD_MODE)/,$(patsubst %.c,%.o,$(patsubst $(CURDIR)/../../lib/%,%,$(t-units))))

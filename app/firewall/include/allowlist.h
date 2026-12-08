@@ -111,7 +111,7 @@ void IpAllowlistCleanup(IpAllowlist* al);
 
 /**
  * @brief Cache a domain for an IPv4 address, refreshing an existing name case-insensitively.
- * Names are stored lowercase; ttl is in seconds and clamped to a minimum of 300.
+ * Names are stored lowercase; ttl is in seconds and clamped to a minimum of one.
  * Periodically removes expired entries before insertion.
  * @return 0 on success, -1 on invalid input or allocation failure.
  */
@@ -155,5 +155,8 @@ int WhitelistMatches(const Whitelist* wl, const char* domain, int port);
  */
 int WhitelistAllows(const Whitelist* wl, const Whitelist* bl, const IpAllowlist* al,
                     const IpAllowlist* blocked, uint32_t ip, int port, time_t now);
+
+/** @brief Match an actual request hostname and IP, or only port-scoped literal allows for direct traffic. */
+int WhitelistAllowsRequest(const Whitelist *wl, const Whitelist *bl, const char *host, uint32_t ip, int port);
 
 #endif

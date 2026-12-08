@@ -5,6 +5,7 @@
 
 #include "firewall.h"
 #include "resource.h"
+#include "service_identity.h"
 #include "ipc_daemon.h"
 #include "ipc_client.h"
 #include <cstring>
@@ -282,8 +283,10 @@ int FirewallModule::request(const char* command, const char** args, size_t count
     }
     output[0] = '\0';
     Handle pipe(CreateFileW(L"\\\\.\\pipe\\BigBrother.Firewall", GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                            OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr));
-    if (!pipe) {
+                            OPEN_EXISTING, FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr));
+    ULONG pid = 0;
+    if (!pipe || !GetNamedPipeServerProcessId(pipe.get(), &pid) || !pid ||
+        (pid != GetCurrentProcessId() && pid != bb_service_pid(L"BigBrother Firewall"))) {
         return -1;
     }
 
