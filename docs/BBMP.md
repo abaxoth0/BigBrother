@@ -112,6 +112,7 @@ preparation worker. See [client backend architecture](CLIENT-BACKEND.md).
 | INSTALL_CLIENT_UPDATE | approved update metadata JSON | none | Launch one backend-owned preparation worker in the requesting user's session |
 | GET_APPROVED_UPDATE | none | approved metadata JSON | Restricted to the worker launched by INSTALL_CLIENT_UPDATE |
 | `GET_CLIENT_UPDATE` | none | One JSON metadata value, or no data | Explicitly request the server update reference and release notes; never execute a shared file |
+| `GET_DEVICE_KEY_FINGERPRINT` | none | Public key SHA-256, or empty before key creation | Read the local uncompressed P-256 point fingerprint through the protected administrator pipe |
 | `GET_SAVED_SERVER_FINGERPRINT` | none | saved SHA-256 fingerprint, or empty if unset | Read the persisted pin locally without connecting to the server or changing trust |
 | `INSPECT_SERVER_CERTIFICATE` | none | address, port, saved pin, observed SHA-256 fingerprint | Inspect the configured server with TLS only; no credentials are sent and trust is unchanged |
 | `UPDATE_SERVER_FINGERPRINT` | address, port, original pin, verified fingerprint | none | Recheck the peer and saved endpoint/pin, then persist the verified replacement; reject stale inspections |
@@ -364,8 +365,10 @@ The client<->server TCP channel (:1984) is **TLS 1.2+**:
 
 - The server listener presents a self-signed EC certificate (generated on first run,
   stored under the data directory in `tls/`).
-- The client pins the server certificate's SHA-256 fingerprint (independently verified before application requests and
-  persisted in `config.ini` under `[server] fingerprint`).
+- An administrator verifies the server certificate SHA-256 through an independent
+  channel and saves the pin under `[server] fingerprint` in `config.ini`.
+  Normal connections and registration require that saved pin. Certificate inspection
+  can run before enrollment. Existing saved pins remain usable.
 - The client authenticates itself with a **per-user token** sent with every
   authenticated command (`CONNECT`, `DISCONNECT`, `REFRESH`, `GET_WHITELIST`,
   `SUBSCRIBE`). `REGISTER` stays open for onboarding.

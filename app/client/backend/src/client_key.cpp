@@ -5,6 +5,7 @@
 
 #include "../include/client_key.h"
 
+#include <mutex>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -21,6 +22,8 @@
 #define KEY_FILE_PRIVATE_LEN 32
 #define KEY_FILE_POINT_LEN 65
 #define KEY_FILE_TOTAL (KEY_FILE_PRIVATE_LEN + KEY_FILE_POINT_LEN)
+
+static std::mutex identity_mutex;
 
 /* In-memory RNG seeded from OS entropy, reused by keygen + sign. */
 static mbedtls_entropy_context g_ent;
@@ -48,8 +51,7 @@ static int rng_ready(void) {
  * @brief Write lowercase hex and a trailing NUL for n input bytes.
  * @pre out has room for `2 * n + 1` bytes.
  */
-static void hex_encode(const unsigned char* in, size_t n, char* out) {
-    static const char* digs = "0123456789abcdef";
+static void hex_encode(const unsigned char* in, size_t n, char* out, const char* digs = "0123456789abcdef") {
     for (size_t i = 0; i < n; i++) {
         out[i * 2] = digs[in[i] >> 4];
         out[i * 2 + 1] = digs[in[i] & 0x0F];
@@ -194,6 +196,7 @@ static int load_key(const char* path, mbedtls_pk_context* pk) {
 }
 
 int client_key_ensure(const char* path, mbedtls_pk_context* pk) {
+    std::lock_guard lock(identity_mutex);
     DWORD attributes = GetFileAttributesA(path);
     if (attributes != INVALID_FILE_ATTRIBUTES) {
         if (bb_file_acl(path, 0, 0) != 0) return -1;
@@ -203,18 +206,44 @@ int client_key_ensure(const char* path, mbedtls_pk_context* pk) {
     return generate_and_persist(path, pk);
 }
 
-int client_key_public_point_hex(const mbedtls_pk_context* pk, char* out, size_t cap) {
+/** @brief Export the SEC1 public point used in the registration request. */
+static int export_public_point(const mbedtls_pk_context* pk, unsigned char point[65]) {
     unsigned char der[256];
-    int dlen = mbedtls_pk_write_pubkey_der(pk, der, sizeof(der));
-    if (dlen < 65) return -1;
-    const unsigned char* point = der + sizeof(der) - 65;
-    if (cap < 131) return -1;
-    hex_encode(point, 65, out);
+    int length = mbedtls_pk_write_pubkey_der(pk, der, sizeof(der));
+    if (length < 65 || der[sizeof(der) - 65] != 4) return -1;
+    memcpy(point, der + sizeof(der) - 65, 65);
+    return 0;
+}
+
+int client_key_public_point_hex(const mbedtls_pk_context* pk, char* out, size_t cap) {
+    unsigned char point[65];
+    if (cap < 131 || export_public_point(pk, point) != 0) return -1;
+    hex_encode(point, sizeof(point), out);
+    return 0;
+}
+
+int client_key_read_fingerprint(const char* path, char out[65]) {
+    std::lock_guard lock(identity_mutex);
+    out[0] = '\0';
+    DWORD attributes = GetFileAttributesA(path);
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? 0 : -1;
+    }
+    if ((attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) return -1;
+    mbedtls_pk_context pk;
+    if (load_key(path, &pk) != 0) return -1;
+    unsigned char point[65], digest[32];
+    int result = export_public_point(&pk, point);
+    mbedtls_pk_free(&pk);
+    if (result != 0 || mbedtls_sha256(point, sizeof(point), digest, 0) != 0) return -1;
+    hex_encode(digest, sizeof(digest), out, "0123456789ABCDEF");
     return 0;
 }
 
 int client_key_sign(mbedtls_pk_context* pk, const unsigned char* msg,
                     size_t mlen, char* out, size_t cap) {
+    std::lock_guard lock(identity_mutex);
     if (rng_ready() != 0) return -1;
     unsigned char digest[32];
     mbedtls_sha256(msg, mlen, digest, 0);

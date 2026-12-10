@@ -1091,21 +1091,22 @@ static int tls_connect_socket(SOCKET sock, bb_tls_t* tls) {
 
 /**
  * @brief Return a borrowed, lazily initialized path to the persistent identity beside the executable.
- * @pre Callers serialize the first access to this static path buffer.
  */
 static const char* sig_key_path(void) {
-    static char p[MAX_PATH] = {};
-    if (p[0] == '\0') {
-        char exe[MAX_PATH];
+    static const std::string path = [] {
+        char exe[MAX_PATH] = {};
         get_exe_path(exe, sizeof(exe));
-        snprintf(p, sizeof(p), "%s\\client_sigkey.key", exe);
-    }
-    return p;
+        return std::string(exe) + "\\client_sigkey.key";
+    }();
+    return path.c_str();
+}
+
+int ReadDeviceKeyFingerprint(char out[65]) {
+    return client_key_read_fingerprint(sig_key_path(), out);
 }
 
 /**
  * @brief Load/create the identity and export its uncompressed P-256 public point as lowercase hex.
- * @pre Identity creation and shared RNG initialization are serialized by callers.
  * @return 0 on success, -1 on key/export failure or capacity below 131 bytes including NUL.
  */
 static int client_identity_pub_hex(char* out, size_t cap) {
@@ -1244,6 +1245,9 @@ int ServerGetUpdate(char* output, size_t size) {
 
 int ServerRegister(const char* name) {
     if (!name) return -1;
+    char pinned[65] = {}, normalized[65];
+    ini_get_string("server", "fingerprint", pinned, sizeof(pinned));
+    if (bb_normalize_fingerprint(pinned, normalized) != 0) return REGISTRATION_REQUIRES_SERVER_PIN;
 
     char local_ip[64] = {};
     GetLocalIp(GetServerIp(), local_ip, sizeof(local_ip));
@@ -1251,16 +1255,15 @@ int ServerRegister(const char* name) {
     // Client identity public key (ECDSA P-256 point, hex), bound server-side at
     // approval and later used to authorize automatic token delivery.
     char sigpub[160] = {};
-    client_identity_pub_hex(sigpub, sizeof(sigpub));
+    if (client_identity_pub_hex(sigpub, sizeof(sigpub)) != 0) return -1;
 
     const char* args[3] = {name, local_ip, sigpub};
-    size_t arg_count = local_ip[0] ? 3 : (sigpub[0] ? 2 : 1);
     char response[256];
     memset(response, 0, sizeof(response));
 
     DLOGF("ServerRegister: local_ip='%s', pub='%s', sending to server...", local_ip, sigpub);
 
-    int result = send_to_server_tlv("REGISTER", args, arg_count, response, sizeof(response));
+    int result = send_to_server_tlv("REGISTER", args, 3, response, sizeof(response));
 
     DLOGF("ServerRegister: send_to_server done, result=%d", result);
 

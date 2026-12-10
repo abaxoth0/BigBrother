@@ -836,26 +836,23 @@ public class IpcService : IDisposable
         }
     }
 
-    public async Task<bool> RegisterAsync(string username)
+    public async Task<RegistrationResult> RegisterAsync(string username)
     {
-        await _connectionLock.WaitAsync();
-        try
-        {
-            if (!await ConnectAsync()) return false;
-            try
-            {
-                var (status, _) = await SendCommandWithTimeoutAsync("REGISTER", ReadTimeoutMs, username);
-                return status == "OK";
-            }
-            finally
-            {
-                Disconnect();
-            }
-        }
-        finally
-        {
-            _connectionLock.Release();
-        }
+        var pin = await GetSavedServerFingerprintAsync();
+        if (pin == "") return RegistrationResult.PinRequired;
+        if (pin == null || pin.Length != 64 || !pin.All(char.IsAsciiHexDigit))
+            return RegistrationResult.PinUnavailable;
+        var (status, _, _) = await CertificateCommandAsync("REGISTER", username);
+        return status == "OK" ? RegistrationResult.Accepted : RegistrationResult.Failed;
+    }
+
+    public async Task<string?> GetDeviceKeyFingerprintAsync()
+    {
+        var (status, data, _) = await CertificateCommandAsync("GET_DEVICE_KEY_FINGERPRINT");
+        if (status != "OK" || data.Count != 1) return null;
+        string value = data[0];
+        if (value.Length == 0) return "";
+        return value.Length == 64 && value.All(char.IsAsciiHexDigit) ? value.ToUpperInvariant() : null;
     }
 
     public async Task<bool> ConnectToServerAsync(string username)
