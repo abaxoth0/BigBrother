@@ -9,9 +9,22 @@
 
 namespace client {
 
+/** @brief Wait briefly for the local backend to make its next command pipe available. */
+static Handle open_command_pipe() {
+    const ULONGLONG deadline = GetTickCount64() + 1000;
+    for (;;) {
+        Handle pipe(CreateFileW(L"\\\\.\\pipe\\BigBrother.Client.Backend", GENERIC_READ | GENERIC_WRITE, 0,
+                                nullptr, OPEN_EXISTING, 0, nullptr));
+        if (pipe) return pipe;
+        DWORD error = GetLastError();
+        if ((error != ERROR_PIPE_BUSY && error != ERROR_FILE_NOT_FOUND) || GetTickCount64() >= deadline)
+            return Handle{};
+        Sleep(10);
+    }
+}
+
 Reply SendBackendCommand(std::string_view command, Arguments arguments) {
-    Handle pipe(CreateFileW(L"\\\\.\\pipe\\BigBrother.Client.Backend", GENERIC_READ | GENERIC_WRITE, 0,
-                            nullptr, OPEN_EXISTING, 0, nullptr));
+    Handle pipe = open_command_pipe();
     if (!pipe) {
         return Reply::error("client backend is unavailable");
     }

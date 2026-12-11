@@ -921,10 +921,8 @@ DWORD WINAPI client_server_thread(LPVOID param) {
             });
         } else {
             CloseHandle(pipe);
+            Sleep(100);
         }
-
-        // Small sleep to prevent CPU spinning
-        Sleep(100);
     }
 
     if (have_sec) {
