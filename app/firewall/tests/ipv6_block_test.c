@@ -12,6 +12,7 @@ HANDLE g_ServiceStopEvent = NULL;
 SRWLOCK g_AllowlistLock = SRWLOCK_INIT;
 int g_FiltrationEnabled = 1;
 volatile LONG g_BlockIpv6 = 1;
+volatile LONG g_FilterEpoch = 0;
 
 static int load_result, resolutions;
 int LoadWhiteList(char* path) { (void)path; return load_result; }

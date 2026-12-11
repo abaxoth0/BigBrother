@@ -170,3 +170,15 @@ On an interactive Windows desktop it also checks copying selected history and li
 log rows, including recovery from a short clipboard lock and feedback for a persistent lock.
 
 UDP discovery uses the responding interface address and the advertised TCP port. If broadcasts are unavailable, enter the endpoint in the client server settings and verify the certificate using the normal trust workflow. The session supervisor closes monitor jobs for disconnected desktops and recreates them when their sessions become active again.
+
+
+## Direct web hostname inspection
+
+For qualification on a managed Windows client, an administrator can put `inspect_web_names=1` in the `[filtration]` section of the installed `config/config.ini` and restart the client and firewall services. The default is `0`. The client must have active network filtering. Offline tests also require an active fallback whitelist. Existing managed HTTPS proxy mode takes precedence.
+
+In this mode, an IPv4 hostname grant on TCP 443 requires the TLS ClientHello's visible SNI to match both the active rules and an unexpired DNS answer for the actual destination. TCP 80 applies the same check to the Host field of each supported HTTP/1 GET or HEAD request. The firewall holds incomplete headers before forwarding them. Eligible applications use their own sockets and TLS certificate verification. No browser extension or CA installation is required.
+
+- Hostname rules on UDP 443 deny HTTP/3. Clients that support TCP can retry there. TLS with ECH, an ECH GREASE extension, or missing SNI is denied. A browser using GREASE can therefore lose access to an allowed site even when the site uses ordinary TLS.
+- The firewall sees the TLS handshake once. An encrypted HTTP/2 connection can subsequently carry requests for a second hostname on the same certificate. This mode cannot enforce a per-request HTTPS allowlist on that connection. [RFC 9113 §9.1.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-9.1.1)
+- Unsupported plaintext requests, including bodies, upgrades and pipelined header blocks, are denied. IPv6 and outbound fragmented IPv4 packets are blocked while inspection and filtering are active. Other IPv4 ports use existing address rules. Use port-qualified website rules to restrict the intended service.
+- An explicit IP-and-port grant permits the endpoint, including applicable UDP traffic. Limit those grants to services where every hostname at that endpoint is acceptable. New web connections are needed after policy replacement or a filtering pause.

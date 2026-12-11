@@ -17,6 +17,7 @@ extern HANDLE g_ServiceStopEvent;
 extern SRWLOCK g_AllowlistLock;
 extern int g_FiltrationEnabled;
 extern volatile LONG g_BlockIpv6;
+extern volatile LONG g_FilterEpoch;
 
 /**
  * @brief Load a file into the active policy; NULL selects the configured default path.

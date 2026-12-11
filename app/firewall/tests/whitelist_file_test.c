@@ -57,6 +57,16 @@ int main(void) {
     assert(LoadWhiteList(path) == STATUS_OK);
     assert(!WhitelistAllows(&g_Whitelist, &g_Blacklist, &g_IpAllowlist, &g_IpBlocklist,
                             0x02020202, 443, time(NULL)));
+    write_policy(path, "example.com:443\nother.example:443\n!private.example:443\n");
+    assert(LoadWhiteList(path) == STATUS_OK);
+    assert(IpAllowlistAdd(&g_IpAllowlist, 0x02020202, "example.com", 90) == 0);
+    WebDestination dest = {0x02020202, 443, time(NULL)};
+    assert(allowed_web_name(NULL, &dest));
+    assert(allowed_web_name("example.com", &dest));
+    assert(!allowed_web_name("other.example", &dest));
+    assert(!allowed_web_name("private.example", &dest));
+    dest.now += 91;
+    assert(!allowed_web_name("example.com", &dest));
     write_policy(path, "");
     assert(LoadWhiteList(path) == STATUS_OK);
     assert(!g_Whitelist.count && !g_Blacklist.count && !g_IpAllowlist.count);

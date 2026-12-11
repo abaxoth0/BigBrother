@@ -156,6 +156,7 @@ static int parse_and_execute(HANDLE pipe, char* buffer, size_t size) {
             char* data = newline ? newline + 1 : buffer + strlen(buffer);
             int new_state = (data[0] == '1');
             AcquireSRWLockExclusive(&g_AllowlistLock);
+            if (g_FiltrationEnabled != new_state) InterlockedIncrement(&g_FilterEpoch);
             g_FiltrationEnabled = new_state;
             ReleaseSRWLockExclusive(&g_AllowlistLock);
             PreResolveWhitelist();
@@ -388,6 +389,7 @@ int IpcSetWhitelist(const char* data, size_t size) {
         WhitelistClear(&g_Blacklist);
         IpAllowlistClear(&g_IpAllowlist);
         IpAllowlistClear(&g_IpBlocklist);
+        InterlockedIncrement(&g_FilterEpoch);
         ReleaseSRWLockExclusive(&g_AllowlistLock);
         return 0;
     }
@@ -399,6 +401,7 @@ int IpcSetWhitelist(const char* data, size_t size) {
     }
     // Keep DNS associations while either policy still matches, so priority
     // changes take effect without waiting for another DNS lookup.
+    InterlockedIncrement(&g_FilterEpoch);
     IpAllowlistPurgeUnowned(&g_IpAllowlist, &g_Whitelist, &g_Blacklist);
     IpAllowlistPurgeUnowned(&g_IpBlocklist, &g_Blacklist, &g_Whitelist);
     ReleaseSRWLockExclusive(&g_AllowlistLock);

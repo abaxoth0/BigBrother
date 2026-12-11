@@ -20,6 +20,7 @@
 #include <ws2tcpip.h>
 #include <windns.h>
 #include "../include/network_policy.h"
+#include "../include/web_flow.h"
 #include "../include/common.h"
 #include "../include/allowlist.h"
 #include "../include/dns.h"
@@ -46,6 +47,7 @@ IpAllowlist g_IpBlocklist = {0};
 SRWLOCK g_AllowlistLock = SRWLOCK_INIT;
 volatile int g_FiltrationEnabled = 1;
 volatile LONG g_BlockIpv6 = 1;
+volatile LONG g_FilterEpoch = 0;
 
 StringView g_FilterExpr = {0};
 
@@ -236,6 +238,7 @@ int LoadWhiteList(char* path) {
     IpAllowlistPurgeUnowned(&g_IpAllowlist, &g_Whitelist, &g_Blacklist);
     IpAllowlistPurgeUnowned(&g_IpBlocklist, &g_Blacklist, &g_Whitelist);
 
+    InterlockedIncrement(&g_FilterEpoch);
     LOGF("[INFO] Loaded %zu whitelisted domains, %zu exception rules, and %zu IPs",
           g_Whitelist.count, g_Blacklist.count, g_IpAllowlist.count);
 
@@ -359,6 +362,25 @@ static bool dns_exchange(PendingDns *pending, const DnsPacket *dns, bool respons
     return true;
 }
 
+/** @brief Destination and lookup time for an inspected connection. */
+typedef struct {
+    uint32_t ip;
+    int port;
+    time_t now;
+} WebDestination;
+
+/** @brief Check the claimed name against both the current rules and the destination's unexpired DNS answers. */
+static bool allowed_web_name(const char *name, void *context) {
+    const WebDestination *dest = context;
+    const AllowedIp *entry = IpAllowlistLookup(&g_IpAllowlist, dest->ip, dest->now);
+    for (const CachedDomain *d = entry ? entry->domains : NULL; d; d = d->next) {
+        if (d->expires > dest->now && (!name || !_stricmp(name, d->domain)) &&
+            WhitelistAllowsRequest(&g_Whitelist, &g_Blacklist, d->domain, dest->ip, dest->port))
+            return true;
+    }
+    return false;
+}
+
 #define WINDIVERT_FILTER "ip or ipv6"
 #define PACKET_QUEUE_TIMEOUT 500 // ms
 
@@ -410,7 +432,12 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
     UINT payload_len = 0;
 
     PendingDns *pending = calloc(512, sizeof(*pending));
-    if (!pending) {
+    bool inspect_web = GetPrivateProfileIntA("filtration", "inspect_web_names", 0, g_ConfigPath) != 0;
+    WebFlows *web_flows = inspect_web ? WebFlowsCreate() : NULL;
+    LONG web_epoch = InterlockedCompareExchange(&g_FilterEpoch, 0, 0);
+    if (!pending || (inspect_web && !web_flows)) {
+        free(pending);
+        WebFlowsDestroy(web_flows);
         CloseHandle(recv_event);
         WinDivertClose(handle);
         free(packet);
@@ -480,11 +507,14 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
         if (addr.IPv6) {
             // IPv6 passes without whitelist checks when the client opts out.
             if (!g_FiltrationEnabled || !addr.Outbound ||
-                (!network.managed_web && !InterlockedCompareExchange(&g_BlockIpv6, 0, 0))) {
+                (!network.managed_web && !inspect_web && !InterlockedCompareExchange(&g_BlockIpv6, 0, 0))) {
                 SendPacket(handle, packet, recv_len, &addr);
             }
             continue;
         }
+
+        if (inspect_web && addr.Outbound && g_FiltrationEnabled && ip_hdr &&
+            (WINDIVERT_IPHDR_GET_MF(ip_hdr) || WINDIVERT_IPHDR_GET_FRAGOFF(ip_hdr))) continue;
 
         if (!ok || ip_hdr == NULL) {
             if (!g_FiltrationEnabled || !addr.Outbound) SendPacket(handle, packet, recv_len, &addr);
@@ -507,6 +537,10 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
         uint32_t src_ip = ntohl(ip_hdr->SrcAddr), dest_ip = ntohl(ip_hdr->DstAddr);
         uint16_t sport = udp_hdr ? ntohs(udp_hdr->SrcPort) : tcp_hdr ? ntohs(tcp_hdr->SrcPort) : 0;
         uint16_t dport = udp_hdr ? ntohs(udp_hdr->DstPort) : tcp_hdr ? ntohs(tcp_hdr->DstPort) : 0;
+        if (web_flows && !addr.Outbound && tcp_hdr && tcp_hdr->Ack && sport == 443) {
+            WebTuple outbound = {dest_ip, src_ip, addr.Network.IfIdx, dport, sport};
+            WebFlowAcknowledge(web_flows, outbound, ntohl(tcp_hdr->AckNum), GetTickCount64());
+        }
         bool opening = tcp_hdr && tcp_hdr->Syn && !tcp_hdr->Ack;
         if (opening) NetworkNewFlow(&network, src_ip, dest_ip, sport, dport);
         bool dns_out = (udp_hdr || tcp_hdr) && addr.Outbound && dport == 53 &&
@@ -622,9 +656,28 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
             int port = tcp_hdr || udp_hdr ? (int)dport : RULE_NO_PORT;
             time_t now = time(NULL);
             AcquireSRWLockShared(&g_AllowlistLock);
-            int allowed = network.managed_web ?
-                (port != 80 && port != 443 && WhitelistAllowsRequest(&g_Whitelist, &g_Blacklist, NULL, dest_ip, port)) :
-                WhitelistAllows(&g_Whitelist, &g_Blacklist, &g_IpAllowlist, &g_IpBlocklist, dest_ip, port, now);
+            int allowed;
+            if (network.managed_web) {
+                allowed = port != 80 && port != 443 &&
+                    WhitelistAllowsRequest(&g_Whitelist, &g_Blacklist, NULL, dest_ip, port);
+            } else if (inspect_web && (port == 80 || port == 443)) {
+                LONG epoch = InterlockedCompareExchange(&g_FilterEpoch, 0, 0);
+                if (epoch != web_epoch) {
+                    WebFlowsReset(web_flows);
+                    web_epoch = epoch;
+                }
+                /* Explicit IP-and-port grants retain endpoint semantics. */
+                allowed = WhitelistAllowsRequest(&g_Whitelist, &g_Blacklist, NULL, dest_ip, port) &&
+                    WhitelistAllows(&g_Whitelist, &g_Blacklist, &g_IpAllowlist, &g_IpBlocklist, dest_ip, port, now);
+                if (!allowed && tcp_hdr) {
+                    WebTuple tuple = {src_ip, dest_ip, addr.Network.IfIdx, sport, dport};
+                    WebDestination dest = {dest_ip, port, now};
+                    allowed = WebFlowAccept(web_flows, tuple, tcp_hdr, payload_ptr, payload_len, packet,
+                                            recv_len, &addr, allowed_web_name, &dest, SendPacket, handle, GetTickCount64());
+                }
+            } else {
+                allowed = WhitelistAllows(&g_Whitelist, &g_Blacklist, &g_IpAllowlist, &g_IpBlocklist, dest_ip, port, now);
+            }
             if (!allowed) {
                 const char* learned = IpAllowlistGetDomain(&g_IpAllowlist, dest_ip);
                 if (learned) strncpy(domain_buf, learned, sizeof(domain_buf) - 1);
@@ -659,6 +712,7 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
         SendPacket(handle, packet, recv_len, &addr);
     }
 
+    WebFlowsDestroy(web_flows);
     NetworkPolicyClose(&network);
     free(pending);
     CloseHandle(recv_event);
