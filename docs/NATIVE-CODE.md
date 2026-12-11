@@ -115,3 +115,13 @@ The Python runner executes the backend, firewall and live TLS suites on Windows
 or Wine. The lifecycle fixture requires an isolated Wine prefix. Run
 `app/notifications/build/tests.exe` separately on Windows or with Wine; native Windows
 is needed to verify actual toast delivery and driver-backed packet interception.
+
+### Firewall website identity
+
+The parser in `app/firewall/src/web_identity.c` accepts up to 16 KiB of ordered TCP stream data. Its caller supplies the bytes from the start of the handshake or HTTP request on every call. `WEB_IDENTITY_MORE` means the caller should retain the prefix and wait. Only `WEB_IDENTITY_FOUND` supplies an authority to check against the active hostname, destination address and port rules.
+
+For TLS, the parser reassembles ClientHello bytes across records and reads the entire extensions vector before returning the clear SNI. A missing SNI or an encrypted_client_hello extension, including a GREASE value, leaves the identity unknown. SNI describes the initial connection. An encrypted request for another origin on the same connection is outside its visibility. [TLS handshake](https://www.rfc-editor.org/rfc/rfc8446#section-4.1.2) · [Server name indication](https://www.rfc-editor.org/rfc/rfc6066#section-3) · [TLS extension registry](https://www.iana.org/assignments/tls-extensiontype-values/tls-extensiontype-values.xhtml)
+
+For HTTP/1, the parser recognizes individual origin-form GET and HEAD requests with one Host header. An explicit Host port must match the TCP destination. Body framing, protocol upgrades, extra bytes after the headers and other request methods have no hostname grant. Each subsequent cleartext request needs another decision. QUIC uses UDP and has no input path in this parser. [HTTP/1.1 request syntax](https://www.rfc-editor.org/rfc/rfc9112#section-3)
+
+The firewall test-build target produces `web_identity_test.exe`. The backend regression runner includes it alongside the other firewall tests.

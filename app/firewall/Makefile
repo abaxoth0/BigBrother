@@ -58,6 +58,7 @@ clean:
 # Run build/*_test.exe on Windows (or with Wine on Linux).
 test-build:
 	mkdir -p build
+	$(CC) $(COMMON_FLAGS) $(DEBUG_FLAGS) -o build/web_identity_test.exe tests/web_identity_test.c src/web_identity.c -static
 	$(CC) $(COMMON_FLAGS) $(DEBUG_FLAGS) -o build/allowlist_test.exe tests/allowlist_test.c src/allowlist.c src/dns.c src/common.c -lws2_32 -static
 	$(CC) $(COMMON_FLAGS) $(DEBUG_FLAGS) -o build/ipv6_block_test.exe tests/ipv6_block_test.c src/allowlist.c src/dns.c src/common.c $(CURDIR)/../../lib/common/encoding/encoding.c -lws2_32 -ladvapi32 -static
 	$(CC) $(COMMON_FLAGS) $(DEBUG_FLAGS) -o build/whitelist_file_test.exe tests/whitelist_file_test.c $(filter-out src/firewall.c,$(t-units)) $(LDFLAGS)
