@@ -64,8 +64,17 @@ func TestClientPolicySubscriptionAndDetails(t *testing.T) {
 	defer client.Close()
 	done := make(chan struct{})
 	go func() { backend.handle(server); close(done) }()
-	client.SetDeadline(time.Now().Add(5 * time.Second))
-	fmt.Fprint(client, "SUBSCRIBE\n3\neve\n5\ntoken\n\n")
+	send := func(message string) {
+		t.Helper()
+		if err := client.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fmt.Fprintln(client, message); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client.SetReadDeadline(time.Now().Add(5 * time.Second))
+	send("SUBSCRIBE\n3\neve\n5\ntoken\n")
 	reader := bufio.NewReader(client)
 	if status, _ := reader.ReadString('\n'); status != "OK\n" {
 		t.Fatalf("subscribe: %q", status)
@@ -73,7 +82,7 @@ func TestClientPolicySubscriptionAndDetails(t *testing.T) {
 	reader.ReadString('\n')
 	revision := whitelistapplication.Revision(nil)
 	policy := fmt.Sprintf(`POLICY {"whitelistRevision":%q,"filtrationEnabled":true,"blockIpv6":false,"canSetIpv6Block":true}`, revision)
-	fmt.Fprintln(client, policy)
+	send(policy)
 	deadline := time.Now().Add(time.Second)
 	for manager.GetAllConnections()[0].Policy == nil && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
@@ -90,12 +99,23 @@ func TestClientPolicySubscriptionAndDetails(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("policy report did not notify the frontend")
 	}
-	beforeRepeated := manager.GetAllConnections()[0].LastActivity
-	fmt.Fprintln(client, policy)
-	deadline = time.Now().Add(time.Second)
-	for !manager.GetAllConnections()[0].LastActivity.After(beforeRepeated) && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	sendAndCheckActivity := func(message string) {
+		t.Helper()
+		before := manager.GetAllConnections()[0].LastActivity
+		// Two updates can share one Windows clock tick. Send when the clock can distinguish them.
+		for !time.Now().After(before) {
+			time.Sleep(time.Millisecond)
+		}
+		send(message)
+		until := time.Now().Add(time.Second)
+		for !manager.GetAllConnections()[0].LastActivity.After(before) {
+			if time.Now().After(until) {
+				t.Fatal("subscription message did not advance activity")
+			}
+			time.Sleep(time.Millisecond)
+		}
 	}
+	sendAndCheckActivity(policy)
 	select {
 	case <-changes:
 		t.Fatal("unchanged policy emitted a change event")
@@ -131,7 +151,7 @@ func TestClientPolicySubscriptionAndDetails(t *testing.T) {
 	}
 	revision = "a0f458ff7ae9f5978d2beb0a07253af0bd3ccd28dbe30e11adc08fc86f6c05e9"
 	policy = fmt.Sprintf(`POLICY {"whitelistRevision":%q,"filtrationEnabled":true,"blockIpv6":false}`, revision)
-	fmt.Fprintln(client, policy)
+	send(policy)
 	deadline = time.Now().Add(time.Second)
 	for manager.GetAllConnections()[0].Policy.WhitelistRevision != revision && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
@@ -143,17 +163,12 @@ func TestClientPolicySubscriptionAndDetails(t *testing.T) {
 		`POLICY {}`, `POLICY {"whitelistRevision":"bad","filtrationEnabled":false,"blockIpv6":true}`,
 		`POLICY {"whitelistRevision":"","filtrationEnabled":"bad","blockIpv6":true}`, `POLICY {`,
 	} {
-		before := manager.GetAllConnections()[0].LastActivity
-		fmt.Fprintln(client, invalid+"\nK")
-		deadline = time.Now().Add(time.Second)
-		for !manager.GetAllConnections()[0].LastActivity.After(before) && time.Now().Before(deadline) {
-			time.Sleep(time.Millisecond)
-		}
+		sendAndCheckActivity(invalid + "\nK")
 		if manager.GetAllConnections()[0].Policy.WhitelistRevision != revision {
 			t.Fatalf("invalid report replaced policy: %s", invalid)
 		}
 	}
-	fmt.Fprintln(client, `POLICY {"whitelistRevision":"","filtrationEnabled":false,"blockIpv6":true}`)
+	send(`POLICY {"whitelistRevision":"","filtrationEnabled":false,"blockIpv6":true}`)
 	deadline = time.Now().Add(time.Second)
 	for manager.GetAllConnections()[0].Policy.WhitelistRevision != "" && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
@@ -161,19 +176,11 @@ func TestClientPolicySubscriptionAndDetails(t *testing.T) {
 	if unavailable := readDetails(); unavailable["whitelistCurrent"] != nil {
 		t.Fatalf("unavailable firewall reported current: %v", unavailable)
 	}
-	before := manager.GetAllConnections()[0].LastActivity
-	fmt.Fprintln(client, "K")
-	deadline = time.Now().Add(time.Second)
-	for !manager.GetAllConnections()[0].LastActivity.After(before) && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if !manager.GetAllConnections()[0].LastActivity.After(before) {
-		t.Fatal("heartbeat did not advance activity")
-	}
+	sendAndCheckActivity("K")
 	if err := db.SetUserToken("eve", "rotated"); err != nil {
 		t.Fatal(err)
 	}
-	fmt.Fprintln(client, policy)
+	send(policy)
 	select {
 	case <-done:
 	case <-time.After(time.Second):
