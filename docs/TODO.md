@@ -1,3 +1,9 @@
+## Highest priority
+
+**Preserve website allowlist boundaries on shared IP addresses.** Direct filtering can grant access to an address after an allowed hostname resolves to it. An unrelated site on the same address and port can then inherit that access. This is the first filtering improvement to investigate. Existing releases can proceed while it is being qualified.
+
+The acceptance case is two hostnames on one address and certificate. A standard user can reach the allowed site, while requests to the excluded site, including subresources of an allowed page, never reach the origin. Check HTTP/2 connection reuse, HTTP/3, Encrypted Client Hello, and a policy change on an open connection. Qualify standalone application access separately so an exception for one program cannot grant the same endpoint to every program.
+
 ## Existing issues
 
 ## Feature ideas
