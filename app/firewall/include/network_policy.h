@@ -48,6 +48,10 @@ bool NetworkBootstrap(const NetworkPolicy* policy, ULONG iface, bool loopback, u
 void NetworkNewFlow(NetworkPolicy* policy, uint32_t src, uint32_t dst, unsigned sport, unsigned dport);
 /** @brief Check the owner of the listening TCP socket before the accepted connection is visible. */
 bool NetworkServiceListening(const ServiceIdentity* service, uint32_t ip, unsigned port, bool allow_wildcard);
+/** @brief Match both ends of a 127.0.0.1 TCP socket pair to the same PID in one fresh OS snapshot.
+ * For an empty handshake packet, port is the initiating endpoint and peer the destination listener.
+ */
+bool NetworkLocalSocketPair(unsigned port, unsigned peer, bool handshake);
 /** @brief Check a TCP connection against the OS endpoint owner and the expected SCM service. */
 bool NetworkServiceFlow(NetworkPolicy* policy, uint32_t src, uint32_t dst, unsigned sport, unsigned dport,
                         const ServiceIdentity* service, bool closing);

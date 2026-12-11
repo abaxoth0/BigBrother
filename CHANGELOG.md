@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Client Setup can pause or continue network filtering offline and can install a managed HTTPS proxy for per-site enforcement. The proxy verifies upstream TLS certificates, and Setup removes its local trust and browser settings on disable or uninstall.
 - First enrollment requires an independently verified server certificate. Client update publication and execution verify a release signature using a separately provisioned machine public key.
+- Windows applications such as curl can use a private loopback socket pair while filtering is active. The firewall checks both endpoint owners.
 - The client retries an unacknowledged empty firewall policy. Full Client Setup cleans up matching orphaned legacy uninstall entries.
 
 ### Added
