@@ -243,6 +243,42 @@ bool NetworkServiceListening(const ServiceIdentity* service, uint32_t ip, unsign
     return found;
 }
 
+bool NetworkLocalSocketPair(unsigned port, unsigned peer, bool handshake) {
+    if (!port || !peer || port == peer) return false;
+    MIB_TCPTABLE_OWNER_PID* table = tcp_table(TCP_TABLE_OWNER_PID_ALL);
+    if (!table) return false;
+    DWORD local_pid = 0, peer_pid = 0, listener_pid = 0;
+    bool unique_listener = true;
+    const DWORD loopback = htonl(INADDR_LOOPBACK);
+    for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+        const MIB_TCPROW_OWNER_PID* row = &table->table[i];
+        unsigned local_port = ntohs((u_short)row->dwLocalPort);
+        if (handshake && row->dwState == MIB_TCP_STATE_LISTEN && local_port == peer &&
+            (!row->dwLocalAddr || row->dwLocalAddr == loopback)) {
+            if (row->dwLocalAddr != loopback || !row->dwOwningPid ||
+                (listener_pid && listener_pid != row->dwOwningPid)) unique_listener = false;
+            listener_pid = row->dwOwningPid;
+        }
+        if (row->dwLocalAddr != loopback || row->dwRemoteAddr != loopback ||
+            row->dwState < MIB_TCP_STATE_SYN_SENT ||
+            row->dwState > (handshake ? MIB_TCP_STATE_ESTAB : MIB_TCP_STATE_LAST_ACK)) continue;
+        unsigned remote_port = ntohs((u_short)row->dwRemotePort);
+        DWORD* owner;
+        if (local_port == port && remote_port == peer) owner = &local_pid;
+        else if (local_port == peer && remote_port == port) owner = &peer_pid;
+        else continue;
+        if (!row->dwOwningPid || (*owner && *owner != row->dwOwningPid)) {
+            free(table);
+            return false;
+        }
+        *owner = row->dwOwningPid;
+    }
+    free(table);
+    if (handshake && (!unique_listener || (listener_pid && listener_pid != local_pid))) return false;
+    if (!peer_pid && handshake) peer_pid = listener_pid;
+    return local_pid && local_pid == peer_pid;
+}
+
 bool NetworkServiceFlow(NetworkPolicy* policy, uint32_t src, uint32_t dst, unsigned sport, unsigned dport,
                         const ServiceIdentity* service, bool closing) {
     if (!service->process || WaitForSingleObject(service->process, 0) != WAIT_TIMEOUT) {

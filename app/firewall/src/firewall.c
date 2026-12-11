@@ -635,6 +635,11 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
                 allowed = NetworkServiceFlow(&network, src_ip, dest_ip, sport, dport, &network.server_service, closing);
             if (!allowed && network.managed_web && tcp_hdr)
                 allowed = NetworkServiceFlow(&network, src_ip, dest_ip, sport, dport, &network.proxy, closing);
+            if (!allowed && tcp_hdr && addr.Loopback && src_ip == INADDR_LOOPBACK && dest_ip == INADDR_LOOPBACK) {
+                bool reply = tcp_hdr->Syn && tcp_hdr->Ack;
+                allowed = NetworkLocalSocketPair(reply ? dport : sport, reply ? sport : dport,
+                                                 tcp_hdr->Syn && !payload_len);
+            }
             if (!allowed) {
                 // Format the destination only when actually logging a block,
                 // and throttle per-destination to avoid log-lock saturation.

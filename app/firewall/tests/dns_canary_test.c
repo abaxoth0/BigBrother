@@ -200,6 +200,51 @@ static void check_response(uint16_t type, uint16_t query_flags, int edns, int fa
     assert(parsed.question.type == type && parsed.question.qclass == 1);
 }
 
+static int peer_process(unsigned port) {
+    WSADATA wsa;
+    assert(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+    SOCKET client = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons((u_short)port),
+                               .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    DWORD timeout = 10000;
+    assert(setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout, sizeof(timeout)) == 0);
+    assert(connect(client, (const struct sockaddr*)&addr, sizeof(addr)) == 0);
+    char done;
+    assert(recv(client, &done, 1, 0) == 1);
+    closesocket(client);
+    WSACleanup();
+    return 0;
+}
+
+static void check_cross_process_pair(SOCKET listener, unsigned port) {
+    char exe[MAX_PATH], args[MAX_PATH + 32];
+    assert(GetModuleFileNameA(NULL, exe, sizeof(exe)));
+    snprintf(args, sizeof(args), "\"%s\" --peer %u", exe, port);
+    STARTUPINFOA startup = {.cb = sizeof(startup)};
+    PROCESS_INFORMATION child;
+    assert(CreateProcessA(exe, args, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &child));
+    fd_set readers;
+    FD_ZERO(&readers);
+    FD_SET(listener, &readers);
+    struct timeval timeout = {10, 0};
+    assert(select(0, &readers, NULL, NULL, &timeout) == 1);
+    struct sockaddr_in addr;
+    int size = sizeof(addr);
+    SOCKET conn = accept(listener, (struct sockaddr*)&addr, &size);
+    assert(conn != INVALID_SOCKET);
+    unsigned peer = ntohs(addr.sin_port);
+    assert(!NetworkLocalSocketPair(peer, port, true));
+    assert(!NetworkLocalSocketPair(peer, port, false));
+    assert(!NetworkLocalSocketPair(port, peer, false));
+    assert(send(conn, "x", 1, 0) == 1);
+    closesocket(conn);
+    assert(WaitForSingleObject(child.hProcess, 10000) == WAIT_OBJECT_0);
+    DWORD code;
+    assert(GetExitCodeProcess(child.hProcess, &code) && code == 0);
+    CloseHandle(child.hProcess);
+    CloseHandle(child.hThread);
+}
+
 static void socket_owner_test(void) {
     WSADATA wsa;
     assert(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
@@ -223,6 +268,11 @@ static void socket_owner_test(void) {
     assert(!NetworkServiceFlow(&policy, INADDR_LOOPBACK, INADDR_LOOPBACK, port, server_port, &absent, false));
     NetworkNewFlow(&policy, INADDR_LOOPBACK, INADDR_LOOPBACK, port, server_port);
     assert(NetworkServiceFlow(&policy, INADDR_LOOPBACK, INADDR_LOOPBACK, server_port, port, &owner, false));
+    assert(NetworkLocalSocketPair(port, server_port, true));
+    assert(NetworkLocalSocketPair(port, server_port, false));
+    assert(NetworkLocalSocketPair(server_port, port, false));
+    assert(!NetworkLocalSocketPair(0, server_port, true));
+    check_cross_process_pair(listener, server_port);
     closesocket(accepted);
     closesocket(client);
     closesocket(listener);
@@ -303,7 +353,8 @@ static void policy_tests(void) {
     IpAllowlistFree(&g_IpAllowlist);
 }
 
-int main(void) {
+int main(int argc, char** argv) {
+    if (argc == 3 && !strcmp(argv[1], "--peer")) return peer_process((unsigned)atoi(argv[2]));
     socket_owner_test();
     policy_tests();
     HANDLE ready = CreateEvent(NULL, TRUE, FALSE, NULL);
