@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The network map formats its zoom percentage using the Windows regional settings.
+- Copying selected log rows retries briefly when the Windows clipboard is busy.
 
 - Ordinary device approval rejects registered names and addresses. Administrators can review the observed peer and key fingerprint and explicitly replace a same-name device. Enrollment now has per-peer and global quotas, and public health responses omit the client inventory.
 - Firewall confines network bootstrap to configured peers, validates DNS answers, and uses the Windows DNS cache when applying exact-name rules. Managed web filtering checks the requested hostname and permits upstream web connections from the proxy service.

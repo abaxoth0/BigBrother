@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 
 namespace frontend.Services;
 
@@ -19,7 +20,10 @@ public static class LogSelectionCopy
                 listBox.Items.Cast<T>().Where(selected.Contains).Select(format));
             try
             {
-                Clipboard.SetText(text);
+                if (PresentationSource.FromVisual(listBox) is HwndSource source)
+                    LogClipboard.WriteText(source.Handle, text);
+                else
+                    Clipboard.SetText(text);
             }
             catch (ExternalException)
             {
