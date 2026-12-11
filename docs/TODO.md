@@ -4,6 +4,8 @@
 
 The acceptance case is two hostnames on one address and certificate. A standard user can reach the allowed site, while requests to the excluded site, including subresources of an allowed page, never reach the origin. Check HTTP/2 connection reuse, HTTP/3, Encrypted Client Hello, and a policy change on an open connection. Qualify standalone application access separately so an exception for one program cannot grant the same endpoint to every program.
 
+A [Windows 10 proof of concept](qualification/shared-ip-web.md) passed for Edge and Chrome. Managed deployment and policy synchronization remain open.
+
 ## Existing issues
 
 ## Feature ideas
