@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The roadmap now prioritizes accurate website allowlisting on shared IP addresses.
+- The roadmap now prioritizes accurate website allowlisting on shared IP addresses. Windows qualification covers per-application access to a shared endpoint.
 
 - The BigBrother Client service now coordinates client applications, handles the server connection and routes frontend and command-line requests. Each backend service start or restart starts the firewall, including while offline. The firewall stops if the backend stops or crashes. The frontend stays available for service controls.
 - A 2.2.0 client using an older single-package 3.0.0 publication requires full Client Setup to add the process monitor and migrate services. The routed publication offers the compatible 2.2.1 bridge before Setup instead.
