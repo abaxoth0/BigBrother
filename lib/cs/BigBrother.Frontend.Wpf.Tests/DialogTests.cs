@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -10,6 +12,23 @@ using frontend;
 
 internal static partial class Program
 {
+    private static string ReadClipboardText()
+    {
+        const int clipboardBusy = unchecked((int)0x800401D0);
+        var timeout = Stopwatch.StartNew();
+        do
+        {
+            try
+            {
+                string text = Clipboard.GetText();
+                if (text.Length != 0) return text;
+            }
+            catch (ExternalException error) when (error.ErrorCode == clipboardBusy) { }
+            Thread.Sleep(20);
+        } while (timeout.Elapsed < TimeSpan.FromSeconds(1));
+        return string.Empty;
+    }
+
     private static IEnumerable<T> DialogChildren<T>(DependencyObject parent) where T : DependencyObject
     {
         for (int index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
@@ -131,7 +150,7 @@ internal static partial class Program
                 }
                 text.Select(0, 10);
                 text.Copy();
-                Check(Clipboard.GetText() == longText[..10], "Message contents must support copying tokens and errors");
+                Check(ReadClipboardText() == longText[..10], "Message contents must support copying tokens and errors");
             });
             MessageDialog.Show(longText, "Длинное сообщение", MessageBoxButton.OK, MessageBoxImage.Warning);
             CheckDialogCallback();

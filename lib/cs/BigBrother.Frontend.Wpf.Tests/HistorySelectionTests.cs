@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -63,8 +65,8 @@ internal static partial class Program
             list.SelectedItems.Add(list.Items[2]);
             list.SelectedItems.Add(list.Items[0]);
             ApplicationCommands.Copy.Execute(null, list);
-            Check(Clipboard.GetText() == $"[{time}] [Firewall] [Info] first entry{Environment.NewLine}[{time}] [Firewall] [Info] last entry",
-                "Copy must preserve file order and include timestamps, source and level");
+            string expectedSelection = $"[{time}] [Firewall] [Info] first entry{Environment.NewLine}[{time}] [Firewall] [Info] last entry";
+            CheckHistoryClipboard(expectedSelection, null, history);
             ApplicationCommands.SelectAll.Execute(null, list);
             Check(list.SelectedItems.Count == 3, "Select All must select every displayed entry");
             history.SearchText = "middle";
@@ -72,17 +74,29 @@ internal static partial class Program
             ApplicationCommands.SelectAll.Execute(null, list);
             var copyMenu = (MenuItem)list.ContextMenu.Items[0];
             ((RoutedCommand)copyMenu.Command).Execute(copyMenu.CommandParameter, copyMenu.CommandTarget);
-            Check(Clipboard.GetText() == $"[{time}] [Firewall] [Info] middle entry", "Context-menu copy must include only selected filtered records");
+            string expectedFirewall = $"[{time}] [Firewall] [Info] middle entry";
+            CheckHistoryClipboard(expectedFirewall, expectedSelection, history);
             tabs.SelectedIndex = 1;
             window.UpdateLayout();
             var client = (ListBox)((TabItem)tabs.Items[1]).Content;
+            Check(ReferenceEquals(tabs.SelectedContent, client) && client.Items.Count == 1,
+                "The Client tab must display one filtered record");
             ApplicationCommands.SelectAll.Execute(null, client);
-            ApplicationCommands.Copy.Execute(null, client);
-            Check(Clipboard.GetText() == $"[{time}] [Client] [Info] middle entry", "Copy must use the selected tab's source");
+            Check(client.SelectedItems.Count == 1 && ApplicationCommands.Copy.CanExecute(null, client),
+                "The filtered Client record must be selected and copyable");
+            var elapsed = WhileClipboardBusy(() => ApplicationCommands.Copy.Execute(null, client), TimeSpan.FromSeconds(5));
+            Check(elapsed < TimeSpan.FromSeconds(3.5), $"A busy clipboard stalled Copy for {elapsed.TotalSeconds:F2}s");
+            Check(history.StatusText == "Не удалось скопировать записи. Повторите попытку.",
+                "Persistent clipboard contention must report a copy failure");
+            var recovered = WhileClipboardBusy(() => ApplicationCommands.Copy.Execute(null, client), TimeSpan.FromMilliseconds(1450));
+            Console.WriteLine($"Clipboard contention: persistent lock reported in {elapsed.TotalMilliseconds:F0} ms, " +
+                $"temporary lock released and copy returned in {recovered.TotalMilliseconds:F0} ms");
+            string expectedClient = $"[{time}] [Client] [Info] middle entry";
+            CheckHistoryClipboard(expectedClient, expectedFirewall, history);
             var search = (TextBox)window.FindName("SearchTextBox");
             search.SelectAll();
             ApplicationCommands.Copy.Execute(null, search);
-            Check(Clipboard.GetText() == "middle", "Search-box text copying must remain available");
+            CheckHistoryClipboard("middle", expectedClient, history);
             TestLiveLogSelection();
         }
         finally
@@ -91,6 +105,47 @@ internal static partial class Program
             Directory.Delete(directory, true);
             app.Shutdown();
         }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool OpenClipboard(IntPtr owner);
+
+    [DllImport("user32.dll")]
+    private static extern bool CloseClipboard();
+
+    private static TimeSpan WhileClipboardBusy(Action copy, TimeSpan releaseAfter)
+    {
+        using var acquired = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var holder = Task.Run(() =>
+        {
+            if (!SpinWait.SpinUntil(() => OpenClipboard(IntPtr.Zero), TimeSpan.FromSeconds(2))) return;
+            try
+            {
+                acquired.Set();
+                release.Wait(releaseAfter);
+            }
+            finally { CloseClipboard(); }
+        });
+        try
+        {
+            Check(acquired.Wait(TimeSpan.FromSeconds(3)), "Could not hold the Windows clipboard for the test");
+            var timer = Stopwatch.StartNew();
+            copy();
+            return timer.Elapsed;
+        }
+        finally
+        {
+            release.Set();
+            holder.GetAwaiter().GetResult();
+        }
+    }
+
+    private static void CheckHistoryClipboard(string expected, string? previous, LogViewViewModel history)
+    {
+        string actual = ReadClipboardText();
+        Check(actual == expected, $"Copy expected '{expected}', got {actual.Length} characters. " +
+            $"Previous test value={actual == previous}, status='{history.StatusText}'");
     }
 
     private static TextBlock? FindText(DependencyObject parent)
