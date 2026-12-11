@@ -46,6 +46,8 @@ The firewall applies IPv4 destination policy to the LAN and internet. Bootstrap 
 
 Activation imports exact domain rules from the Windows DNS cache. If a name has no cached answer, the firewall asks the Windows DNS resolver in the background. The firewall keeps unexpired DNS associations for current rules across filtration pauses and logs the lookup result for each exact name. For live DNS it matches a reply to the outstanding query, interface, resolver, socket and transaction, then learns only IN A answers belonging to the queried name or its validated CNAME chain. Packet-mode hostname rules authorize resolved addresses, including services sharing those addresses. Wildcard rules in packet mode start learning when a matching lookup is observed.
 
+For HTTPS clients that check certificate revocation online, add the hostname and port of the certificate issuer’s CRL or OCSP endpoint to the direct-mode policy.
+
 When the managed web proxy is enabled and filtration is active, domain rules apply to the hostname and IPv4 endpoint supplied by the proxy for each request. The firewall checks the service process behind each upstream TCP flow. Ordinary applications reach the proxy at `127.0.0.1:28194`. Direct network exceptions require a numeric IPv4 rule with an explicit destination port. Direct connections to ports 80 and 443 and outbound IPv6 are blocked in this mode. The verified proxy service may only use the firewall pipe's read-only `CHECK_WEB_DESTINATION` request.
 
 Starting or restarting the firewall invalidates its cached policy state. When
