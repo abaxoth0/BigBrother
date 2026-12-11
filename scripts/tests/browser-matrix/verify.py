@@ -56,6 +56,8 @@ def qualify(browser_log, events):
             raise ValueError(
                 f"Unexpected transport for {mode}: {r['protocol']} SNI={r['sni']}"
             )
+        if phase == "filtered" and mode != "http" and r["sni"] != "allow.bbqual.test":
+            raise ValueError(f"Unapproved TLS handshake name {r['sni']}")
         if mode == "h3" and r["protocol"] != "HTTP/3.0":
             raise ValueError(f"Requested HTTP/3 negotiated {r['protocol']}")
     hello_by_connection = {
@@ -81,11 +83,16 @@ def qualify(browser_log, events):
         "mode": mode,
         "received": dict(counts),
         "protocols": sorted({r["protocol"] for r in requests}),
+        "tls": sorted({r["tls"] for r in requests if r.get("tls")}),
+        "authority_differs_from_sni": any(
+            r.get("sni") and r["sni"] != r["host"] for r in requests
+        ),
     }
 
 
 def verify(result, events):
-    session = (result / "session.txt").read_text(encoding="utf-8-sig")
+    directory = result.parent if result.is_file() else result
+    session = (directory / "session.txt").read_text(encoding="utf-8-sig")
     tags = [
         line.split(" START ", 1)[1].split()[0]
         for line in session.splitlines()
@@ -93,6 +100,10 @@ def verify(result, events):
     ]
     if not tags:
         raise ValueError("No browser runs recorded")
+    if result.is_file():
+        if result.suffix != ".jsonl" or result.stem not in tags:
+            raise ValueError(f"{result} does not match a scheduled case")
+        tags = [result.stem]
     errors = [
         line
         for line in session.splitlines()
@@ -103,7 +114,7 @@ def verify(result, events):
     results = []
     for tag in tags:
         try:
-            results.append(qualify(result / (tag + ".jsonl"), events))
+            results.append(qualify(directory / (tag + ".jsonl"), events))
         except (ValueError, KeyError, OSError) as exc:
             errors.append(f"{tag}: {exc}")
     return results, errors
@@ -122,6 +133,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     events = rows(args.origin_log)
     results, errors = verify(args.result, events)
+    if not args.baseline and any(r["phase"] == "filtered" for r in results):
+        errors.append("Filtered results require a matching --baseline")
     if args.baseline:
         controls = set()
         for directory in args.baseline:

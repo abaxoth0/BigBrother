@@ -52,4 +52,4 @@ python3 scripts/tests/browser-matrix/verify.py /share/matrix/result-FILTERED /pr
 python3 -m unittest discover -s scripts/tests/browser-matrix
 ```
 
-The verifier matches unique tokens, HTTP authority, transport and a corresponding control for each browser version and mode. It fails on an excluded origin receipt, missing allowed page/image, unconfirmed transport, missing browser or incomplete account cleanup. Use multiple `--baseline` arguments for controls split across separate invocations. Stop the fixture, archive the logs you need and remove its disposable keys.
+The verifier matches unique tokens, HTTP authority, transport and a corresponding control for each browser version and mode. It fails on an excluded origin receipt, missing allowed page/image, unconfirmed transport, missing browser or incomplete account cleanup. Use multiple `--baseline` arguments for controls split across separate invocations. A single case JSONL can also be supplied together with its original session and exit-status files. Stop the fixture, archive the logs you need and remove its disposable keys.

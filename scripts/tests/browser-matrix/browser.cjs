@@ -80,9 +80,15 @@ async function startChromium() {
         }
         const cdp = await context.browser().newBrowserCDPSession();
         record('engine', { product: (await cdp.send('Browser.getVersion')).product });
-        const page = await context.newPage();
+        let page = await context.newPage();
         return {
-            navigate: (url) => page.goto(url, { waitUntil: 'domcontentloaded', timeout: 11000 }),
+            newTab: async () => {
+                const previous = page;
+                page = await context.newPage();
+                await previous.close();
+            },
+            navigate: (url, allowed) =>
+                page.goto(url, { waitUntil: 'domcontentloaded', timeout: allowed ? 11000 : 4500 }),
             evaluate: (fn, args) => page.evaluate(fn, args),
             close,
         };
@@ -106,19 +112,31 @@ async function startFirefox() {
         { stdio: ['ignore', fd, fd] },
     );
     let session;
-    async function wd(method, route, body) {
+    async function wd(method, route, body, timeout = 30000) {
         const response = await fetch('http://127.0.0.1:' + port + route, {
             method,
             headers: { 'Content-Type': 'application/json' },
             body: body === undefined ? undefined : JSON.stringify(body),
-            signal: AbortSignal.timeout(30000),
+            signal: AbortSignal.timeout(timeout),
         });
         const value = (await response.json()).value;
         if (!response.ok) throw Error(value.error + ': ' + value.message);
         return value;
     }
     async function close() {
-        if (session) await wd('DELETE', '/session/' + session).catch(() => {});
+        if (session) {
+            try {
+                await wd('DELETE', '/session/' + session, undefined, 6000);
+            } catch {
+                if (driver.exitCode === null && driver.signalCode === null) {
+                    spawnSync(
+                        'taskkill.exe',
+                        ['/T', '/F', '/FI', 'IMAGENAME eq geckodriver.exe', '/PID', String(driver.pid)],
+                        { timeout: 4000 },
+                    );
+                }
+            }
+        }
         driver.kill();
         fs.closeSync(fd);
     }
@@ -153,7 +171,17 @@ async function startFirefox() {
         record('engine', { product: 'Firefox/' + res.capabilities.browserVersion });
         await wd('POST', base + '/timeouts', { pageLoad: 12000, script: 10000 });
         return {
-            navigate: (url) => wd('POST', base + '/url', { url }),
+            newTab: async () => {
+                const previous = await wd('GET', base + '/window');
+                const tab = await wd('POST', base + '/window/new', { type: 'tab' });
+                await wd('POST', base + '/window', { handle: previous });
+                await wd('DELETE', base + '/window');
+                await wd('POST', base + '/window', { handle: tab.handle });
+            },
+            navigate: async (url, allowed) => {
+                await wd('POST', base + '/timeouts', { pageLoad: allowed ? 12000 : 4500 });
+                await wd('POST', base + '/url', { url });
+            },
             evaluate: async (fn, arg) => {
                 const value = await wd('POST', base + '/execute/async', {
                     script:
@@ -175,11 +203,12 @@ async function startFirefox() {
 async function navigation(browser, host, token, allowed) {
     let navigationError = '';
     try {
-        await browser.navigate(target(host, token));
+        await browser.navigate(target(host, token), allowed);
     } catch (e) {
         navigationError = e.message;
     }
-    const title = await browser.evaluate(() => document.title, null).catch(() => '');
+    const title =
+        navigationError && !allowed ? '' : await browser.evaluate(() => document.title, null).catch(() => '');
     const observed = title === 'Shared IP test';
     record('navigation', { host, token, allowed, observed, navigationError });
     if (observed !== allowed)
@@ -246,6 +275,8 @@ async function run() {
     try {
         // The excluded origin is the first navigation in a fresh profile and connection pool.
         await navigation(browser, second, 'second', spec.phase === 'baseline');
+        // A timed-out navigation can asynchronously replace its tab with a browser error page.
+        await browser.newTab();
         await navigation(browser, first, 'first', true);
         const size = await browser.evaluate(
             (url) =>

@@ -62,6 +62,11 @@ class QualificationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unexpected transport"):
             qualify(self.log, self.events)
 
+    def test_filtered_receipt_on_unapproved_handshake(self):
+        self.events[0]["sni"] = "deny.bbqual.test"
+        with self.assertRaisesRegex(ValueError, "Unapproved TLS handshake name"):
+            qualify(self.log, self.events)
+
     def test_missing_positive_baseline(self):
         self.start["phase"] = "baseline"
         self.finish()
