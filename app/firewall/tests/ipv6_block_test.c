@@ -84,6 +84,15 @@ int main(void) {
     load_result = 0;
     request("RELOAD\n", "OK\n");
     assert(resolutions == 1);
+    request("SET_WHITELIST\nexample.com:443", "OK\n");
+    request("SET_FILTRATION\n0", "OK\n");
+    assert(IpAllowlistAdd(&g_IpAllowlist, 0xc0000201, "example.com", 90) == 0);
+    request("SET_FILTRATION\n1", "OK\n");
+    request("SET_FILTRATION\n1", "OK\n");
+    time_t now = time(NULL);
+    assert(WhitelistAllows(&g_Whitelist, &g_Blacklist, &g_IpAllowlist, &g_IpBlocklist, 0xc0000201, 443, now));
+    assert(!WhitelistAllows(&g_Whitelist, &g_Blacklist, &g_IpAllowlist, &g_IpBlocklist, 0xc0000201, 80, now));
+    assert(!WhitelistAllows(&g_Whitelist, &g_Blacklist, &g_IpAllowlist, &g_IpBlocklist, 0xc0000201, 443, now + 91));
     request("GET_IPV6_BLOCK\n", "1\n");
     request("SET_IPV6_BLOCK\n0", "OK\n");
     assert(g_BlockIpv6 == 0);

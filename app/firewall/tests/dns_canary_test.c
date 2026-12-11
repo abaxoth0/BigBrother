@@ -18,13 +18,21 @@ static bool test_resolver(const NetworkPolicy *policy, ULONG iface, uint32_t ip)
     return iface == 7 && ip == 0x08080808;
 }
 static PDNS_RECORD warm_records;
-static unsigned cache_reads;
+static unsigned cache_reads, resolver_reads;
+static bool cold_cache;
 static DNS_STATUS test_query(PCSTR name, WORD type, DWORD options, PIP4_ARRAY servers, PDNS_RECORD *records,
                              PVOID *reserved) {
     (void)servers;
     (void)reserved;
-    assert(!strcmp(name, "example.com") && type == DNS_TYPE_A && (options & DNS_QUERY_NO_WIRE_QUERY));
-    ++cache_reads;
+    assert(!strcmp(name, "example.com") && type == DNS_TYPE_A);
+    if (options & DNS_QUERY_NO_WIRE_QUERY) {
+        ++cache_reads;
+        if (cold_cache) return DNS_ERROR_RECORD_DOES_NOT_EXIST;
+    } else {
+        assert((options & DNS_QUERY_TREAT_AS_FQDN) && (options & DNS_QUERY_NO_MULTICAST) &&
+               (options & DNS_QUERY_NO_NETBT));
+        ++resolver_reads;
+    }
     *records = warm_records;
     return ERROR_SUCCESS;
 }
@@ -242,8 +250,22 @@ static void policy_tests(void) {
     records[2].pName = "other.example.test";
     records[2].Data.A.IpAddress = htonl(0xc0000202);
     warm_records = records;
+    g_ServiceStopEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
+    resolve_policy_event = CreateEvent(NULL, TRUE, FALSE, NULL);
+    assert(g_ServiceStopEvent && resolve_policy_event);
     PreResolveWhitelist();
-    assert(cache_reads == 1);
+    assert(cache_reads == 1 && WaitForSingleObject(resolve_policy_event, 0) == WAIT_TIMEOUT);
+    IpAllowlistClear(&g_IpAllowlist);
+    cold_cache = true;
+    PreResolveWhitelist();
+    assert(cache_reads == 2 && !g_IpAllowlist.count && !resolver_reads);
+    assert(WaitForSingleObject(resolve_policy_event, 0) == WAIT_OBJECT_0 && ResetEvent(resolve_policy_event));
+    resolve_policy(false);
+    assert(resolver_reads == 1);
+    CloseHandle(resolve_policy_event);
+    CloseHandle(g_ServiceStopEvent);
+    resolve_policy_event = NULL;
+    g_ServiceStopEvent = NULL;
     warm_records = NULL;
     assert(WhitelistAllows(&g_Whitelist, &g_Blacklist, &g_IpAllowlist, &g_IpBlocklist, 0xc0000201, 443, time(NULL)));
     assert(!IpAllowlistContains(&g_IpAllowlist, 0xc0000202));

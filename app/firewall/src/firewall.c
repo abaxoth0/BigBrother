@@ -32,6 +32,7 @@ SERVICE_STATUS g_ServiceStatus = {0};
 SERVICE_STATUS_HANDLE g_StatusHandle = NULL;
 HANDLE g_ServiceStopEvent = NULL;
 static SRWLOCK service_status_lock = SRWLOCK_INIT;
+static HANDLE resolve_policy_event;
 
 Whitelist g_Whitelist = {0};
 // Exception (!domain) rules. Checked separately from g_Whitelist so allow-rule
@@ -126,7 +127,7 @@ static void init_logging(void) {
 
 
 
-/** @brief Admit only answer records on the queried name's CNAME chain from the Windows DNS cache. */
+/** @brief Import matching Windows resolver answers under the currently active rule set. */
 static size_t warm_cached_domain(char *domain, PDNS_RECORD records) {
     char *terminal = domain;
     uint32_t ttl = UINT32_MAX;
@@ -159,14 +160,16 @@ static size_t warm_cached_domain(char *domain, PDNS_RECORD records) {
     return count;
 }
 
-void PreResolveWhitelist(void) {
-    if (!g_FiltrationEnabled) return;
+/** @brief Snapshot exact rules and consult the Windows resolver without holding the packet lock. */
+static bool resolve_policy(bool cache_only) {
+    if (!g_FiltrationEnabled) return false;
+    bool missed = false;
     AcquireSRWLockShared(&g_AllowlistLock);
     size_t capacity = g_Whitelist.count + g_Blacklist.count, count = 0;
     char (*domains)[MAX_DOMAIN_LEN] = calloc(capacity, sizeof(*domains));
     if (domains) {
         for (int i = 0; i < 2; ++i) {
-            const Whitelist *list = i ? &g_Blacklist : &g_Whitelist;
+            const Whitelist *list = i ? &g_Whitelist : &g_Blacklist;
             for (size_t j = 0; j < list->count; ++j) {
                 const WhitelistEntry *rule = &list->entries[j];
                 if (!rule->is_ip && rule->domain[0] != '*' && rule->domain[0] != '"')
@@ -176,17 +179,25 @@ void PreResolveWhitelist(void) {
     }
     ReleaseSRWLockShared(&g_AllowlistLock);
 
-    // Cold lookups are learned from the subsequent Windows resolver exchange.
+    DWORD options = DNS_QUERY_TREAT_AS_FQDN | DNS_QUERY_NO_MULTICAST | DNS_QUERY_NO_NETBT;
+    if (cache_only) options |= DNS_QUERY_NO_WIRE_QUERY;
     for (size_t i = 0; i < count; ++i) {
-        if (g_ServiceStopEvent && WaitForSingleObject(g_ServiceStopEvent, 0) == WAIT_OBJECT_0) break;
+        if (WaitForSingleObject(g_ServiceStopEvent, 0) == WAIT_OBJECT_0 ||
+            (!cache_only && WaitForSingleObject(resolve_policy_event, 0) == WAIT_OBJECT_0)) break;
         PDNS_RECORD records = NULL;
-        DNS_STATUS status = DnsQuery_A(domains[i], DNS_TYPE_A, DNS_QUERY_NO_WIRE_QUERY | DNS_QUERY_TREAT_AS_FQDN,
-                                       NULL, &records, NULL);
+        DNS_STATUS status = DnsQuery_A(domains[i], DNS_TYPE_A, options, NULL, &records, NULL);
         size_t learned = status == ERROR_SUCCESS ? warm_cached_domain(domains[i], records) : 0;
-        LOGF("[Firewall] DNS cache %s: %zu address(es), status %ld", domains[i], learned, (long)status);
+        missed |= !learned;
+        LOGF("[Firewall] DNS %s %s: %zu address(es), status %ld", cache_only ? "cache" : "lookup",
+             domains[i], learned, (long)status);
         if (records) DnsRecordListFree(records, DnsFreeRecordList);
     }
     free(domains);
+    return missed;
+}
+
+void PreResolveWhitelist(void) {
+    if (resolve_policy(true) && resolve_policy_event) SetEvent(resolve_policy_event);
 }
 
 /**
@@ -572,7 +583,7 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
 
                 allow_dns = true;
                 AcquireSRWLockExclusive(&g_AllowlistLock);
-                bool permit = g_FiltrationEnabled && WhitelistMatches(&g_Whitelist, dns.question.domain, RULE_ANY_PORT);
+                bool permit = WhitelistMatches(&g_Whitelist, dns.question.domain, RULE_ANY_PORT);
                 bool deny = WhitelistMatches(&g_Blacklist, dns.question.domain, RULE_ANY_PORT);
                 for (uint32_t i = 0; i < dns.answer_count; ++i) {
                     const DnsAnswer *record = &dns.answers[i];
@@ -707,7 +718,8 @@ void WINAPI ServiceMain(DWORD argc, LPTSTR *argv) {
     HANDLE packet = NULL;
     HANDLE ready = CreateEvent(NULL, TRUE, FALSE, NULL);
     g_ServiceStopEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
-    if (!ready || !g_ServiceStopEvent) goto stopped;
+    resolve_policy_event = CreateEvent(NULL, TRUE, TRUE, NULL);
+    if (!ready || !g_ServiceStopEvent || !resolve_policy_event) goto stopped;
     if (load_initial_policy() != STATUS_OK) {
         g_ServiceStatus.dwServiceSpecificExitCode = STATUS_FAILED_TO_READ_WHITELIST;
         goto stopped;
@@ -728,7 +740,11 @@ void WINAPI ServiceMain(DWORD argc, LPTSTR *argv) {
     g_ServiceStatus.dwWaitHint = 0;
     UpdateServiceStatus();
     ReleaseSRWLockExclusive(&service_status_lock);
-    PreResolveWhitelist();
+    HANDLE work[] = {packet, resolve_policy_event};
+    while (WaitForMultipleObjects(2, work, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
+        ResetEvent(resolve_policy_event);
+        resolve_policy(false);
+    }
     WaitForSingleObject(packet, INFINITE);
     GetExitCodeThread(packet, &error);
 
@@ -744,6 +760,8 @@ stopped:
         WaitForSingleObject(monitor, INFINITE);
         CloseHandle(monitor);
     }
+    if (resolve_policy_event) CloseHandle(resolve_policy_event);
+    resolve_policy_event = NULL;
     if (ready) CloseHandle(ready);
     AcquireSRWLockExclusive(&service_status_lock);
     g_ServiceStatus.dwControlsAccepted = 0;
