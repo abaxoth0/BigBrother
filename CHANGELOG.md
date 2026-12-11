@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The network map formats its zoom percentage using the Windows regional settings.
+
 - Ordinary device approval rejects registered names and addresses. Administrators can review the observed peer and key fingerprint and explicitly replace a same-name device. Enrollment now has per-peer and global quotas, and public health responses omit the client inventory.
 - Firewall confines network bootstrap to configured peers, validates DNS answers and resolves exact-name rules through Windows when its DNS cache is cold. It retains valid answers across filtering pauses. Managed web filtering checks the requested hostname and permits upstream web connections from the proxy service.
 - New client registrations require a verified server certificate pin and a local signing key. The client settings and administrator CLI expose the public device-key fingerprint for approval. The CLI waits for the backend pipe between certificate inspection and saving the verified pin.

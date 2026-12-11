@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -20,6 +21,31 @@ internal static partial class Program
     private static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
     [DllImport("user32.dll")]
     private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+
+    private static void TestZoomCulture()
+    {
+        var original = CultureInfo.CurrentCulture;
+        try
+        {
+            foreach (var culture in new[] { "ru-RU", "en-US" })
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+                var view = new NetworkSchemeView();
+                var window = new Window { Content = view };
+                try
+                {
+                    window.Show();
+                    view.Zoom = 1.25;
+                    FlushLayout(window);
+                    var label = (TextBlock)view.FindName("ZoomLevel");
+                    Check(label.Text == view.Zoom.ToString("P0", CultureInfo.CurrentCulture),
+                        $"Unexpected zoom label for {culture}: '{label.Text}'");
+                }
+                finally { window.Close(); }
+            }
+        }
+        finally { CultureInfo.CurrentCulture = original; }
+    }
 
     private static void TestNetworkScheme()
     {
