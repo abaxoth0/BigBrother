@@ -537,9 +537,9 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
         uint32_t src_ip = ntohl(ip_hdr->SrcAddr), dest_ip = ntohl(ip_hdr->DstAddr);
         uint16_t sport = udp_hdr ? ntohs(udp_hdr->SrcPort) : tcp_hdr ? ntohs(tcp_hdr->SrcPort) : 0;
         uint16_t dport = udp_hdr ? ntohs(udp_hdr->DstPort) : tcp_hdr ? ntohs(tcp_hdr->DstPort) : 0;
-        if (web_flows && !addr.Outbound && tcp_hdr && tcp_hdr->Ack && sport == 443) {
+        if (web_flows && !addr.Outbound && tcp_hdr && (sport == 80 || sport == 443)) {
             WebTuple outbound = {dest_ip, src_ip, addr.Network.IfIdx, dport, sport};
-            WebFlowAcknowledge(web_flows, outbound, ntohl(tcp_hdr->AckNum), GetTickCount64());
+            WebFlowObservePeer(web_flows, outbound, tcp_hdr, payload_len, GetTickCount64());
         }
         bool opening = tcp_hdr && tcp_hdr->Syn && !tcp_hdr->Ack;
         if (opening) NetworkNewFlow(&network, src_ip, dest_ip, sport, dport);
@@ -672,8 +672,13 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
                 if (!allowed && tcp_hdr) {
                     WebTuple tuple = {src_ip, dest_ip, addr.Network.IfIdx, sport, dport};
                     WebDestination dest = {dest_ip, port, now};
-                    allowed = WebFlowAccept(web_flows, tuple, tcp_hdr, payload_ptr, payload_len, packet,
-                                            recv_len, &addr, allowed_web_name, &dest, SendPacket, handle, GetTickCount64());
+                    WebFlowVerdict verdict = WebFlowAccept(web_flows, tuple, tcp_hdr, payload_ptr, payload_len,
+                        packet, recv_len, &addr, allowed_web_name, &dest, SendPacket, handle, GetTickCount64());
+                    if (verdict == WEB_FLOW_HELD) {
+                        ReleaseSRWLockShared(&g_AllowlistLock);
+                        continue;
+                    }
+                    allowed = verdict == WEB_FLOW_ALLOW;
                 }
             } else {
                 allowed = WhitelistAllows(&g_Whitelist, &g_Blacklist, &g_IpAllowlist, &g_IpBlocklist, dest_ip, port, now);

@@ -16,6 +16,9 @@ typedef struct {
     uint16_t sport, dport;
 } WebTuple;
 
+/** @brief Packet disposition after inspecting an outbound segment. */
+typedef enum { WEB_FLOW_DENY, WEB_FLOW_ALLOW, WEB_FLOW_HELD } WebFlowVerdict;
+
 typedef bool (*WebNameAllowed)(const char* name, void* context);
 typedef int (*WebSend)(HANDLE handle, void* packet, UINT length, WINDIVERT_ADDRESS* address);
 
@@ -25,10 +28,12 @@ WebFlows* WebFlowsCreate(void);
 void WebFlowsDestroy(WebFlows* flows);
 /** @brief Reset active flows when filtering pauses or inspection is switched off. */
 void WebFlowsReset(WebFlows* flows);
-/** @brief Retire the verified TLS prefix once the peer acknowledges the whole first flight. */
-void WebFlowAcknowledge(WebFlows* flows, WebTuple outbound, uint32_t ack, ULONGLONG now);
-/** @brief Inspect a packet. True allows the current packet. Earlier segments are emitted after approval. */
-bool WebFlowAccept(WebFlows* flows, WebTuple tuple, const WINDIVERT_TCPHDR* tcp, const void* payload,
-                   UINT size, void* packet, UINT length, WINDIVERT_ADDRESS* address, WebNameAllowed allowed,
-                   void* context, WebSend send, HANDLE handle, ULONGLONG now);
+/** @brief Track inbound activity, acknowledged TLS prefixes, and TCP closure. */
+void WebFlowObservePeer(WebFlows* flows, WebTuple outbound, const WINDIVERT_TCPHDR* tcp, UINT size,
+                        ULONGLONG now);
+/** @brief Inspect an outbound packet. HELD means this flow owns it pending a complete authority. */
+WebFlowVerdict WebFlowAccept(WebFlows* flows, WebTuple tuple, const WINDIVERT_TCPHDR* tcp,
+                             const void* payload, UINT size, void* packet, UINT length,
+                             WINDIVERT_ADDRESS* address, WebNameAllowed allowed, void* context, WebSend send,
+                             HANDLE handle, ULONGLONG now);
 #endif
