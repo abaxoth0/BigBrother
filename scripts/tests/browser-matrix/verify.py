@@ -1,0 +1,144 @@
+"""Check the direct-browser matrix against independently logged fixture requests."""
+
+import argparse
+import json
+from collections import Counter
+from pathlib import Path
+
+
+def rows(path):
+    return [
+        json.loads(line)
+        for line in path.read_text(encoding="utf-8-sig").splitlines()
+        if line.strip()
+    ]
+
+
+def qualify(browser_log, events):
+    checks = rows(browser_log)
+    if not checks or checks[0].get("event") != "start":
+        raise ValueError("Missing browser start")
+    start = checks[0]
+    tag, phase, mode = start["tag"], start["phase"], start["mode"]
+    if phase not in {"baseline", "filtered"} or mode not in {
+        "http",
+        "https",
+        "h3",
+        "clear-sni",
+    }:
+        raise ValueError("Unknown qualification case")
+    error = next(
+        (row["message"].splitlines()[0] for row in checks if row["event"] == "error"),
+        "",
+    )
+    if error or checks[-1].get("event") != "pass":
+        raise ValueError(error or "Browser run incomplete")
+    if "standardUser=True exit=0" not in browser_log.with_suffix(".status").read_text(
+        encoding="utf-8-sig"
+    ):
+        raise ValueError("Missing standard-user success")
+    expected = {"first": "allow", "image": "allow"}
+    if phase == "baseline":
+        expected["second"] = "deny"
+    requests = [
+        r
+        for r in events
+        if r.get("kind") == "origin" and r.get("token", "").startswith(tag + "-")
+    ]
+    counts = Counter(r["token"].removeprefix(tag + "-") for r in requests)
+    if counts != Counter(expected.keys()):
+        raise ValueError(f"Incorrect server receipts {dict(counts)}")
+    for r in requests:
+        token = r["token"].removeprefix(tag + "-")
+        if r["host"] != expected[token] + ".bbqual.test":
+            raise ValueError("Receipt for unexpected hostname")
+        if bool(r["sni"]) != (mode != "http"):
+            raise ValueError(
+                f"Unexpected transport for {mode}: {r['protocol']} SNI={r['sni']}"
+            )
+        if mode == "h3" and r["protocol"] != "HTTP/3.0":
+            raise ValueError(f"Requested HTTP/3 negotiated {r['protocol']}")
+    hello_by_connection = {
+        row["connection"]: row["ech_extension"]
+        for row in events
+        if row.get("kind") == "hello"
+        and row.get("connection")
+        and requests
+        and row.get("time", "") <= max(r.get("time", "") for r in requests)
+    }
+    offered = {
+        hello_by_connection.get(r["connection"]) for r in requests if r.get("sni")
+    }
+    if mode == "clear-sni" and offered != {False}:
+        raise ValueError(
+            "Clear-SNI control needs a recorded handshake without the ECH extension"
+        )
+    return {
+        "browser": start["browser"],
+        "version": start["version"],
+        "phase": phase,
+        "ech_extension": list(offered) if len(offered) <= 1 else "mixed",
+        "mode": mode,
+        "received": dict(counts),
+        "protocols": sorted({r["protocol"] for r in requests}),
+    }
+
+
+def verify(result, events):
+    session = (result / "session.txt").read_text(encoding="utf-8-sig")
+    tags = [
+        line.split(" START ", 1)[1].split()[0]
+        for line in session.splitlines()
+        if " START " in line
+    ]
+    if not tags:
+        raise ValueError("No browser runs recorded")
+    errors = [
+        line
+        for line in session.splitlines()
+        if any(marker in line for marker in (" MISSING ", " TIMEOUT ", " ERROR "))
+    ]
+    if "CLEAN user=False directory=False" not in session or "profile=True" in session:
+        errors.append("Guest cleanup is incomplete")
+    results = []
+    for tag in tags:
+        try:
+            results.append(qualify(result / (tag + ".jsonl"), events))
+        except (ValueError, KeyError, OSError) as exc:
+            errors.append(f"{tag}: {exc}")
+    return results, errors
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("result", type=Path)
+    parser.add_argument("origin_log", type=Path)
+    parser.add_argument(
+        "--baseline",
+        type=Path,
+        action="append",
+        help="Require a passing baseline for each matching browser, version and mode",
+    )
+    args = parser.parse_args()
+    events = rows(args.origin_log)
+    results, errors = verify(args.result, events)
+    if args.baseline:
+        controls = set()
+        for directory in args.baseline:
+            before, failures = verify(directory, events)
+            errors.extend(failures)
+            controls.update(
+                (r["browser"], r["version"], r["mode"])
+                for r in before
+                if r["phase"] == "baseline"
+            )
+        errors.extend(
+            f"Missing positive control for {r['browser']} {r['mode']}"
+            for r in results
+            if (r["browser"], r["version"], r["mode"]) not in controls
+        )
+    for result in results:
+        print(json.dumps(result))
+    for error in errors:
+        print(error)
+    raise SystemExit(int(bool(errors)))
