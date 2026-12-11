@@ -157,11 +157,6 @@ static int parse_and_execute(HANDLE pipe, char* buffer, size_t size) {
             int new_state = (data[0] == '1');
             AcquireSRWLockExclusive(&g_AllowlistLock);
             g_FiltrationEnabled = new_state;
-            if (new_state) {
-                // Filtration turned on — clear allowlist so only IPs from
-                // DNS responses received while filtration is on will be allowed.
-                IpAllowlistClear(&g_IpAllowlist);
-            }
             ReleaseSRWLockExclusive(&g_AllowlistLock);
             PreResolveWhitelist();
             write_ok(pipe);
