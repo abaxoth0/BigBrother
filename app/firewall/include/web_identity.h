@@ -11,10 +11,11 @@
 #define WEB_IDENTITY_MAX_BYTES 16384
 #define WEB_IDENTITY_HOST_SIZE 254
 
-/** @brief MORE requests additional contiguous stream bytes. Only FOUND supplies a hostname. */
+/** @brief MORE requests additional contiguous stream bytes. OUTER_NAME supplies the public SNI of an ECH offer. */
 typedef enum WebIdentityResult {
     WEB_IDENTITY_MORE,
     WEB_IDENTITY_FOUND,
+    WEB_IDENTITY_OUTER_NAME,
     WEB_IDENTITY_UNKNOWN,
     WEB_IDENTITY_INVALID
 } WebIdentityResult;
@@ -24,7 +25,7 @@ typedef enum WebIdentityResult {
  * @param data Ordered bytes starting at the first TLS record.
  * @param length Number of available bytes.
  * @param host Output buffer of WEB_IDENTITY_HOST_SIZE bytes.
- * @return FOUND for a clear DNS SNI. ECH or missing SNI produces UNKNOWN.
+ * @return FOUND for a clear DNS SNI. An ECH offer produces OUTER_NAME. Missing SNI produces UNKNOWN.
  */
 WebIdentityResult WebIdentityParseTls(const uint8_t* data, size_t length, char host[WEB_IDENTITY_HOST_SIZE]);
 

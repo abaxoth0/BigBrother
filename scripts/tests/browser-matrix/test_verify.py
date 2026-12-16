@@ -85,6 +85,18 @@ class QualificationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "recorded handshake"):
             qualify(self.log, self.events + [dict(hello, ech_extension=True)])
 
+    def test_ordinary_browser_ech_regression(self):
+        hello = dict(kind="hello", connection="tcp-1", ech_extension=True)
+        (self.root / "session.txt").write_text(
+            "time START run 1\ntime CLEAN user=False directory=False profile=False\n"
+        )
+        results, errors = verify(self.root, self.events + [hello], require_ech_offer=True)
+        self.assertEqual(errors, [])
+        self.assertEqual(results[0]["ech_extension"], [True])
+        for observations in ([], [dict(hello, ech_extension=False)]):
+            with self.assertRaisesRegex(ValueError, "recorded ECH offer"):
+                qualify(self.log, self.events + observations, require_ech_offer=True)
+
     def test_empty_session(self):
         (self.root / "session.txt").write_text("CLEAN user=False directory=False")
         with self.assertRaisesRegex(ValueError, "No browser runs"):

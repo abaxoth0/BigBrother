@@ -34,8 +34,12 @@ static Buffer client_hello(const char* server_name, bool encrypted) {
     }
     if (encrypted) {
         put16(&extensions, 0xfe0d);
-        put16(&extensions, 1);
-        append(&extensions, (uint8_t[]){1}, 1);
+        put16(&extensions, 58);
+        append(&extensions, (uint8_t[]){0, 0, 1, 0, 1, 42}, 6);
+        put16(&extensions, 32);
+        append(&extensions, (uint8_t[32]){1}, 32);
+        put16(&extensions, 16);
+        append(&extensions, (uint8_t[16]){2}, 16);
     }
     Buffer hello = {0};
     size_t body = 43 + extensions.size;
@@ -70,11 +74,32 @@ static void check_tls(const char* name, bool encrypted, WebIdentityResult expect
             assert(!*host);
         }
         assert(WebIdentityParseTls(wire.bytes, wire.size, host) == expected);
-        if (expected == WEB_IDENTITY_FOUND) {
+        if (expected == WEB_IDENTITY_FOUND || expected == WEB_IDENTITY_OUTER_NAME) {
             assert(!strcmp(host, "courses.example"));
         } else {
             assert(!*host);
         }
+    }
+}
+
+static void malformed_ech(void) {
+    char host[WEB_IDENTITY_HOST_SIZE];
+    Buffer hello = client_hello("courses.example", true);
+    size_t outer = hello.size - 58;
+    for (unsigned i = 0; i < 3; ++i) {
+        Buffer bad = hello, wire = {0};
+        if (i == 0) {
+            bad.bytes[outer] = 1;
+        }
+        if (i == 1) {
+            bad.bytes[outer + 7] = 0;
+        }
+        if (i == 2) {
+            bad.bytes[outer + 41] = 17;
+        }
+        record(&wire, bad.bytes, bad.size);
+        assert(WebIdentityParseTls(wire.bytes, wire.size, host) == WEB_IDENTITY_INVALID);
+        assert(!host[0]);
     }
 }
 
@@ -94,7 +119,9 @@ static void check_http(const char* data, unsigned port, WebIdentityResult expect
 int main(void) {
     check_tls("Courses.Example", false, WEB_IDENTITY_FOUND);
     check_tls(NULL, false, WEB_IDENTITY_UNKNOWN);
-    check_tls("public.example", true, WEB_IDENTITY_UNKNOWN);
+    check_tls("Courses.Example", true, WEB_IDENTITY_OUTER_NAME);
+    check_tls(NULL, true, WEB_IDENTITY_UNKNOWN);
+    malformed_ech();
     check_tls("192.0.2.1", false, WEB_IDENTITY_INVALID);
     check_tls("bad name", false, WEB_IDENTITY_INVALID);
 

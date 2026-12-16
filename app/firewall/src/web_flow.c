@@ -184,7 +184,7 @@ WebFlowVerdict WebFlowAccept(WebFlows* flows, WebTuple tuple, const WINDIVERT_TC
     }
     if (opening) {
         clear(flow);
-        if (size || !allowed(NULL, context)) {
+        if (size || !allowed(NULL, false, context)) {
             return WEB_FLOW_DENY;
         }
         flow->tuple = tuple;
@@ -257,7 +257,8 @@ WebFlowVerdict WebFlowAccept(WebFlows* flows, WebTuple tuple, const WINDIVERT_TC
     if (result == WEB_IDENTITY_MORE && !tcp->Fin && hold(flow, packet, length, address)) {
         return WEB_FLOW_HELD;
     }
-    if (result != WEB_IDENTITY_FOUND || !allowed(name, context)) {
+    bool outer_name = result == WEB_IDENTITY_OUTER_NAME;
+    if ((result != WEB_IDENTITY_FOUND && !outer_name) || !allowed(name, outer_name, context)) {
         clear(flow);
         return WEB_FLOW_DENY;
     }

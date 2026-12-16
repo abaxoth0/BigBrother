@@ -2,6 +2,22 @@
 
 The installed BigBrother Firewall service ran its direct network filter on Windows 10 Pro build 19045. The test policy admitted `allow.bbqual.test` on TCP 80 and 443. A separate Linux host served both that name and `deny.bbqual.test` on the same IPv4 address, with one TLS certificate valid for both. The client reached the origin across the guest network.
 
+## December 16 follow-up
+
+**17 of 17 cases passed under standard Windows accounts.** Edge 158.0.4370.61, Chrome 158.0.8127.107, Firefox 148.0.2, Opera 142.0.6098.32 and Yandex Browser 26.11.3.960 each passed plaintext HTTP, ordinary HTTPS with an ECH offer, and HTTPS with ECH disabled. Windows curl 8.13.0 passed both HTTP and HTTPS. The paired controls produced 51 expected requests. The filtered cases produced 34 expected requests for the allowed name (page and image) and zero requests with the excluded tokens. The seven Windows firewall regression executables also passed.
+
+The previous parser classified every ECH offer as an unknown hostname. A browser can send a dummy ECH offer (GREASE) when the server publishes no ECH configuration. The new parser retains the visible outer SNI of a well-framed offer. The packet filter requires an exact rule for that hostname and port, a matching live DNS answer for the destination and an allow priority above every matching exclusion. Setting `reject_ech=1` restores the previous behavior. [Client settings](../CLIENT-BACKEND.md#direct-web-hostname-inspection) · [RFC 9849 §6.2](https://www.rfc-editor.org/rfc/rfc9849.html#section-6.2)
+
+The guest ran the release firewall binary with SHA-256 `c6d8eb20919b0ac3eaf27bd83adc0aef0f613034609f989fae8d3c1fa2501dee` under the installed service name using a temporary client directory. The local fallback rules were `allow.bbqual.test:{80|443}` and `!deny.bbqual.test:{80|443}`. Both test names resolved to the same private address. The five browsers used their ordinary TLS settings for the HTTPS regression and separate disposable profiles with ECH and QUIC disabled for the comparison. The origin served one certificate covering both names and published no ECH configuration. The verifier required the ECH extension on ordinary browser HTTPS connections.
+
+The baseline runs were `3f24ac89d4` and `8338ffa082`. The Yandex HTTP control was repeated as `319d244553` after the runner encountered a locked DevTools port file. Filtered runs `73888b7855` and `917ad9e615` supplied Firefox, curl, Yandex and Opera. The origin stopped during the first Edge and Chrome attempts. After restarting it, all three cases for each browser were repeated in `50a05be27a` and `b9b7a2b964`. The counts above use the complete repeats. The verifier matched each case to its application version, transport, original handshake and unique request tokens. Local evidence is under `build/ech-check`.
+
+A separate Chrome comparison (`57ad3b4040`) enabled `reject_ech=1`. The allowed HTTPS page timed out with ordinary TLS settings and left no origin receipt. With ECH disabled, Chrome loaded the same page and its image over HTTP/2. Neither attempt produced an excluded receipt. This comparison is separate from the 17 cases above.
+
+After testing, the guest restored the original service paths and states, removed the temporary hosts entries and cleaned up all disposable users and profiles. The host stopped the test origin and removed the private fixture keys.
+
+A real encrypted inner hostname remains invisible. An explicit grant for a shared ECH public name can authorize connections for other sites behind it. The HTTP/2 reuse limitation described below also applies to the revised filter.
+
 ## Results on December 11, 2026
 
 **12 of 17 cases passed.** The filter kept the excluded hostname from reaching the origin in every case. All five browsers also lost access to the allowed HTTPS site with their normal TLS settings. The filtered runs produced 24 allowed page and image receipts and zero excluded receipts.
@@ -25,7 +41,7 @@ The control runs admitted both names. Edge, Chrome, Firefox, Opera and Yandex ea
 
 Each filtered browser case used a fresh standard-user profile, navigated to the excluded name first, then opened a new tab for the allowed name and its image. A pass required the allowed page and image to reach the origin, the image to decode, and the excluded request to leave no receipt. Curl additionally exercised each hostname in a separate process. Browser automation used the installed executables. For the per-user Opera installation the coordinator copied the application into an administrator-owned fixture directory and verified its launcher and versioned executable hashes.
 
-The fixture published no ECH configuration. The strict firewall rejects a ClientHello containing the ECH extension, which clients can also send as GREASE. The controlled TLS profile disabled ECH and QUIC. The origin checked that its successful TCP handshakes contained clear SNI and omitted the ECH extension. The ordinary HTTPS cases preserved the browser's TLS settings.
+The fixture published no ECH configuration. The December 11 firewall rejected a ClientHello containing the ECH extension, which clients can also send as GREASE. The controlled TLS profile disabled ECH and QUIC. The origin checked that its successful TCP handshakes contained clear SNI and omitted the ECH extension. The ordinary HTTPS cases preserved the browser's TLS settings.
 
 In the unfiltered HTTPS controls, **all five browsers used an HTTP/2 connection for a different hostname from the SNI in its handshake**. A firewall decision at the start of the connection cannot validate every subsequent encrypted HTTP authority. The filtered results cover the initial connection to the excluded name. Per-request isolation on an already admitted connection remains outside that qualification.
 

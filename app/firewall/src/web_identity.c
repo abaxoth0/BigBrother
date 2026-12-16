@@ -170,16 +170,24 @@ static WebIdentityResult client_hello(Slice message, char* host) {
                 }
                 sni = true;
                 break;
-            case 0xfe0d:
+            case 0xfe0d: {
+                // Both GREASE and real ECH use the ClientHelloOuter wire format (RFC 9849 section 5).
+                Slice header, encapsulated, payload;
+                if (ech || !take(&value, 6, &header) || header.bytes[0] != 0 ||
+                    !vector(&value, 2, &encapsulated) || !encapsulated.size ||
+                    !vector(&value, 2, &payload) || !payload.size || value.size) {
+                    return WEB_IDENTITY_INVALID;
+                }
                 ech = true;
                 break;
+            }
         }
     }
-    if (ech || !*found) {
+    if (!*found) {
         return WEB_IDENTITY_UNKNOWN;
     }
     strcpy(host, found);
-    return WEB_IDENTITY_FOUND;
+    return ech ? WEB_IDENTITY_OUTER_NAME : WEB_IDENTITY_FOUND;
 }
 
 WebIdentityResult WebIdentityParseTls(const uint8_t* data, size_t length, char host[WEB_IDENTITY_HOST_SIZE]) {

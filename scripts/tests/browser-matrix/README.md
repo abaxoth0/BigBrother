@@ -27,7 +27,7 @@ $stage = 'Z:\matrix'
 & "$stage\fixture-hosts.ps1" -Action Add -Address 192.168.122.1
 try {
     & "$stage\run-guest.ps1" -Stage $stage -Phase baseline -Modes https,http,clear-sni
-    # Activate the candidate firewall and apply allow.bbqual.test:80 and allow.bbqual.test:443.
+    # Enable inspect_web_names=1 with reject_ech=0 and apply exact allow.bbqual.test:80 and :443 rules.
     # Leave deny.bbqual.test outside the policy. Keep proxy mode off for these direct tests.
     & "$stage\run-guest.ps1" -Stage $stage -Phase filtered -Modes https,http,clear-sni
 } finally {
@@ -48,8 +48,11 @@ The first navigation in a fresh connection pool targets the second hostname. Bot
 
 ```sh
 python3 scripts/tests/browser-matrix/verify.py /share/matrix/result-FILTERED /private/test-origin/events.jsonl \
-  --baseline /share/matrix/result-BASELINE
+  --baseline /share/matrix/result-BASELINE --require-ech-offer
 python3 -m unittest discover -s scripts/tests/browser-matrix
+node --test scripts/tests/browser-matrix/browser.test.cjs
 ```
+
+Use `--require-ech-offer` for the GREASE regression. It requires the origin to observe the ECH extension on ordinary browser HTTPS connections in both phases. The fixture has no ECH configuration, so these offers exercise GREASE. The explicit clear-SNI controls must omit the extension, and curl uses its own TLS defaults.
 
 The verifier matches unique tokens, HTTP authority, transport and a corresponding control for each browser version and mode. It fails on an excluded origin receipt, missing allowed page/image, unconfirmed transport, missing browser or incomplete account cleanup. Use multiple `--baseline` arguments for controls split across separate invocations. A single case JSONL can also be supplied together with its original session and exit-status files. Stop the fixture, archive the logs you need and remove its disposable keys.

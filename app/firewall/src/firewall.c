@@ -367,16 +367,19 @@ typedef struct {
     uint32_t ip;
     int port;
     time_t now;
+    bool reject_ech;
 } WebDestination;
 
 /** @brief Check the claimed name against both the current rules and the destination's unexpired DNS answers. */
-static bool allowed_web_name(const char *name, void *context) {
+static bool allowed_web_name(const char *name, bool outer_name, void *context) {
     const WebDestination *dest = context;
+    if (outer_name && (dest->reject_ech || !name)) return false;
     const AllowedIp *entry = IpAllowlistLookup(&g_IpAllowlist, dest->ip, dest->now);
     for (const CachedDomain *d = entry ? entry->domains : NULL; d; d = d->next) {
-        if (d->expires > dest->now && (!name || !_stricmp(name, d->domain)) &&
-            WhitelistAllowsRequest(&g_Whitelist, &g_Blacklist, d->domain, dest->ip, dest->port))
-            return true;
+        if (d->expires <= dest->now || (name && _stricmp(name, d->domain))) continue;
+        if (outer_name)
+            return WhitelistAllowsOuterName(&g_Whitelist, &g_Blacklist, name, dest->ip, dest->port);
+        if (WhitelistAllowsRequest(&g_Whitelist, &g_Blacklist, d->domain, dest->ip, dest->port)) return true;
     }
     return false;
 }
@@ -433,6 +436,7 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
 
     PendingDns *pending = calloc(512, sizeof(*pending));
     bool inspect_web = GetPrivateProfileIntA("filtration", "inspect_web_names", 0, g_ConfigPath) != 0;
+    bool reject_ech = GetPrivateProfileIntA("filtration", "reject_ech", 0, g_ConfigPath) != 0;
     WebFlows *web_flows = inspect_web ? WebFlowsCreate() : NULL;
     LONG web_epoch = InterlockedCompareExchange(&g_FilterEpoch, 0, 0);
     if (!pending || (inspect_web && !web_flows)) {
@@ -671,7 +675,7 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
                     WhitelistAllows(&g_Whitelist, &g_Blacklist, &g_IpAllowlist, &g_IpBlocklist, dest_ip, port, now);
                 if (!allowed && tcp_hdr) {
                     WebTuple tuple = {src_ip, dest_ip, addr.Network.IfIdx, sport, dport};
-                    WebDestination dest = {dest_ip, port, now};
+                    WebDestination dest = {dest_ip, port, now, reject_ech};
                     WebFlowVerdict verdict = WebFlowAccept(web_flows, tuple, tcp_hdr, payload_ptr, payload_len,
                         packet, recv_len, &addr, allowed_web_name, &dest, SendPacket, handle, GetTickCount64());
                     if (verdict == WEB_FLOW_HELD) {

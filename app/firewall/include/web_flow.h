@@ -19,7 +19,7 @@ typedef struct {
 /** @brief Packet disposition after inspecting an outbound segment. */
 typedef enum { WEB_FLOW_DENY, WEB_FLOW_ALLOW, WEB_FLOW_HELD } WebFlowVerdict;
 
-typedef bool (*WebNameAllowed)(const char* name, void* context);
+typedef bool (*WebNameAllowed)(const char* name, bool outer_name, void* context);
 typedef int (*WebSend)(HANDLE handle, void* packet, UINT length, WINDIVERT_ADDRESS* address);
 
 /** @brief Allocate connection state owned exclusively by the packet thread. */

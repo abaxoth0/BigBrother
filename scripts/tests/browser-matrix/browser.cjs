@@ -2,12 +2,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
 const { spawn, spawnSync } = require('node:child_process');
-const { chromium } = require('playwright-core');
 
 const root = __dirname;
 const output = path.join(root, 'output');
-const spec = JSON.parse(fs.readFileSync(path.join(root, 'case.json'), 'utf8').replace(/^\uFEFF/, ''));
-const profile = path.join(output, spec.tag);
+let spec, profile;
 const first = 'allow.bbqual.test';
 const second = 'deny.bbqual.test';
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -27,7 +25,24 @@ async function waitFor(description, check, ms) {
     throw Error('Timed out waiting for ' + description);
 }
 
+async function waitForPort(portfile, read = fs.readFileSync) {
+    let port;
+    await waitFor('vendor DevTools endpoint', () => {
+        try {
+            const match = /^(\d+)\r?\n/.exec(read(portfile, 'utf8'));
+            if (!match || Number(match[1]) < 1 || Number(match[1]) > 65535) return false;
+            port = Number(match[1]);
+            return true;
+        } catch (error) {
+            if (['ENOENT', 'EBUSY'].includes(error.code)) return false;
+            throw error;
+        }
+    }, 18000);
+    return port;
+}
+
 async function startChromium() {
+    const { chromium } = require('playwright-core');
     const args = ['--no-first-run', '--no-default-browser-check', '--no-proxy-server'];
     const pin = fs.readFileSync(path.join(root, 'spki.txt'), 'utf8').trim();
     args.push('--ignore-certificate-errors-spki-list=' + pin);
@@ -65,8 +80,7 @@ async function startChromium() {
             );
             fs.closeSync(log);
             const portfile = path.join(profile, 'DevToolsActivePort');
-            await waitFor('vendor DevTools endpoint', () => fs.existsSync(portfile), 18000);
-            const port = fs.readFileSync(portfile, 'utf8').trim().split(/\s+/)[0];
+            const port = await waitForPort(portfile);
             instance = await chromium.connectOverCDP('http://127.0.0.1:' + port, { timeout: 10000 });
             [context] = instance.contexts();
         } else {
@@ -303,7 +317,13 @@ async function run() {
         await browser.close();
     }
 }
-run().catch((e) => {
-    record('error', { message: e.stack });
-    process.exitCode = 1;
-});
+module.exports = { waitForPort };
+
+if (require.main === module) {
+    spec = JSON.parse(fs.readFileSync(path.join(root, 'case.json'), 'utf8').replace(/^\uFEFF/, ''));
+    profile = path.join(output, spec.tag);
+    run().catch((e) => {
+        record('error', { message: e.stack });
+        process.exitCode = 1;
+    });
+}

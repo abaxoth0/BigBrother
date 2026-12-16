@@ -8,7 +8,8 @@ static bool dns_valid = true;
 static const WebTuple http = {1, 2, 1, 20000, 80}, tls = {1, 2, 1, 20001, 443};
 static const char get[] = "GET / HTTP/1.1\r\nHost: one.test\r\n\r\n";
 
-static bool permit(const char* name, void* unused) {
+static bool permit(const char* name, bool outer_name, void* unused) {
+    assert(!outer_name);
     (void)unused;
     return !name || (dns_valid && strcmp(name, "one.test") == 0);
 }

@@ -370,6 +370,15 @@ int WhitelistAllowsRequest(const Whitelist *wl, const Whitelist *bl, const char 
     return request_priority(wl, host, ip, port, host == NULL) > request_priority(bl, host, ip, port, 0);
 }
 
+int WhitelistAllowsOuterName(const Whitelist *wl, const Whitelist *bl, const char *host, uint32_t ip, int port) {
+    for (size_t i = 0; i < wl->count; ++i) {
+        const WhitelistEntry *rule = &wl->entries[i];
+        if (!rule->is_ip && !strcmp(host, rule->pattern_lower) && port_matches(rule, port))
+            return rule->priority > request_priority(bl, host, ip, port, 0);
+    }
+    return 0;
+}
+
 int WhitelistLoadFromData(Whitelist* wl, Whitelist* bl, const char* data, size_t size) {
     if (!wl || !bl || !data || size == 0) {
         return -1;

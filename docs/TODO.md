@@ -4,7 +4,7 @@
 
 The acceptance case is two hostnames on one address and certificate. A standard user can reach the allowed site, while requests to the excluded site, including subresources of an allowed page, never reach the origin. Check HTTP/2 connection reuse, HTTP/3, Encrypted Client Hello, and a policy change on an open connection. Qualify standalone application access separately so an exception for one program cannot grant the same endpoint to every program.
 
-The client firewall has an experimental [direct hostname inspection mode](CLIENT-BACKEND.md#direct-web-hostname-inspection). The [five-browser Windows 10 qualification](qualification/direct-web-firewall.md) found that default HTTPS also blocked the allowed site in every browser. The priority stays open until a solution covers encrypted names and later encrypted requests on reused connections. The [earlier browser proof of concept](qualification/shared-ip-web.md) evaluated a different architecture.
+The client firewall has an experimental [direct hostname inspection mode](CLIENT-BACKEND.md#direct-web-hostname-inspection). The [five-browser Windows 10 qualification](qualification/direct-web-firewall.md) passed all 17 cases with exact hostname rules, including ordinary browser HTTPS with GREASE. The priority stays open until a solution covers encrypted names and later encrypted requests on reused connections. The [earlier browser proof of concept](qualification/shared-ip-web.md) evaluated a different architecture.
 
 ## Existing issues
 

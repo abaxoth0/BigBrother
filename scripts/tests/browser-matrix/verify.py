@@ -14,7 +14,7 @@ def rows(path):
     ]
 
 
-def qualify(browser_log, events):
+def qualify(browser_log, events, require_ech_offer=False):
     checks = rows(browser_log)
     if not checks or checks[0].get("event") != "start":
         raise ValueError("Missing browser start")
@@ -71,6 +71,8 @@ def qualify(browser_log, events):
     offered = {
         hello_by_connection.get(r["connection"]) for r in requests if r.get("sni")
     }
+    if require_ech_offer and mode == "https" and start["browser"] != "curl" and offered != {True}:
+        raise ValueError("Ordinary browser HTTPS requires a recorded ECH offer in this regression")
     if mode == "clear-sni" and offered != {False}:
         raise ValueError(
             "Clear-SNI control needs a recorded handshake without the ECH extension"
@@ -90,7 +92,7 @@ def qualify(browser_log, events):
     }
 
 
-def verify(result, events):
+def verify(result, events, require_ech_offer=False):
     directory = result.parent if result.is_file() else result
     session = (directory / "session.txt").read_text(encoding="utf-8-sig")
     tags = [
@@ -114,7 +116,7 @@ def verify(result, events):
     results = []
     for tag in tags:
         try:
-            results.append(qualify(directory / (tag + ".jsonl"), events))
+            results.append(qualify(directory / (tag + ".jsonl"), events, require_ech_offer))
         except (ValueError, KeyError, OSError) as exc:
             errors.append(f"{tag}: {exc}")
     return results, errors
@@ -130,15 +132,20 @@ if __name__ == "__main__":
         action="append",
         help="Require a passing baseline for each matching browser, version and mode",
     )
+    parser.add_argument(
+        "--require-ech-offer",
+        action="store_true",
+        help="Require an ECH extension on ordinary browser HTTPS connections, including controls",
+    )
     args = parser.parse_args()
     events = rows(args.origin_log)
-    results, errors = verify(args.result, events)
+    results, errors = verify(args.result, events, args.require_ech_offer)
     if not args.baseline and any(r["phase"] == "filtered" for r in results):
         errors.append("Filtered results require a matching --baseline")
     if args.baseline:
         controls = set()
         for directory in args.baseline:
-            before, failures = verify(directory, events)
+            before, failures = verify(directory, events, args.require_ech_offer)
             errors.extend(failures)
             controls.update(
                 (r["browser"], r["version"], r["mode"])
