@@ -184,3 +184,20 @@ In this mode, an IPv4 hostname grant on TCP 443 requires the TLS ClientHello's v
 - The firewall sees the TLS handshake once. An encrypted HTTP/2 connection can subsequently carry requests for a second hostname on the same certificate. This mode cannot enforce a per-request HTTPS allowlist on that connection. [RFC 9113 §9.1.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-9.1.1)
 - Unsupported plaintext requests, including bodies, upgrades and pipelined header blocks, are denied. IPv6 and outbound fragmented IPv4 packets are blocked while inspection and filtering are active. Other IPv4 ports use existing address rules. Use port-qualified website rules to restrict the intended service.
 - An explicit IP-and-port grant permits the endpoint, including applicable UDP traffic. Limit those grants to services where every hostname at that endpoint is acceptable. New web connections are needed after policy replacement or a filtering pause.
+
+### Standalone application exceptions
+
+In direct inspection mode an administrator can give a specific Windows executable access to one IPv4 TCP endpoint. This can support a native application with a proprietary protocol or certificate pinning. Use an endpoint whose entire service is acceptable for that application. The exception covers the whole TCP connection, including any encrypted requests, and applies to all users who run that binary. It does not grant DNS resolution or remove access independently allowed by the general policy.
+
+1. Install the executable and its dependencies in a protected directory under Program Files or Program Files (x86). Verify that standard users cannot replace the executable, change its directory or supply executable plug-ins. Avoid general-purpose browsers, interpreters and network relays.
+2. Verify the trusted binary version and compute its digest with `(Get-FileHash -LiteralPath 'C:\Program Files\Vendor\Client.exe' -Algorithm SHA256).Hash`.
+3. Add a section to the client's protected `config/config.ini`. Replace the example address, port, path and digest placeholder with the locally verified values. Use a separate key per grant. Restart the services to reload changes.
+
+```ini
+[application_tcp]
+vendor=192.0.2.7:28691|C:\Program Files\Vendor\Client.exe|<64 hexadecimal SHA-256 digits>
+```
+
+This optional section accepts up to 32 entries. Use a full, resolved local path under 260 characters. No loopback, multicast, wildcard or TCP port 53 grants are accepted. A malformed entry, inaccessible file or mismatched digest disables the entire section. Update the digest and restart the services after upgrading the approved application. Removing the section and restarting revokes these exceptions.
+
+The firewall checks the actual socket owner, installed path, file identity and SHA-256 pin. A matching IP exclusion or a matching exclusion for a name already associated with that address disables the exception on its covered ports. Normal rules still apply. The exception is inactive in managed proxy mode. The check identifies the process owning the socket and cannot validate the runtime behavior of a trusted program.

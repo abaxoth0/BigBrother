@@ -20,6 +20,7 @@
 #include <ws2tcpip.h>
 #include <windns.h>
 #include "../include/network_policy.h"
+#include "../include/application_tcp.h"
 #include "../include/web_flow.h"
 #include "../include/common.h"
 #include "../include/allowlist.h"
@@ -384,6 +385,13 @@ static bool allowed_web_name(const char *name, bool outer_name, void *context) {
     return false;
 }
 
+/** @brief An application exception has lower priority than any known endpoint exclusion.
+ * @pre The caller holds the allowlist lock.
+ */
+static bool application_excluded(uint32_t ip, int port, time_t now) {
+    return WhitelistAllows(&g_Blacklist, &(Whitelist){0}, &g_IpAllowlist, &g_IpBlocklist, ip, port, now);
+}
+
 #define WINDIVERT_FILTER "ip or ipv6"
 #define PACKET_QUEUE_TIMEOUT 500 // ms
 
@@ -448,6 +456,7 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
         return ERROR_NOT_ENOUGH_MEMORY;
     }
     NetworkPolicy network = {0};
+    ApplicationTcp* applications = inspect_web ? ApplicationTcpLoad(g_ConfigPath) : NULL;
     if (lpParam) SetEvent((HANDLE)lpParam);
     DLOGF("Firewall started");
 
@@ -546,6 +555,7 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
             WebFlowObservePeer(web_flows, outbound, tcp_hdr, payload_len, GetTickCount64());
         }
         bool opening = tcp_hdr && tcp_hdr->Syn && !tcp_hdr->Ack;
+        if (opening && addr.Outbound && applications) ApplicationTcpForget(applications, sport);
         if (opening) NetworkNewFlow(&network, src_ip, dest_ip, sport, dport);
         bool dns_out = (udp_hdr || tcp_hdr) && addr.Outbound && dport == 53 &&
                        NetworkResolver(&network, addr.Network.IfIdx, dest_ip);
@@ -659,9 +669,13 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
             char domain_buf[MAX_DOMAIN_LEN] = {0};
             int port = tcp_hdr || udp_hdr ? (int)dport : RULE_NO_PORT;
             time_t now = time(NULL);
+            bool application = applications && !network.managed_web && tcp_hdr && !addr.Loopback &&
+                               ApplicationTcpAllowed(applications, src_ip, dest_ip, sport, dport);
             AcquireSRWLockShared(&g_AllowlistLock);
             int allowed;
-            if (network.managed_web) {
+            if (application && !application_excluded(dest_ip, port, now)) {
+                allowed = 1;
+            } else if (network.managed_web) {
                 allowed = port != 80 && port != 443 &&
                     WhitelistAllowsRequest(&g_Whitelist, &g_Blacklist, NULL, dest_ip, port);
             } else if (inspect_web && (port == 80 || port == 443)) {
@@ -722,6 +736,7 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
     }
 
     WebFlowsDestroy(web_flows);
+    ApplicationTcpClose(applications);
     NetworkPolicyClose(&network);
     free(pending);
     CloseHandle(recv_event);
