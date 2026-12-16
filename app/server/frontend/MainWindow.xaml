@@ -27,6 +27,7 @@
     </local:ChromeWindow.DataContext>
 
     <Window.Resources>
+        <sys:String x:Key="Ipv6PolicyHelp" xmlns:sys="clr-namespace:System;assembly=mscorlib">После отключения блокировки обновлённые клиенты применяют белый список к IPv6.&#10;Старые версии могут пропускать IPv6 без проверки.&#10;Управляемый веб-прокси оставляет IPv6 заблокированным.</sys:String>
         <conv:BoolToVisibilityConverter x:Key="BoolToVisibility"/>
         <conv:InverseBoolToVisibilityConverter x:Key="InverseBoolToVisibility"/>
         <conv:EnumToBoolConverter x:Key="EnumToBool"/>
@@ -438,7 +439,7 @@
                             <DataGridTextColumn Header="Фильтрация" Binding="{Binding FiltrationText}" Width="100"/>
                             <DataGridTextColumn Binding="{Binding Ipv6BlockText}" Width="145">
                                 <DataGridTextColumn.Header>
-                                    <TextBlock Text="Блокировка IPv6" ToolTip="Предпочтение клиента: блокировать IPv6 при включённой фильтрации"/>
+                                    <TextBlock Text="Блокировка IPv6" ToolTip="{StaticResource Ipv6PolicyHelp}"/>
                                 </DataGridTextColumn.Header>
                             </DataGridTextColumn>
                             <DataGridTextColumn Binding="{Binding LastActivity, StringFormat=dd.MM.yyyy HH:mm:ss, TargetNullValue=—}" Width="170">
@@ -457,7 +458,7 @@
                                 <MenuItem Header="Отключить блокировку IPv6" Command="{Binding DisableClientIpv6BlockCommand}"
                                           CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                           ToolTipService.ShowOnDisabled="True"
-                                          ToolTip="Отключить блокировку IPv6 у всех отмеченных клиентов; настройка сохраняется на каждом клиенте"/>
+                                          ToolTip="{StaticResource Ipv6PolicyHelp}"/>
                                 <Separator/>
                                 <MenuItem Header="Показать токен" Command="{Binding ShowUserTokenCommand}" CommandParameter="{Binding PlacementTarget.SelectedItem.Name, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                                 <MenuItem Header="Сбросить токен" Command="{Binding RegenerateTokenCommand}" CommandParameter="{Binding PlacementTarget.SelectedItem.Name, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
@@ -501,7 +502,7 @@
                                 <Separator/>
                                 <MenuItem Header="Отключить" Command="{Binding DisconnectCommand}" CommandParameter="{Binding PlacementTarget.SelectedItem.Client.Name, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                                 <MenuItem Header="Включить блокировку IPv6" Command="{Binding EnableClientIpv6BlockCommand}" CommandParameter="{Binding PlacementTarget.SelectedItem.Client, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                                <MenuItem Header="Отключить блокировку IPv6" Command="{Binding DisableClientIpv6BlockCommand}" CommandParameter="{Binding PlacementTarget.SelectedItem.Client, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                <MenuItem Header="Отключить блокировку IPv6" ToolTip="{StaticResource Ipv6PolicyHelp}" Command="{Binding DisableClientIpv6BlockCommand}" CommandParameter="{Binding PlacementTarget.SelectedItem.Client, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                                 <Separator/>
                                 <MenuItem Header="Показать токен" Command="{Binding ShowUserTokenCommand}" CommandParameter="{Binding PlacementTarget.SelectedItem.Client.Name, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                                 <MenuItem Header="Сбросить токен" Command="{Binding RegenerateTokenCommand}" CommandParameter="{Binding PlacementTarget.SelectedItem.Client.Name, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>

@@ -28,7 +28,7 @@ public class DomainCheckViewModel : ViewModelBase
     }
 
     public string TestResult => string.IsNullOrWhiteSpace(TestInput)
-        ? "Введите домен или IPv4, при необходимости с :портом."
+        ? "Введите домен, IPv4 или [IPv6]. Можно добавить порт, например [2001:db8::1]:443."
         : WhitelistRules.Test(_analysis, TestInput, rule =>
             $"{rule.Text} — списки: {string.Join(", ", _sources[rule.Text].Select(name => $"«{name}»"))}");
 }

@@ -36,14 +36,13 @@ public static class WhitelistRules
         {
             var entry = lines[i].Trim();
             if (entry.Length == 0 || entry.StartsWith('#') || entry.StartsWith(';')) continue;
-            bool explicitPriority = entry.StartsWith('[');
-            if (!TryReadPriority(entry, out int priority, out string body))
+            if (!TryReadPriority(entry, out int priority, out string body, result.DefaultPriority))
             {
                 result.Issues.Add(new(i + 1, "приоритет задаётся как [N], где N — целое число от 0 до 2147483647."));
                 seenContent = true;
                 continue;
             }
-            if (explicitPriority && body.Length == 0)
+            if (body.Length == 0)
             {
                 if (seenContent) result.Issues.Add(new(i + 1, "приоритет списка можно задать только перед первым правилом, после пустых строк и комментариев."));
                 else result.DefaultPriority = priority;
@@ -51,17 +50,16 @@ public static class WhitelistRules
                 continue;
             }
             seenContent = true;
-            if (!explicitPriority) priority = result.DefaultPriority;
             bool exception = body.StartsWith('!');
             var pattern = exception ? body[1..] : body;
-            if (!TrySplitPorts(pattern, out pattern, out var ports) || !ValidPattern(pattern, out bool isIp))
+            if (!TrySplitPorts(pattern, out pattern, out var ports) || !ValidPattern(ref pattern, out bool isIp))
             {
-                result.Issues.Add(new(i + 1, "ожидается домен, IPv4, *.домен или непустая подстрока в кавычках; порты: :443, :443|80 или :{0-1023|5432|2000-3000} (0–65535); IPv6, URL и CIDR не поддерживаются."));
+                result.Issues.Add(new(i + 1, "укажите домен, IPv4, IPv6 в скобках [2001:db8::1], *.домен или подстроку в кавычках. Можно добавить :443, :443|80 или :{0-1023|5432|2000-3000}. URL и CIDR не поддерживаются."));
                 continue;
             }
             var rule = new WhitelistRule(i + 1, entry, pattern.ToLowerInvariant(), exception, isIp) { Ports = ports, Priority = priority };
             if (rule.IsException && rule.Ports.Count > 0 && rule.MatchesPort(53))
-                result.Issues.Add(new(i + 1, "нельзя заблокировать порт 53: DNS-трафик TCP/UDP всегда разрешён. Исключите порт 53 из правила."));
+                result.Issues.Add(new(i + 1, "порт 53 зарезервирован для DNS. Исключите порт 53 из правила."));
             var key = $"{priority}:{exception}:{rule.Pattern}:" + string.Join("|", ports.Select(p => $"{p.First}-{p.Last}"));
             if (seen.TryGetValue(key, out var duplicate))
                 result.Issues.Add(new(i + 1, $"повтор правила из строки {duplicate.Line}.", !allowConflicts));
@@ -85,20 +83,24 @@ public static class WhitelistRules
         return result;
     }
 
-    public static bool TryReadPriority(string text, out int priority, out string body)
+    public static bool TryReadPriority(string text, out int priority, out string body, int defaultPriority = 0)
     {
-        priority = 0;
+        priority = defaultPriority;
         body = text.Trim();
         if (!body.StartsWith('[')) return true;
         int end = body.IndexOf(']');
+        if (end > 1 && body.AsSpan(1, end - 1).Contains(':')) return true;
         if (end <= 1 || !int.TryParse(body[1..end], NumberStyles.None, CultureInfo.InvariantCulture, out priority)) return false;
         body = body[(end + 1)..].Trim();
         return true;
     }
 
+    internal static int PortSeparator(string value) =>
+        value.IndexOf(':', value.StartsWith('[') ? value.IndexOf(']') + 1 : 0);
+
     private static bool TrySplitPorts(string value, out string host, out IReadOnlyList<PortRange> ports)
     {
-        int colon = value.IndexOf(':');
+        int colon = PortSeparator(value);
         host = colon < 0 ? value : value[..colon];
         ports = [];
         if (colon < 0) return true;
@@ -139,15 +141,26 @@ public static class WhitelistRules
         a.Ports.Count == 0 || b.Ports.Count == 0 ||
         a.Ports.Any(x => b.Ports.Any(y => x.First <= y.Last && y.First <= x.Last));
 
-    private static bool ValidPattern(string pattern, out bool isIp)
+    private static bool NormalizeIp(ref string value)
     {
-        isIp = IsIpv4(pattern);
+        if (!value.StartsWith('[')) return IsIpv4(value);
+        if (!value.EndsWith(']')) return false;
+        string literal = value[1..^1];
+        if (!literal.All(c => char.IsAsciiHexDigit(c) || c is ':' or '.') ||
+            !IPAddress.TryParse(literal, out var address) || address.AddressFamily != AddressFamily.InterNetworkV6 ||
+            address.IsIPv4MappedToIPv6) return false;
+        value = $"[{address}]";
+        return true;
+    }
+
+    private static bool ValidPattern(ref string pattern, out bool isIp)
+    {
+        isIp = NormalizeIp(ref pattern);
         if (pattern.Length == 0 || pattern.Length > 255) return false;
         if (isIp) return true;
         if (pattern.StartsWith('"') && pattern.EndsWith('"') && pattern.Length > 2)
             return pattern[1..^1].All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_' or '*');
-        if (pattern.StartsWith("*.")) pattern = pattern[2..];
-        return IsDomain(pattern);
+        return IsDomain(pattern.StartsWith("*.") ? pattern[2..] : pattern);
     }
 
     private static bool IsIpv4(string value) => value.Split('.').Length == 4 &&
@@ -195,15 +208,15 @@ public static class WhitelistRules
     {
         input = input.Trim();
         int? port = null;
-        int colon = input.IndexOf(':');
+        int colon = PortSeparator(input);
         if (colon >= 0)
         {
-            if (!TryPort(input[(colon + 1)..], out int number)) return "Введите домен или IPv4 с необязательным портом 0–65535.";
+            if (!TryPort(input[(colon + 1)..], out int number)) return "Введите домен, IPv4 или [IPv6] с необязательным портом 0–65535.";
             port = number;
             input = input[..colon];
         }
-        bool isIp = IsIpv4(input);
-        if (!isIp && !IsDomain(input)) return "Введите домен или IPv4 без URL и маски, с необязательным :портом.";
+        bool isIp = NormalizeIp(ref input);
+        if (!isIp && !IsDomain(input)) return "Введите домен, IPv4 или [IPv6] без URL и маски, с необязательным :портом.";
         if (analysis.HasErrors) return "Исправьте ошибки списка перед проверкой правил.";
         var matches = analysis.Rules.Where(r => r.IsIp == isIp && Matches(input, r.Pattern) && (!port.HasValue || r.MatchesPort(port.Value))).ToList();
         WhitelistRule? Winner(IEnumerable<WhitelistRule> rules) => rules.OrderByDescending(r => r.Priority)

@@ -81,3 +81,58 @@ func TestPriorityRevisionMatchesFirewallReadback(t *testing.T) {
 		t.Fatalf("priority revision differs from client: %s", got)
 	}
 }
+
+func TestIPv6Composition(t *testing.T) {
+	snapshot := &entity.WhitelistSnapshot{
+		Lists: []*entity.Whitelist{{ID: "a", Name: "base", IsActive: true}, {ID: "b", Name: "extra", IsActive: true}},
+		EntriesByList: map[string][]*entity.WhitelistEntry{
+			"a": {
+				{WhitelistID: "a", Value: "[7]"},
+				{WhitelistID: "a", Value: "[2001:0DB8:0:0::1]:443"},
+				{WhitelistID: "a", Value: "[::1]"},
+				{WhitelistID: "a", Value: "[0]![2001:db8::2]:{100-120|443}"},
+			},
+			"b": {
+				{WhitelistID: "b", Value: "[7][2001:db8::1]:443"},
+				{WhitelistID: "b", Value: "[9]![2001:db8::01]:443"},
+			},
+		},
+	}
+	details := Details(snapshot)
+	if details[0].EntryCount != 3 || details[1].EntryCount != 2 {
+		t.Fatalf("incorrect IPv6 rule counts: %+v", details)
+	}
+	composition, err := ComposeSnapshot(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values []string
+	for _, e := range composition.Entries {
+		values = append(values, e.Value)
+	}
+	want := []string{"![2001:db8::2]:{100-120|443}", "[7][2001:db8::1]:443", "[7][::1]", "[9]![2001:db8::1]:443"}
+	if !reflect.DeepEqual(values, want) {
+		t.Fatalf("composed rules: %v, want %v", values, want)
+	}
+	conflicts := []entity.WhitelistConflict{{Pattern: "[2001:db8::1]:443", AllowedBy: []string{"base", "extra"}, ExcludedBy: []string{"extra"}, AllowedPriority: 7, ExcludedPriority: 9}}
+	if !reflect.DeepEqual(composition.Conflicts, conflicts) {
+		t.Fatalf("conflicts: %+v", composition.Conflicts)
+	}
+	if snapshot.EntriesByList["a"][1].Value != "[2001:0DB8:0:0::1]:443" {
+		t.Fatal("rewrote source spelling")
+	}
+}
+
+func TestInvalidIPv6Rules(t *testing.T) {
+	for _, value := range []string{
+		"::1", "2001:db8::1:443", "[::1", "[::1]443", "[::1]junk:443", "[[::1]]", "[::1]:", "[::1]:65536", "[::1]:{2-1}",
+		"![fe80::1%12]", "[fe80::1%en0]", "[::ffff:192.0.2.1]", "[::ffff:c000:201]", "[192.0.2.1]", "[1]![2]host", "[bad:host]", "[2001:::1]", "[::1]/128",
+	} {
+		if _, err := NormalizePriorities([]*entity.WhitelistEntry{{Value: value}}); err == nil {
+			t.Errorf("accepted %q", value)
+		}
+		if validRuleBody(value) {
+			t.Errorf("counted %q", value)
+		}
+	}
+}

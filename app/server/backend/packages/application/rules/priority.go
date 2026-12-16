@@ -11,8 +11,11 @@ func ReadPriority(value string) (priority int, body string, explicit bool, err e
 	if !strings.HasPrefix(body, "[") {
 		return
 	}
-	explicit = true
 	end := strings.IndexByte(body, ']')
+	if end > 1 && strings.Contains(body[1:end], ":") {
+		return
+	}
+	explicit = true
 	if end <= 1 {
 		err = fmt.Errorf("invalid priority: %q", value)
 		return
@@ -66,9 +69,6 @@ func (s *Source) Next(value string) (int, string, error) {
 	s.seen = true
 	if !explicit {
 		priority = s.priority
-	}
-	if strings.ContainsAny(body, "[]") {
-		return 0, "", fmt.Errorf("invalid priority prefix")
 	}
 	return priority, body, nil
 }
