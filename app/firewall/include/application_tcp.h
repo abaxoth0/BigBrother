@@ -18,5 +18,8 @@ void ApplicationTcpForget(ApplicationTcp* policy, uint16_t sport);
 /** @brief Match an outbound IPv4 TCP socket to a live, approved process. Addresses and ports are host-order. */
 bool ApplicationTcpAllowed(ApplicationTcp* policy, uint32_t src, uint32_t dst, uint16_t sport,
                            uint16_t dport);
+/** @brief Match an outbound IPv6 TCP socket using 16-byte network-order addresses and host-order ports. */
+bool ApplicationTcpAllowed6(ApplicationTcp* policy, const void* src, const void* dst, uint16_t sport,
+                            uint16_t dport);
 
 #endif

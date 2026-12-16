@@ -44,7 +44,7 @@ static void check_owner(ApplicationTcp* policy, bool allowed) {
     assert(NetworkTcpOwner(ip, ip, sport, dport) == GetCurrentProcessId());
     assert(!ApplicationTcpAllowed(policy, ip, ip, sport, dport));
     /* Only the test can substitute the local endpoint after the loader rejects loopback. */
-    policy->rules[0].ip = ip;
+    policy->rules[0].ip.v4 = ip;
     policy->rules[0].port = dport;
     assert(ApplicationTcpAllowed(policy, ip, ip, sport, dport) == allowed);
     assert(!ApplicationTcpAllowed(policy, ip, ip, sport, dport + 1));
@@ -58,6 +58,42 @@ static void check_owner(ApplicationTcp* policy, bool allowed) {
         Sleep(10);
     }
     assert(!ApplicationTcpAllowed(policy, ip, ip, sport, dport));
+}
+
+static void check_owner6(ApplicationTcp* policy, bool allowed) {
+    SOCKET listener = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+    IN6_ADDR ip = IN6ADDR_LOOPBACK_INIT;
+    struct sockaddr_in6 addr = {.sin6_family = AF_INET6, .sin6_addr = ip};
+    int len = sizeof(addr);
+    assert(!bind(listener, (struct sockaddr*)&addr, len) && !listen(listener, 1));
+    assert(!getsockname(listener, (struct sockaddr*)&addr, &len));
+    uint16_t dport = ntohs(addr.sin6_port);
+    SOCKET client = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+    assert(!connect(client, (struct sockaddr*)&addr, len));
+    SOCKET peer = accept(listener, NULL, NULL);
+    assert(peer != INVALID_SOCKET);
+    assert(!getsockname(client, (struct sockaddr*)&addr, &len));
+    uint16_t sport = ntohs(addr.sin6_port);
+    assert(NetworkTcpOwner6(&ip, &ip, sport, dport) == GetCurrentProcessId());
+    assert(!ApplicationTcpAllowed6(policy, &ip, &ip, sport, dport));
+    policy->rules[0].ip.v6 = ip;
+    policy->rules[0].port = dport;
+    assert(ApplicationTcpAllowed6(policy, &ip, &ip, sport, dport) == allowed);
+    assert(!ApplicationTcpAllowed(policy, 0, 0, sport, dport));
+    assert(!ApplicationTcpAllowed6(policy, &ip, &ip, sport, dport + 1));
+    IN6_ADDR other = ip;
+    other.s6_addr[8] = 1;
+    assert(!ApplicationTcpAllowed6(policy, &ip, &other, sport, dport));
+    assert(!ApplicationTcpAllowed6(policy, &other, &ip, sport, dport));
+    assert(ApplicationTcpAllowed6(policy, &ip, &ip, sport, dport) == allowed);
+    ApplicationTcpForget(policy, sport);
+    closesocket(client);
+    closesocket(peer);
+    closesocket(listener);
+    for (unsigned attempt = 0; attempt < 100 && NetworkTcpOwner6(&ip, &ip, sport, dport); ++attempt) {
+        Sleep(10);
+    }
+    assert(!ApplicationTcpAllowed6(policy, &ip, &ip, sport, dport));
 }
 
 static void worker(void) {
@@ -74,9 +110,13 @@ static void worker(void) {
     const char* endpoint = "192.0.2.7:28691";
     assert(!load(config, endpoint, image, sha));
     assert(SetEnvironmentVariableA("ProgramFiles", folder));
-    const char* invalid[] = {"*.example.com:443", "127.0.0.1:80", "0.0.0.0:80",
-                             "192.0.2.7:0",       "192.0.2.7:53", "192.0.2.7:65536",
-                             "192.0.2.7:*",       "224.0.0.1:80", "192.0.2.7:80-81"};
+    const char* invalid[] = {
+        "*.example.com:443", "127.0.0.1:80",     "0.0.0.0:80",       "192.0.2.7:0",
+        "192.0.2.7:53",      "192.0.2.7:65536",  "192.0.2.7:*",      "224.0.0.1:80",
+        "192.0.2.7:80-81",   "[::1]:443",        "[::]:443",         "[::ffff:192.0.2.7]:443",
+        "[fe80::a]:443",     "[fe80::1%12]:443", "[ff02::1]:443",    "[2001:db8::1%1]:443",
+        "[2001:db8::1]",     "[2001:db8::1]443", "[2001:db8::1]:53", "[2001:db8::1]:65536",
+        "2001:db8::1:443",   "[192.0.2.7]:80",   "[fd00::7]:0",      "[fd00::7]:80-81"};
     for (size_t i = 0; i < _countof(invalid); ++i) {
         assert(!load(config, invalid[i], image, sha));
     }
@@ -86,13 +126,24 @@ static void worker(void) {
     assert(!load(config, endpoint, image, sha));
     sha[0] = orig;
     ApplicationTcp* approved = load(config, endpoint, image, sha);
-    assert(approved && approved->count == 1 && approved->rules[0].ip == 0xc0000207 &&
-           approved->rules[0].port == 28691);
+    assert(approved && approved->count == 1 && !approved->rules[0].ip.ipv6 &&
+           approved->rules[0].ip.v4 == 0xc0000207 && approved->rules[0].port == 28691);
     check_owner(approved, true);
     ApplicationTcpClose(approved);
     ApplicationTcp* other = load(config, endpoint, copy, sha);
     assert(other);
     check_owner(other, false);
+    ApplicationTcpClose(other);
+    approved = load(config, "[2001:db8:0:1::a]:443", image, sha);
+    IN6_ADDR expected;
+    assert(InetPtonW(AF_INET6, L"2001:db8:0:1::a", &expected) == 1);
+    assert(approved && approved->count == 1 && approved->rules[0].ip.ipv6 &&
+           !memcmp(&expected, &approved->rules[0].ip.v6, sizeof(expected)) && approved->rules[0].port == 443);
+    check_owner6(approved, true);
+    ApplicationTcpClose(approved);
+    other = load(config, "[fd00::7]:28691", copy, sha);
+    assert(other && other->rules[0].ip.ipv6);
+    check_owner6(other, false);
     ApplicationTcpClose(other);
     assert(DeleteFileA(copy));
     assert(DeleteFileA(config));

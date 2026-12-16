@@ -1,19 +1,30 @@
 /** @file application_tcp.c
- * @brief Local executable-specific exceptions for direct IPv4 TCP filtering.
+ * @brief Local executable-specific exceptions for direct TCP filtering.
  */
 #include "../include/application_tcp.h"
 #include "../include/network_policy.h"
 #include "log/log.h"
 #include <wincrypt.h>
 #include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 
 #define MAX_APPLICATION_RULES 32
 #define APPLICATION_SLOTS 256
 
+/** @brief Host-order IPv4 or a complete network-order IPv6 address. */
+typedef struct {
+    bool ipv6;
+    /** @brief The ipv6 flag selects v6 when set and v4 otherwise. */
+    union {
+        uint32_t v4;
+        IN6_ADDR v6;
+    };
+} ApplicationAddress;
+
 /** @brief Keep the verified file open without write sharing. An update can replace it by rename. */
 typedef struct {
-    uint32_t ip;
+    ApplicationAddress ip;
     uint16_t port;
     wchar_t image[MAX_PATH];
     HANDLE file;
@@ -22,7 +33,7 @@ typedef struct {
 
 /** @brief A live process handle pins a verified owner for one short-lived TCP tuple. */
 typedef struct {
-    uint32_t src, dst;
+    ApplicationAddress src, dst;
     uint16_t sport, dport;
     ULONGLONG until;
     HANDLE process;
@@ -84,19 +95,39 @@ static bool load_rule(ApplicationRule* rule, wchar_t* entry) {
     if (!ip || ip == entry) {
         return false;
     }
-    wchar_t* port = wcschr(++ip, L':');
-    if (!port) {
-        return false;
-    }
-    *port++ = 0;
-    IN_ADDR address;
-    if (InetPtonW(AF_INET, ip, &address) != 1) {
-        return false;
-    }
-    rule->ip = ntohl(address.s_addr);
-    unsigned first = rule->ip >> 24;
-    if (!first || first == 127 || first >= 224) {
-        return false;
+    ++ip;
+    wchar_t* port;
+    if (*ip == L'[') {
+        port = wcschr(++ip, L']');
+        if (!port || port[1] != L':') {
+            return false;
+        }
+        *port = 0;
+        port += 2;
+        if (wcschr(ip, L'%') || InetPtonW(AF_INET6, ip, &rule->ip.v6) != 1) {
+            return false;
+        }
+        // Only global and unique-local unicast addresses have unambiguous scope here.
+        BYTE first = rule->ip.v6.s6_addr[0];
+        if ((first & 0xe0) != 0x20 && (first & 0xfe) != 0xfc) {
+            return false;
+        }
+        rule->ip.ipv6 = true;
+    } else {
+        port = wcschr(ip, L':');
+        if (!port) {
+            return false;
+        }
+        *port++ = 0;
+        IN_ADDR address;
+        if (InetPtonW(AF_INET, ip, &address) != 1) {
+            return false;
+        }
+        rule->ip.v4 = ntohl(address.s_addr);
+        unsigned first = rule->ip.v4 >> 24;
+        if (!first || first == 127 || first >= 224) {
+            return false;
+        }
     }
     unsigned number = 0;
     while (*port >= L'0' && *port <= L'9') {
@@ -207,23 +238,38 @@ static bool same_image(const ApplicationRule* rule, const wchar_t* image, FILETI
     return same;
 }
 
-bool ApplicationTcpAllowed(ApplicationTcp* policy, uint32_t src, uint32_t dst, uint16_t sport,
-                           uint16_t dport) {
+/** @brief Compare addresses only within the same IP family. */
+static bool same_address(const ApplicationAddress* a, const ApplicationAddress* b) {
+    return a->ipv6 == b->ipv6 && (a->ipv6 ? !memcmp(&a->v6, &b->v6, sizeof(a->v6)) : a->v4 == b->v4);
+}
+
+/** @brief Query the current socket owner in the appropriate address family. */
+static DWORD socket_owner(const ApplicationAddress* src, const ApplicationAddress* dst, uint16_t sport,
+                          uint16_t dport) {
+    return src->ipv6 ? NetworkTcpOwner6(&src->v6, &dst->v6, sport, dport)
+                     : NetworkTcpOwner(src->v4, dst->v4, sport, dport);
+}
+
+/** @brief Require a matching endpoint, live socket owner and pinned executable for either protocol family. */
+static bool allowed(ApplicationTcp* policy, ApplicationAddress src, ApplicationAddress dst, uint16_t sport,
+                    uint16_t dport) {
     ApplicationFlow* flow = &policy->flows[sport % APPLICATION_SLOTS];
     ULONGLONG now = GetTickCount64();
-    if (flow->process && flow->src == src && flow->dst == dst && flow->sport == sport &&
-        flow->dport == dport && flow->until > now && WaitForSingleObject(flow->process, 0) == WAIT_TIMEOUT) {
+    if (flow->process && flow->sport == sport && flow->dport == dport && same_address(&flow->src, &src) &&
+        same_address(&flow->dst, &dst) && flow->until > now &&
+        WaitForSingleObject(flow->process, 0) == WAIT_TIMEOUT) {
         return true;
     }
     size_t i = 0;
-    while (i < policy->count && (policy->rules[i].ip != dst || policy->rules[i].port != dport)) {
+    while (i < policy->count &&
+           (policy->rules[i].port != dport || !same_address(&policy->rules[i].ip, &dst))) {
         ++i;
     }
     if (i == policy->count) {
         return false;
     }
     ApplicationTcpForget(policy, sport);
-    DWORD pid = NetworkTcpOwner(src, dst, sport, dport);
+    DWORD pid = socket_owner(&src, &dst, sport, dport);
     if (!pid) {
         return false;
     }
@@ -238,8 +284,8 @@ bool ApplicationTcpAllowed(ApplicationTcp* policy, uint32_t src, uint32_t dst, u
         GetProcessTimes(process, &created, &exited, &kernel, &user)) {
         for (; i < policy->count; ++i) {
             const ApplicationRule* rule = &policy->rules[i];
-            if (rule->ip == dst && rule->port == dport && same_image(rule, image, created) &&
-                NetworkTcpOwner(src, dst, sport, dport) == pid &&
+            if (rule->port == dport && same_address(&rule->ip, &dst) && same_image(rule, image, created) &&
+                socket_owner(&src, &dst, sport, dport) == pid &&
                 WaitForSingleObject(process, 0) == WAIT_TIMEOUT) {
                 *flow = (ApplicationFlow){src, dst, sport, dport, now + 30000, process};
                 return true;
@@ -248,4 +294,20 @@ bool ApplicationTcpAllowed(ApplicationTcp* policy, uint32_t src, uint32_t dst, u
     }
     CloseHandle(process);
     return false;
+}
+
+bool ApplicationTcpAllowed(ApplicationTcp* policy, uint32_t src, uint32_t dst, uint16_t sport,
+                           uint16_t dport) {
+    return allowed(policy, (ApplicationAddress){.v4 = src}, (ApplicationAddress){.v4 = dst}, sport, dport);
+}
+
+bool ApplicationTcpAllowed6(ApplicationTcp* policy, const void* src, const void* dst, uint16_t sport,
+                            uint16_t dport) {
+    ApplicationAddress local = {.ipv6 = true}, remote = {.ipv6 = true};
+    memcpy(&local.v6, src, sizeof(local.v6));
+    memcpy(&remote.v6, dst, sizeof(remote.v6));
+    if (IN6_IS_ADDR_LINKLOCAL(&local.v6)) {
+        return false;
+    }
+    return allowed(policy, local, remote, sport, dport);
 }

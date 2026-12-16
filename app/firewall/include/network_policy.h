@@ -54,6 +54,8 @@ bool NetworkServiceListening(const ServiceIdentity* service, uint32_t ip, unsign
 bool NetworkLocalSocketPair(unsigned port, unsigned peer, bool handshake);
 /** @brief Obtain a unique live TCP owner from a fresh Windows snapshot, or zero. */
 DWORD NetworkTcpOwner(uint32_t src, uint32_t dst, unsigned sport, unsigned dport);
+/** @brief Obtain a unique unscoped IPv6 owner using 16-byte network-order addresses and host-order ports. */
+DWORD NetworkTcpOwner6(const void* src, const void* dst, unsigned sport, unsigned dport);
 /** @brief Check a TCP connection against the OS endpoint owner and the expected SCM service. */
 bool NetworkServiceFlow(NetworkPolicy* policy, uint32_t src, uint32_t dst, unsigned sport, unsigned dport,
                         const ServiceIdentity* service, bool closing);
