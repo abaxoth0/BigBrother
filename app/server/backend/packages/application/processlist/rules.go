@@ -46,7 +46,7 @@ func Compile(text string) ([]string, error) {
 		stem, exe := strings.CutSuffix(name, ".exe")
 		prefix := strings.TrimSuffix(stem, "*")
 		if !exe || prefix == "" || len(name) > 255 ||
-			strings.ContainsAny(prefix, `<>:"/\|?*!`) || strings.IndexFunc(prefix, unicode.IsControl) >= 0 {
+			strings.ContainsAny(prefix, `<>:"/\|?*![]`) || strings.IndexFunc(prefix, unicode.IsControl) >= 0 {
 			return nil, fmt.Errorf("line %d: expected an executable name such as game.exe or game*.exe", i+1)
 		}
 

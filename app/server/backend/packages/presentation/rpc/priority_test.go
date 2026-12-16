@@ -47,10 +47,10 @@ func TestPriorityWhitelistProtocol(t *testing.T) {
 	ok("SAVE_WHITELIST", "base", "!github.com:443")
 	ok("SET_WHITELIST_ACTIVE", "base", "1")
 	ok("CREATE_TEMPORARY_WHITELIST", "temporary", "900", "0")
-	source := []string{"# grant", "[10]", "github.com:443", "[20]!gist.github.com"}
+	source := []string{"# grant", "[10]", "github.com:443", "[20]!gist.github.com", "[2001:0DB8::1]:443", "[20]![2001:db8::2]"}
 	ok("SAVE_WHITELIST", append([]string{"temporary"}, source...)...)
 	ok("SET_WHITELIST_ACTIVE", "temporary", "1")
-	if got := handlerResponse(t, frontend, request("GET_WHITELISTS")); !strings.Contains(got, "temporary:2:true") {
+	if got := handlerResponse(t, frontend, request("GET_WHITELISTS")); !strings.Contains(got, "temporary:4:true") {
 		t.Fatalf("declaration counted as a rule: %q", got)
 	}
 	var saved strings.Builder
@@ -62,7 +62,7 @@ func TestPriorityWhitelistProtocol(t *testing.T) {
 	if got := handlerResponse(t, frontend, request("GET_WHITELIST", "temporary")); got != saved.String() {
 		t.Fatalf("source or order changed: %q", got)
 	}
-	for _, invalid := range [][]string{{"github.com", "[10]"}, {"[10]", "[20]"}, {"[-1]github.com"}} {
+	for _, invalid := range [][]string{{"github.com", "[10]"}, {"[10]", "[20]"}, {"[-1]github.com"}, {"[2001:db8::1]:65536"}} {
 		if got := handlerResponse(t, frontend, request("SAVE_WHITELIST", append([]string{"temporary"}, invalid...)...)); !strings.HasPrefix(got, "ERROR\n") {
 			t.Fatalf("accepted malformed header: %v: %q", invalid, got)
 		}
@@ -71,7 +71,7 @@ func TestPriorityWhitelistProtocol(t *testing.T) {
 		t.Fatal("rejected save changed the installed list")
 	}
 	response := handlerResponse(t, frontend, request("GET_COMPOSED_WHITELIST_DETAILS"))
-	for _, rule := range []string{"!github.com:443", "[10]github.com:443", "[20]!gist.github.com"} {
+	for _, rule := range []string{"!github.com:443", "[10]github.com:443", "[20]!gist.github.com", "[10][2001:db8::1]:443", "[20]![2001:db8::2]"} {
 		if !strings.Contains(response, rule) {
 			t.Fatalf("missing effective priority: %q", response)
 		}
@@ -87,7 +87,8 @@ func TestPriorityWhitelistProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 	response = handlerResponse(t, backend, request("GET_WHITELIST", "eve", "token"))
-	if !strings.Contains(response, "[10]github.com:443") || strings.Contains(response, "\n4\n[10]\n") {
+	if !strings.Contains(response, "[10]github.com:443") || !strings.Contains(response, "[10][2001:db8::1]:443") ||
+		!strings.Contains(response, "[20]![2001:db8::2]") || strings.Contains(response, "\n4\n[10]\n") {
 		t.Fatalf("client download did not resolve list defaults: %q", response)
 	}
 	ok("UPDATE_WHITELIST_TIMER", "temporary", "900", "0", "0")

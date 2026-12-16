@@ -43,7 +43,7 @@ public class WhitelistEntry
         if (isException)
             domain = body.Substring(1);
 
-        int colon = domain.IndexOf(':');
+        int colon = WhitelistRules.PortSeparator(domain);
         if (colon >= 0)
         {
             entry.Ports = domain[(colon + 1)..].Trim('{', '}');

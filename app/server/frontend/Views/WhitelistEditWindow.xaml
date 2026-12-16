@@ -77,7 +77,11 @@
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
 
-                <TextBlock Grid.Row="0" Text="Записи (по одной на строку):" FontWeight="Bold" Margin="0,0,0,5"/>
+                <StackPanel Grid.Row="0" Margin="0,0,0,5">
+                    <TextBlock Text="Записи (по одной на строку)" FontWeight="Bold"/>
+                    <TextBlock Text="IPv6 укажите в скобках, например [2001:db8::1]:443. Сначала обновите клиенты."
+                               TextWrapping="Wrap" Foreground="{StaticResource TextDim}"/>
+                </StackPanel>
                 <Border Grid.Row="1" Background="{StaticResource InputBackground}"
                         BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
                     <Grid>

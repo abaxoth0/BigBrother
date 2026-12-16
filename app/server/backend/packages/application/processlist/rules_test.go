@@ -14,7 +14,7 @@ func TestProcessRules(t *testing.T) {
 
 	for _, bad := range []string{
 		"*.exe", "game.exe\n[10]", "a?.exe", "c:\\game.exe", "game.exe:80",
-		"foo*bar.exe", "!", "\x00bad.exe", strings.Repeat("x", 8193),
+		"foo*bar.exe", "[10][2]game.exe", "game[1].exe", "!", "\x00bad.exe", strings.Repeat("x", 8193),
 	} {
 		if _, err := Compile(bad); err == nil {
 			t.Errorf("accepted %q", bad)

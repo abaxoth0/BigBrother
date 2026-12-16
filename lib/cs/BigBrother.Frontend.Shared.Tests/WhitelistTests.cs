@@ -12,7 +12,7 @@ static class WhitelistTests
     {
         PriorityTests.Run();
         string[] selectors = ["", ":443", ":{0-1023}", ":443|80|53|20|22", ":{0-1023|5432|2000-3000}"];
-        foreach (string host in new[] { "1.1.1.1", "example.com", "*.example.com", "\"example\"" })
+        foreach (string host in new[] { "1.1.1.1", "[2001:db8::1]", "[::1]", "example.com", "*.example.com", "\"example\"" })
         foreach (string selector in selectors)
         foreach (string prefix in new[] { "", "!" })
         {
@@ -34,8 +34,27 @@ static class WhitelistTests
         }
         foreach (string selector in new[] { "", "{}", "{1", "1}", "{1}}", "{1|}", "|1", "1||2", "1|", "-1", "1-", "2-1", "65536", "1-65536", "9999999999999", "1:2", "+1", "1 2", "{1-2-3}" })
             Check(WhitelistRules.Analyze("1.1.1.1:" + selector).HasErrors, "Reject malformed ports: " + selector);
-        foreach (string rule in new[] { "https://example.com:443", "[::1]:443", "1.1.1.1/24:443", "*.1.1.1.1:443", "\"\":443" })
+        foreach (string rule in new[] { "https://example.com:443", "::1", "1.1.1.1/24:443", "*.1.1.1.1:443", "\"\":443" })
             Check(WhitelistRules.Analyze(rule).HasErrors, "Host validation retained");
+
+        foreach (string invalid in new[] {
+            "[::1", "2001:db8::1:443", "[::1]443", "[::1]junk:443", "[[::1]]", "[::1]:", "[::1]:65536",
+            "[::1]:{2-1}", "![fe80::1%12]", "[fe80::1%en0]", "[::ffff:192.0.2.1]", "[::ffff:c000:201]",
+            "[192.0.2.1]", "[1]![2]host", "[bad:host]", "[2001:::1]", "[::1]/128", "[::192.0.02.1]" })
+            Check(WhitelistRules.Analyze(invalid).HasErrors, "Malformed IPv6 rule accepted: " + invalid);
+
+        var ipv6 = WhitelistRules.Analyze("[7]\n[2001:0DB8:0:0::1]:{80|443}\n[9]![2001:db8::1]:443");
+        Check(!ipv6.HasErrors && ipv6.Rules[0].IsIp && ipv6.Rules[0].Priority == 7, "IPv6 address lost default priority");
+        Check(WhitelistRules.Test(ipv6, "[2001:db8::1]:80").StartsWith("Разрешён"), "Equivalent IPv6 spelling");
+        Check(WhitelistRules.Test(ipv6, "[2001:db8::01]:443").StartsWith("Исключён"), "IPv6 port exception");
+        Check(WhitelistRules.Test(ipv6, "[2001:db8::1]").StartsWith("Доступ зависит"), "IPv6 checker lost port dependence");
+        Check(WhitelistRules.Test(ipv6, "[2001:db8::2]:80").StartsWith("Не разрешён"), "Distinct IPv6 addresses merged");
+        Check(WhitelistRules.Test(ipv6, "[2001:db8::1]:80|443").StartsWith("Введите"), "IPv6 checker accepted multiple ports");
+        Check(WhitelistRules.Analyze("[2001:db8::1]\n[2001:db8:0::1]").HasErrors, "Equivalent IPv6 duplicate");
+        Check(WhitelistRules.Analyze("[2001:db8::1]\n![2001:db8:0::1]").HasErrors, "Equivalent IPv6 conflict");
+        var address = WhitelistEntry.Parse("[10]![2001:db8::1]:{80|443}");
+        Check(address.Domain == "[2001:db8::1]" && address.Priority == 10 && address.Ports == "80|443" &&
+            address.MatchType == WhitelistMatchType.Exception, "IPv6 address display lost ports or priority");
 
         foreach (string selector in new[] { ":53", ":80|53|443", ":{0-1023}", ":{53-54}", ":{52-53}" })
         {
