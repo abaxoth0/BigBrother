@@ -48,7 +48,9 @@ BB_MATRIX_HOST=fd42:bb:16::10 BB_MATRIX_GUEST=fd42:bb:16::20 BB_MATRIX_DNS=fd42:
 
 The IPv6 fixture returns AAAA records and empty A answers. Use an isolated guest with a route for IPv6 connectivity checks. Some browsers can suppress AAAA requests when the guest has only an on-link private prefix. Confirm that all baseline cases reach the origin before activating the firewall. Keep management access over IPv4, restore the adapter settings afterwards and use a separate log per origin process.
 
-Run the staged DNS check in each phase. It compares all three names over UDP and TCP. It fails on any unexpected result, including a baseline timeout. The same check accepts IPv4 addresses for an A-record fixture.
+Run `./test-dns.tests.ps1` from this source directory in PowerShell to check the expected responses without changing network settings.
+
+Run the staged DNS check in each phase. It compares all three names over UDP and TCP. It fails on any unexpected result, including a baseline timeout. For a filtered TCP query to an excluded or unlisted name, Windows can report either `ERROR_TIMEOUT` or `NO_PACKET`. Confirm that neither name reached the fixture in the filtered interval. The same check accepts IPv4 addresses for an A-record fixture.
 
 ```powershell
 & "$stage\test-dns.ps1" -Phase baseline -Resolver fd42:bb:16::10 -Origin fd42:bb:16::10
