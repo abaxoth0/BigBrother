@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Disabling the blanket IPv6 block now applies the whitelist to IPv6 traffic. The block remains on by default and in managed proxy mode. Upgrade older clients before disabling it or distributing IPv6 rules.
+- Disabling the blanket IPv6 block now applies the whitelist to IPv6 traffic. The firewall restores the saved setting before its first DNS lookup. The block remains on by default and in managed proxy mode. Upgrade older clients before disabling it or distributing IPv6 rules.
 - The firewall, server and editors support bracketed IPv6 rules with ports, priorities and exclusions. DNS learning, direct web inspection and pinned application exceptions now support IPv6.
 
 - Experimental direct filtering checks visible TLS SNI and plaintext HTTP Host against the destination’s DNS answers and current site rules. For ECH or GREASE, exact and suffix wildcard rules require a live DNS answer for the specific visible name. Administrators can reject all such offers with `reject_ech=1`. A genuinely encrypted inner name stays hidden.

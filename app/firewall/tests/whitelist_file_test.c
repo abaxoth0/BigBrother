@@ -116,8 +116,16 @@ int main(void) {
     assert(!g_Whitelist.count && !g_Blacklist.count && !g_IpAllowlist.count);
     assert(DeleteFileA(path));
     snprintf(g_WhitelistPath, sizeof(g_WhitelistPath), "%s", path);
+    assert(GetTempFileNameA(directory, "bbi", 0, g_ConfigPath));
+    g_BlockIpv6 = 0;
     assert(load_initial_policy() == STATUS_OK);
     assert(GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES);
+    assert(g_BlockIpv6 == 1);
+    assert(WritePrivateProfileStringA("filtration", "block_ipv6", "0", g_ConfigPath));
+    assert(load_initial_policy() == STATUS_OK && !g_BlockIpv6);
+    assert(WritePrivateProfileStringA("filtration", "block_ipv6", "0bad", g_ConfigPath));
+    assert(load_initial_policy() == STATUS_OK && g_BlockIpv6);
+    assert(DeleteFileA(g_ConfigPath));
     write_policy(path, "example.com\n");
     assert(load_initial_policy() == STATUS_OK);
     assert(g_Whitelist.count == 1);
