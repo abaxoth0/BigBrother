@@ -1,6 +1,32 @@
 # Direct HTTP and HTTPS firewall qualification on Windows 10
 
-The installed BigBrother Firewall service ran its direct network filter on Windows 10 Pro build 19045. The test policy admitted `allow.bbqual.test` on TCP 80 and 443. A separate Linux host served both that name and `deny.bbqual.test` on the same IPv4 address, with one TLS certificate valid for both. The client reached the origin across the guest network.
+## IPv6 and IPv4 qualification on December 16, 2026
+
+The Windows 10 Pro guest (build 19045) ran the firewall from `8d74df4` as an installed service with a temporary client directory and an offline fallback policy. A separate Linux fixture provided private DNS and two sites sharing one address and one certificate. The BigBrother server was stopped. These runs cover local enforcement on the client. They do not exercise remote management between two Windows machines.
+
+The policy used `block_ipv6=0`, `inspect_web_names=1`, `*.bbqual.test:{80|443}` and `!deny.bbqual.test:{80|443}`. Each of the five browser versions listed below ran HTTP, ordinary HTTPS, clear SNI and a fresh-lookup HTTP/2 reuse case as a standard user. Windows curl ran HTTP and HTTPS. The verifier checked each browser result against independent origin logs and earlier successful controls for the same browser, version and mode.
+
+| Origin | Filtered cases passed | Expected allowed requests received | Excluded requests received |
+| --- | ---: | ---: | ---: |
+| IPv6 `fd42:bb:16::10` | 22/22 | 44/44 | 0 |
+| IPv4 `192.168.122.1` | 22/22 | 44/44 | 0 |
+
+The IPv6 fixture returned AAAA records and empty A answers. All 66 expected requests arrived in the unfiltered controls. The verifier checked the IPv6 destination on every receipt in both phases. Connection reuse remains [partially mitigated](../TODO.md#shared-ip-addresses-and-remaining-work).
+
+### Startup, DNS and endpoint checks
+
+- Before the startup fix, an exact hostname could be unavailable even 16 seconds after starting the firewall. The firewall now reads the saved IPv6 setting before its first DNS lookup. After three consecutive restarts with an empty DNS cache, the service logged a successful AAAA lookup and the first HTTP request succeeded each time. All six applications also passed ordinary HTTPS with the exact hostname rule.
+- Both DNS transports resolved all three test names in the controls. During direct inspection only the allowed name reached the test resolver. Excluded and unlisted UDP queries returned REFUSED. Windows reported either a timeout or no packet for blocked TCP queries.
+- With a bracketed IPv6 literal, HTTP worked on the allowed port in both address and direct inspection modes. An unmatched port, a tied exclusion and the blanket block each prevented access.
+- Two byte-identical executables in different paths under Program Files reached the private TCP endpoint before filtering. With filtering active only the pinned executable reached it. The first IPv6 build blocked a same-process TCP pair on `::1`. After the firewall began checking both owners in the Windows IPv6 TCP table, this test passed. A separate process could connect to the test listener only with filtering off.
+
+**Stopping the firewall ends enforcement.** In a separate HTTP check on a preliminary build, a request to an excluded name timed out. The test script stopped the services immediately afterwards. The origin recorded the request about five seconds after the timeout. On the final build, keeping filtering active for more than a minute after the timeout produced no such receipt. A timeout alone cannot prove that a request will never arrive.
+
+### Test environment and evidence
+
+Initially Firefox and curl reached the private IPv6 site while the Chromium browsers requested A records only. Adding an on-link route for the [Chromium IPv6 connectivity check](https://raw.githubusercontent.com/chromium/chromium/main/net/dns/host_resolver_manager.cc) restored Chrome, Yandex and Opera in this lab. Edge also needed the temporary on-link route for `2000::/3`. Both phases then ran on the same isolated network without an IPv6 internet gateway. The guest's original routes, DNS settings and service paths were restored.
+
+The [test guide](../../scripts/tests/browser-matrix/README.md#ipv6-only-origin-and-dns) describes the fixture and checks. The tested firewall's SHA-256 was `e4d736870eae7e8d53169230cc6cd31a44f65bb10e8fd7d59f9268e98f1992d9`. Local logs under `build/v6qa/matrix` include IPv6 controls `4b1ec08036` and `55e138a729`, IPv6 filtered runs `2cb103f8ba` and `634cd048ab`, exact-rule run `5598364050` and IPv4 filtered runs `67ba6ad150` and `b2299ac245`. The IPv4 controls came from the earlier qualification below. In the first IPv4 run of Chrome, Opera and Yandex (`7480b90917`), the test runner timed out connecting to Yandex’s local debugging port before the clear-SNI navigation. The other 11 cases passed. All 12 passed on the sequential rerun with unchanged rules and binaries.
 
 ## December 16 DNS and application qualification
 
