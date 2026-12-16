@@ -36,8 +36,9 @@ class QualificationTest(unittest.TestCase):
             for name in ("first", "image")
         ]
 
-    def finish(self):
-        self.log.write_text(json.dumps(self.start) + '\n{"event":"pass"}\n')
+    def finish(self, *observations):
+        events = [self.start, *observations, {"event": "pass"}]
+        self.log.write_text("".join(json.dumps(event) + "\n" for event in events))
 
     def test_allowed_and_blocked(self):
         self.assertEqual(
@@ -96,6 +97,36 @@ class QualificationTest(unittest.TestCase):
         for observations in ([], [dict(hello, ech_extension=False)]):
             with self.assertRaisesRegex(ValueError, "recorded ECH offer"):
                 qualify(self.log, self.events + observations, require_ech_offer=True)
+
+    def test_reuse_needs_shared_connection_and_cross_origin_control(self):
+        self.start.update(mode="reuse", phase="baseline")
+        image = dict(event="image", token="second", host="deny.bbqual.test", size="1x1")
+        self.finish(image)
+        excluded = dict(self.events[0], host="deny.bbqual.test", token="run-second", path="/pixel.png")
+        events = [self.events[0], excluded, self.events[1]]
+        self.assertTrue(qualify(self.log, events)["authority_differs_from_sni"])
+        excluded["connection"] = "tcp-2"
+        with self.assertRaisesRegex(ValueError, "one HTTP/2"):
+            qualify(self.log, events)
+        self.start["phase"] = "filtered"
+        self.finish()
+        with self.assertRaisesRegex(ValueError, "cross-origin image result"):
+            qualify(self.log, self.events)
+        self.finish(dict(image, size="error"))
+        qualify(self.log, self.events)
+        with self.assertRaisesRegex(ValueError, "Incorrect server receipts"):
+            qualify(self.log, events)
+
+    def test_ech_policy_needs_server_confirmation_in_both_phases(self):
+        for phase in ("baseline", "filtered"):
+            self.start.update(mode="ech-policy", phase=phase)
+            self.finish()
+            accepted = phase == "baseline"
+            events = [dict(event, ech_accepted=accepted) for event in self.events]
+            qualify(self.log, events)
+            for invalid in (self.events, [dict(event, ech_accepted=not accepted) for event in self.events]):
+                with self.assertRaisesRegex(ValueError, "ECH acceptance"):
+                    qualify(self.log, invalid)
 
     def test_empty_session(self):
         (self.root / "session.txt").write_text("CLEAN user=False directory=False")

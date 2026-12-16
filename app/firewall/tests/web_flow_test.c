@@ -85,7 +85,67 @@ static void download_and_half_close(WebFlows* flows) {
     assert(submit(flows, http, ack, end + 1, NULL, 0, 1500003) == WEB_FLOW_DENY);
 }
 
+static bool check_frame(const uint8_t* data, size_t size, void* context) {
+    ++*(int*)context;
+    return size == 12 && data[0] == 42;
+}
+
+static int replay_dns(HANDLE handle, void* packet, UINT length, WINDIVERT_ADDRESS* addr) {
+    (void)handle;
+    (void)addr;
+    assert(length == 1 && !*(uint8_t*)packet);
+    ++sent;
+    return 1;
+}
+
+static void tcp_dns(void) {
+    WebFlows* flows = WebFlowsCreate();
+    WebTuple tuple = {1, 2, 1, 50000, 53};
+    WINDIVERT_ADDRESS addr = {0};
+    WINDIVERT_TCPHDR tcp = syn;
+    int count = 0;
+    uint8_t data[28] = {0, 12, 42, [15] = 12, 43};
+    sent = 0;
+    assert(WebFlowDns(flows, tuple, &tcp, NULL, 0, NULL, 0, &addr, check_frame, &count, replay_dns, NULL,
+                      1) == WEB_FLOW_ALLOW);
+    tcp = ack;
+    tcp.SeqNum = htonl(1);
+    assert(WebFlowDns(flows, tuple, &tcp, data, 1, data, 1, &addr, check_frame, &count, replay_dns, NULL,
+                      2) == WEB_FLOW_HELD);
+    assert(!sent && !count);
+    tcp.SeqNum = htonl(2);
+    assert(WebFlowDns(flows, tuple, &tcp, data + 1, 13, data + 1, 13, &addr, check_frame, &count, replay_dns,
+                      NULL, 3) == WEB_FLOW_ALLOW);
+    assert(sent == 1 && count == 1);
+    tcp.SeqNum = htonl(15);
+    assert(WebFlowDns(flows, tuple, &tcp, data, 28, data, 28, &addr, check_frame, &count, replay_dns, NULL,
+                      4) == WEB_FLOW_DENY);
+    assert(count == 3);
+    WebTuple reply = {tuple.dst, tuple.src, tuple.iface, tuple.dport, tuple.sport};
+    tcp = syn;
+    tcp.Ack = 1;
+    assert(WebFlowDns(flows, reply, &tcp, NULL, 0, NULL, 0, &addr, check_frame, &count, replay_dns, NULL,
+                      5) == WEB_FLOW_ALLOW);
+    tcp = ack;
+    tcp.SeqNum = htonl(1);
+    assert(WebFlowDns(flows, reply, &tcp, data, 14, data, 14, &addr, check_frame, &count, replay_dns, NULL,
+                      6) == WEB_FLOW_ALLOW);
+    tcp = syn;
+    assert(WebFlowDns(flows, tuple, &tcp, NULL, 0, NULL, 0, &addr, check_frame, &count, replay_dns, NULL,
+                      7) == WEB_FLOW_ALLOW);
+    tcp = (WINDIVERT_TCPHDR){.Rst = 1};
+    assert(WebFlowDns(flows, tuple, &tcp, NULL, 0, NULL, 0, &addr, check_frame, &count, replay_dns, NULL,
+                      8) == WEB_FLOW_ALLOW);
+    tcp = ack;
+    tcp.SeqNum = htonl(15);
+    assert(WebFlowDns(flows, reply, &tcp, data, 14, data, 14, &addr, check_frame, &count, replay_dns, NULL,
+                      9) == WEB_FLOW_DENY);
+    WebFlowsDestroy(flows);
+}
+
 int main(void) {
+    tcp_dns();
+    sent = 0;
     WebFlows* flows = WebFlowsCreate();
     assert(flows);
     http_requests(flows);

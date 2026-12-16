@@ -2,11 +2,44 @@
 
 The installed BigBrother Firewall service ran its direct network filter on Windows 10 Pro build 19045. The test policy admitted `allow.bbqual.test` on TCP 80 and 443. A separate Linux host served both that name and `deny.bbqual.test` on the same IPv4 address, with one TLS certificate valid for both. The client reached the origin across the guest network.
 
-## December 16 follow-up
+## December 16 DNS and application qualification
+
+**22 of 22 cases passed with DNS filtering and a wildcard rule.** The Windows 10 guest ran the release firewall with SHA-256 `10ea1f8a8cb57672328aefd4bb76dee7ea388a7ad961b7be151f7772584126e0` and local fallback rules `*.bbqual.test:{80|443}` and `!deny.bbqual.test:{80|443}`. Both test sites used one IPv4 address and certificate. The separate Linux test host supplied DNS, the website and a test TCP endpoint. The BigBrother server service was stopped. These tests cover the client’s local enforcement.
+
+| Standard-user application | HTTP | Normal HTTPS | Clear SNI control | Allowed page, then excluded image |
+| --- | --- | --- | --- | --- |
+| Edge 159.0.4402.55 | Pass | Pass | Pass | Pass |
+| Chrome 158.0.8127.107 | Pass | Pass | Pass | Pass |
+| Firefox 148.0.2 | Pass | Pass | Pass | Pass |
+| Opera 142.0.6098.32 | Pass | Pass | Pass | Pass |
+| Yandex Browser 26.11.3.960 | Pass | Pass | Pass | Pass |
+| Windows curl 8.13.0 | Pass | Pass | Outside scope | Outside scope |
+
+The 22 controls produced 66 expected requests. The final filtered runs produced all 44 allowed requests and zero excluded requests. Each ordinary browser HTTPS case required independent handshake evidence for the ECH extension. The ordinary fixture had no ECH configuration. All eight firewall regression executables also passed in Windows. Local evidence in `build/dns-qa` includes controls `dcea3e2c0c` and `f58009e511`, filtered runs `8c0c39b659` and `fb7b1457ca`, and independent DNS and HTTP receipts. An earlier build also passed the matrix before TCP lifecycle handling was refined. The final release repeated ordinary HTTPS with exact hostname rules in all five browsers (`fae0aaa1e0`). The ten allowed requests arrived and no excluded requests reached the server.
+
+### What the reuse test establishes
+
+The test used the private network resolver, fresh browser profiles and a cleared Windows DNS cache between phases. No hosts file mappings were used. With filtering off, all five browsers fetched an image from the second hostname on the first hostname’s existing HTTP/2 connection. With filtering on, each browser reported an image error for the excluded site and then loaded the allowed image on the original connection. No excluded request reached the origin.
+
+**This is a mitigation for fresh lookups.** The packet filter cannot see later encrypted request authorities on an admitted connection. Cached names and origins already known to the client may require no fresh lookup. A name allowed on another port can also remain resolvable. Per-request enforcement on reused connections remains [open for later research](../TODO.md#shared-ip-addresses-and-remaining-work).
+
+The resolver returned the same A record for the allowed, excluded and unlisted test names in separate UDP and TCP controls. With filtering active the allowed name resolved over both transports. Excluded and unlisted UDP queries returned REFUSED. Their TCP queries timed out. Only the allowed test name reached the upstream resolver during this filtered comparison.
+
+### Managed browsers and standalone applications
+
+The managed-browser comparison `82b8842695` passed eight HTTPS and reuse cases across Chrome, Edge, Firefox and Yandex with the [administration tool](../BROWSER-NAME-POLICY.md) applied on an earlier build. This included a DNS policy for Yandex. It does not establish that the consumer Yandex edition honors the enterprise setting.
+
+A separate comparison used the private ECH-capable TLS server with application-managed DNS over HTTPS and the packet firewall stopped. The initial fixture did not produce a valid positive control on Chrome and Edge. After adding the explicit target, port and HTTP/2 protocol to the HTTPS record, the server confirmed genuine ECH on Chrome, Edge and Firefox (`cfe46dbc96`). Applying only the ECH policies preserved page and image access without ECH acceptance in all three browsers (`1e90e400d1`). Firefox still sent a dummy extension. Browser policies were restored and registry rollback tests passed on Windows PowerShell 5.1. Opera and Yandex have no verified ECH switch here.
+
+Two byte-identical native TCP clients ran under a temporary standard account from different paths under Program Files. Both reached the private endpoint before filtering. With the application rule in place, only the configured executable produced a server receipt. The copy timed out. Both reached the server again after restoration. The exception was scoped to the approved path, SHA-256 digest and TCP endpoint. It does not inspect a trusted program’s encrypted requests.
+
+The guest controller restored the original DNS configuration and service paths and running states. It removed all temporary test users, profiles and directories. The private listeners were stopped and the fixture keys removed. The [test guide](../../scripts/tests/browser-matrix/README.md) describes the DNS, reuse and ECH comparisons.
+
+## Earlier December 16 exact-rule qualification
 
 **17 of 17 cases passed under standard Windows accounts.** Edge 158.0.4370.61, Chrome 158.0.8127.107, Firefox 148.0.2, Opera 142.0.6098.32 and Yandex Browser 26.11.3.960 each passed plaintext HTTP, ordinary HTTPS with an ECH offer, and HTTPS with ECH disabled. Windows curl 8.13.0 passed both HTTP and HTTPS. The paired controls produced 51 expected requests. The filtered cases produced 34 expected requests for the allowed name (page and image) and zero requests with the excluded tokens. The seven Windows firewall regression executables also passed.
 
-The previous parser classified every ECH offer as an unknown hostname. A browser can send a dummy ECH offer (GREASE) when the server publishes no ECH configuration. The new parser retains the visible outer SNI of a well-framed offer. The packet filter requires an exact rule for that hostname and port, a matching live DNS answer for the destination and an allow priority above every matching exclusion. Setting `reject_ech=1` restores the previous behavior. [Client settings](../CLIENT-BACKEND.md#direct-web-hostname-inspection) · [RFC 9849 §6.2](https://www.rfc-editor.org/rfc/rfc9849.html#section-6.2)
+The previous parser classified every ECH offer as an unknown hostname. A browser can send a dummy ECH offer (GREASE) when the server publishes no ECH configuration. That version of the parser retained the visible outer SNI of a well-framed offer. That build required an exact rule for that hostname and port, a matching live DNS answer for the destination and an allow priority above every matching exclusion. Setting `reject_ech=1` restores the previous behavior. [Client settings](../CLIENT-BACKEND.md#direct-web-hostname-inspection) · [RFC 9849 §6.2](https://www.rfc-editor.org/rfc/rfc9849.html#section-6.2)
 
 The guest ran the release firewall binary with SHA-256 `c6d8eb20919b0ac3eaf27bd83adc0aef0f613034609f989fae8d3c1fa2501dee` under the installed service name using a temporary client directory. The local fallback rules were `allow.bbqual.test:{80|443}` and `!deny.bbqual.test:{80|443}`. Both test names resolved to the same private address. The five browsers used their ordinary TLS settings for the HTTPS regression and separate disposable profiles with ECH and QUIC disabled for the comparison. The origin served one certificate covering both names and published no ECH configuration. The verifier required the ECH extension on ordinary browser HTTPS connections.
 

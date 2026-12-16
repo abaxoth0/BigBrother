@@ -30,7 +30,7 @@ typedef struct {
     size_t bytes;
     unsigned count;
     HeldPacket *first, *last;
-    bool admitted;
+    bool admitted, tls;
 } WebFlow;
 
 /** @brief Bounded table of connection states, accessed by the packet worker. */
@@ -126,7 +126,7 @@ void WebFlowObservePeer(WebFlows* flows, WebTuple outbound, const WINDIVERT_TCPH
             return;
         }
     }
-    if (outbound.dport == 443 && flow->bytes && (int32_t)(ack - (flow->start + (uint32_t)flow->bytes)) >= 0) {
+    if (flow->tls && flow->bytes && (int32_t)(ack - (flow->start + (uint32_t)flow->bytes)) >= 0) {
         free(flow->prefix);
         flow->prefix = NULL;
         flow->bytes = 0;
@@ -172,22 +172,52 @@ static bool hold(WebFlow* flow, const void* packet, UINT length, const WINDIVERT
     return true;
 }
 
-WebFlowVerdict WebFlowAccept(WebFlows* flows, WebTuple tuple, const WINDIVERT_TCPHDR* tcp,
-                             const void* payload, UINT size, void* packet, UINT length,
-                             WINDIVERT_ADDRESS* address, WebNameAllowed allowed, void* context, WebSend send,
-                             HANDLE handle, ULONGLONG now) {
+/** @brief Inspect complete DNS messages, including queries batched in one TCP segment. */
+static WebIdentityResult dns_frames(const uint8_t* data, size_t length, DnsFrameAllowed check,
+                                    void* context) {
+    for (size_t offset = 0; offset < length;) {
+        if (length - offset < 2) {
+            return WEB_IDENTITY_MORE;
+        }
+        size_t size = ((size_t)data[offset] << 8) | data[offset + 1];
+        if (size < 12 || size > WEB_IDENTITY_MAX_BYTES - 2) {
+            return WEB_IDENTITY_INVALID;
+        }
+        offset += 2;
+        if (length - offset < size) {
+            return WEB_IDENTITY_MORE;
+        }
+        offset += size;
+    }
+    while (length) {
+        size_t size = ((size_t)data[0] << 8) | data[1];
+        if (!check(data + 2, size, context)) {
+            return WEB_IDENTITY_INVALID;
+        }
+        data += size + 2;
+        length -= size + 2;
+    }
+    return WEB_IDENTITY_FOUND;
+}
+
+/** @brief Share ordered TCP buffering and retransmission checks across web and resolver traffic. */
+static WebFlowVerdict accept_flow(WebFlows* flows, WebTuple tuple, const WINDIVERT_TCPHDR* tcp,
+                                  const void* payload, UINT size, void* packet, UINT length,
+                                  WINDIVERT_ADDRESS* address, WebNameAllowed allowed, DnsFrameAllowed dns,
+                                  void* context, WebSend send, HANDLE handle, ULONGLONG now) {
     uint32_t seq = ntohl(tcp->SeqNum);
-    bool opening = tcp->Syn && !tcp->Ack;
+    bool opening = tcp->Syn && (dns || !tcp->Ack);
     WebFlow* flow = lookup(flows, tuple, now, opening);
     if (!flow) {
         return WEB_FLOW_DENY;
     }
     if (opening) {
         clear(flow);
-        if (size || !allowed(NULL, false, context)) {
+        if (size || (!dns && !allowed(NULL, false, context))) {
             return WEB_FLOW_DENY;
         }
         flow->tuple = tuple;
+        flow->tls = !dns && tuple.dport == 443;
         flow->start = seq + 1;
         flow->expires = now + 15000;
         return WEB_FLOW_ALLOW;
@@ -216,11 +246,11 @@ WebFlowVerdict WebFlowAccept(WebFlows* flows, WebTuple tuple, const WINDIVERT_TC
             if (size <= overlap) {
                 return admit(flow, tcp, size, now);
             }
-            if (tuple.dport == 80) {
+            if (dns || tuple.dport == 80) {
                 return WEB_FLOW_DENY;
             }
         }
-        if (tuple.dport == 443) {
+        if (flow->tls) {
             return admit(flow, tcp, size, now);
         }
         if (offset != flow->bytes) {
@@ -251,18 +281,43 @@ WebFlowVerdict WebFlowAccept(WebFlows* flows, WebTuple tuple, const WINDIVERT_TC
     memcpy(prefix + flow->bytes, payload, size);
     flow->bytes += size;
     char name[254] = {0};
-    WebIdentityResult result = tuple.dport == 443
-                                   ? WebIdentityParseTls(prefix, flow->bytes, name)
-                                   : WebIdentityParseHttp(prefix, flow->bytes, tuple.dport, name);
+    WebIdentityResult result;
+    if (dns) {
+        result = dns_frames(prefix, flow->bytes, dns, context);
+    } else if (flow->tls) {
+        result = WebIdentityParseTls(prefix, flow->bytes, name);
+    } else {
+        result = WebIdentityParseHttp(prefix, flow->bytes, tuple.dport, name);
+    }
     if (result == WEB_IDENTITY_MORE && !tcp->Fin && hold(flow, packet, length, address)) {
         return WEB_FLOW_HELD;
     }
     bool outer_name = result == WEB_IDENTITY_OUTER_NAME;
-    if ((result != WEB_IDENTITY_FOUND && !outer_name) || !allowed(name, outer_name, context)) {
+    if ((result != WEB_IDENTITY_FOUND && !outer_name) || (!dns && !allowed(name, outer_name, context))) {
         clear(flow);
         return WEB_FLOW_DENY;
     }
     flow->admitted = true;
     release_held(flow, send, handle);
     return admit(flow, tcp, size, now);
+}
+
+WebFlowVerdict WebFlowAccept(WebFlows* flows, WebTuple tuple, const WINDIVERT_TCPHDR* tcp,
+                             const void* payload, UINT size, void* packet, UINT length,
+                             WINDIVERT_ADDRESS* address, WebNameAllowed allowed, void* context, WebSend send,
+                             HANDLE handle, ULONGLONG now) {
+    return accept_flow(flows, tuple, tcp, payload, size, packet, length, address, allowed, NULL, context,
+                       send, handle, now);
+}
+
+WebFlowVerdict WebFlowDns(WebFlows* flows, WebTuple tuple, const WINDIVERT_TCPHDR* tcp, const void* payload,
+                          UINT size, void* packet, UINT length, WINDIVERT_ADDRESS* address,
+                          DnsFrameAllowed check, void* context, WebSend send, HANDLE handle, ULONGLONG now) {
+    WebFlowVerdict result = accept_flow(flows, tuple, tcp, payload, size, packet, length, address, NULL,
+                                        check, context, send, handle, now);
+    if (result == WEB_FLOW_ALLOW) {
+        WebTuple reverse = {tuple.dst, tuple.src, tuple.iface, tuple.dport, tuple.sport};
+        WebFlowObservePeer(flows, reverse, tcp, size, now);
+    }
+    return result;
 }

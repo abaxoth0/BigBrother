@@ -370,11 +370,54 @@ int WhitelistAllowsRequest(const Whitelist *wl, const Whitelist *bl, const char 
     return request_priority(wl, host, ip, port, host == NULL) > request_priority(bl, host, ip, port, 0);
 }
 
+int WhitelistAllowsResolution(const Whitelist* wl, const Whitelist* bl, const char* host) {
+    if (!host || !*host) {
+        return 0;
+    }
+    uint64_t blocked[1024] = {0};
+    size_t allow = 0, deny = 0;
+    while (allow < wl->count) {
+        int excluded = deny < bl->count && bl->entries[deny].priority >= wl->entries[allow].priority;
+        const WhitelistEntry* rule = excluded ? &bl->entries[deny++] : &wl->entries[allow++];
+        if (rule->is_ip || !DnsCheckDomainLower(host, rule->pattern_lower)) {
+            continue;
+        }
+        if (!rule->port_count && excluded) {
+            return 0;
+        }
+        // A DNS question has no port. Apply higher-priority exclusions to whole ranges at a time.
+        for (size_t i = 0; i < (rule->port_count ? rule->port_count : 1); ++i) {
+            unsigned first = rule->port_count ? rule->ports[i].first : 0;
+            unsigned last = rule->port_count ? rule->ports[i].last : UINT16_MAX;
+            for (unsigned word = first / 64; word <= last / 64; ++word) {
+                uint64_t mask = UINT64_MAX;
+                if (word == first / 64) {
+                    mask <<= first % 64;
+                }
+                if (word == last / 64) {
+                    mask &= UINT64_MAX >> (63 - last % 64);
+                }
+                if (excluded) {
+                    blocked[word] |= mask;
+                } else if (mask & ~blocked[word]) {
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 int WhitelistAllowsOuterName(const Whitelist *wl, const Whitelist *bl, const char *host, uint32_t ip, int port) {
+    if (!host || !*host) {
+        return 0;
+    }
     for (size_t i = 0; i < wl->count; ++i) {
         const WhitelistEntry *rule = &wl->entries[i];
-        if (!rule->is_ip && !strcmp(host, rule->pattern_lower) && port_matches(rule, port))
+        if (!rule->is_ip && rule->pattern_lower[0] != '"' && port_matches(rule, port) &&
+            DnsCheckDomainLower(host, rule->pattern_lower)) {
             return rule->priority > request_priority(bl, host, ip, port, 0);
+        }
     }
     return 0;
 }

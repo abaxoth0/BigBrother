@@ -240,7 +240,30 @@ static void rule_parsing_test(void) {
     WhitelistFree(&rules);
 }
 
+static void resolution_test(void) {
+    const char rules[] =
+        "*.example.test:{0-64|443|65472-65535}\n"
+        "!private.example.test:0-64\n!private.example.test:443\n!private.example.test:65472-65535\n"
+        "!split.example.test:{0-63|443|65472-65535}\n"
+        "!priority.example.test\n[1]priority.example.test:443\n"
+        "!blocked.example.test\n192.0.2.1:443\n\"courses\":80\n";
+    Whitelist wl = {0}, bl = {0};
+    assert(!WhitelistLoadFromData(&wl, &bl, rules, sizeof(rules) - 1));
+    assert(WhitelistAllowsResolution(&wl, &bl, "sub.example.test"));
+    assert(WhitelistAllowsResolution(&wl, &bl, "split.example.test"));
+    assert(WhitelistAllowsResolution(&wl, &bl, "priority.example.test"));
+    assert(WhitelistAllowsResolution(&wl, &bl, "courses.test"));
+    assert(!WhitelistAllowsResolution(&wl, &bl, "private.example.test"));
+    assert(!WhitelistAllowsResolution(&wl, &bl, "blocked.example.test"));
+    assert(!WhitelistAllowsResolution(&wl, &bl, "notexample.test"));
+    assert(!WhitelistAllowsResolution(&wl, &bl, "192.0.2.1"));
+    assert(!WhitelistAllowsResolution(&wl, &bl, NULL));
+    WhitelistFree(&wl);
+    WhitelistFree(&bl);
+}
+
 int main(void) {
+    resolution_test();
     rule_parsing_test();
     ports_test();
     priorities_test();

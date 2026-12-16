@@ -18,7 +18,27 @@ BB_MATRIX_HOST=192.168.122.1 BB_MATRIX_GUEST=192.168.122.175 ./origin > events.j
 
 The origin needs permission to bind TCP 80/443 and UDP 443 on the specified private address. HTTP handlers accept only the fixture names from the guest, host and loopback. Keep the generated test keys on the host. Chromium-based browsers pin the fixture public key for the disposable browser process. Yandex additionally uses a fresh profile containing just the fixture leaf in its certificate database. Firefox trusts the test CA only in the disposable profile’s NSS database.
 
-## Run the controls
+## Exercise active DNS and connection reuse
+
+To test DNS filtering, skip the hosts-file steps below. On a private host with a spare IPv4 address reachable from the guest, start the origin with an extra resolver listener. Use the host’s actual private addresses. The example uses a separate resolver address because the virtualization service already occupies port 53 on the origin address.
+
+```sh
+BB_MATRIX_HOST=192.168.122.1 BB_MATRIX_GUEST=192.168.122.175 BB_MATRIX_DNS=172.17.0.1 ./origin > dns-events.jsonl
+```
+
+The resolver only serves the guest and never forwards queries. Set `$stage` to the shared folder in an elevated Windows PowerShell session before running the guest commands. Both test names and `unlisted.test` receive the same A answer with a 180-second TTL. Other names receive NXDOMAIN. Temporarily point the isolated guest’s IPv4 adapter at this DNS server, save and restore its original DNS configuration and clear the guest DNS cache between phases. Check for existing fixture entries in the hosts file before testing.
+
+Run the baseline with filtering off. Enable direct inspection with `reject_ech=0` and rules `*.bbqual.test:{80|443}` and `!deny.bbqual.test:{80|443}` for the filtered pass. Retain the rules needed to manage the guest. Run the following command in each phase with the matching phase value.
+
+```powershell
+& "$stage\run-guest.ps1" -Stage $stage -Phase baseline -Browsers edge,chrome,firefox,yandex,opera,curl -Modes https,http,clear-sni,reuse
+```
+
+Check all three names with `Resolve-DnsName -Type A -DnsOnly -Server 172.17.0.1`, once normally and once with `-TcpOnly`. All six controls should succeed. Under filtering, only the allowed name should resolve on either transport. Check the independent resolver log for excluded names in the filtered interval. An excluded UDP query should return REFUSED. An excluded TCP query may time out.
+
+The `reuse` case opens the allowed page first, tries an image from the other hostname, then loads a same-origin image. The baseline must deliver all three resources on the same HTTP/2 connection. In the filtered pass, the excluded image must fail without a server receipt and the allowed page and image must share one connection. This verifies the fresh lookup case only.
+
+## Hosts-file controls for exact rules
 
 Use an elevated 64-bit PowerShell on the guest to provision and delete the standard account. Each case starts a real browser from its installed location with a fresh profile. When Opera is installed in the original user's private profile, the coordinator copies only its application directory and compares both launcher and browser executable hashes. Pass `-OperaPath` for another installation.
 
@@ -42,7 +62,31 @@ The operator controls the installed policy and restores it afterwards. The coord
 - `clear-sni` disables ECH and QUIC in the disposable profile. The verifier requires origin ClientHello evidence for the absence of the ECH extension.
 - `h3` is an optional baseline transport check. The verifier requires real HTTP/3 receipts. Firefox controls its own transport selection. The TCP hostname filtering test uses `https` and `clear-sni`.
 
-The first navigation in a fresh connection pool targets the second hostname. Both names must load in the baseline. In the filtered phase that navigation must fail, while the allowed site and its 1×1 image must load. This ordering tests the initial connection decision. Per-request enforcement on a previously admitted HTTP/2 or HTTP/3 connection requires separate qualification.
+For the ordinary HTTP and HTTPS cases the first navigation in a fresh connection pool targets the second hostname. Both names must load in the baseline. In the filtered phase that navigation must fail, while the allowed site and its 1×1 image must load. This ordering tests the initial connection decision. Per-request enforcement on a previously admitted HTTP/2 or HTTP/3 connection requires separate qualification.
+
+## Isolate managed ECH negotiation
+
+Start a second instance in the private directory. It serves the HTTPS origin on TCP 28443 and a guest-only DNS-over-HTTPS fixture on TCP 28444. It generates a temporary ECH key in memory. Each request records the TLS server’s ECH acceptance decision.
+
+```sh
+BB_MATRIX_HOST=192.168.122.1 BB_MATRIX_GUEST=192.168.122.175 BB_MATRIX_ECH=1 ./origin > ech-events.jsonl
+```
+
+Use a clean test guest without existing ECH or browser DNS policies. Keep the packet firewall inactive during this isolated policy comparison. Run both phases using the same disposable profile settings. Do not enable `-UseSystemDns` for this comparison because the test needs the private DNS-over-HTTPS resolver in both phases.
+
+```powershell
+$tool = '.\scripts\Set-BrowserNamePolicy.ps1'
+$cases = @{ Stage=$stage; Browsers=@('chrome','edge','firefox'); Modes='ech-policy'; EchFixture='192.168.122.1' }
+& "$stage\run-guest.ps1" @cases -Phase baseline
+try {
+    & $tool -Action Enable
+    & "$stage\run-guest.ps1" @cases -Phase filtered
+} finally {
+    & $tool -Action Disable -Browsers Chrome,Edge,Firefox
+}
+```
+
+Verify against `ech-events.jsonl` using the baseline and filtered directories from this comparison. The verifier requires genuine ECH before management and successful HTTPS without ECH afterwards. A dummy extension may still be present.
 
 ## Verify the origin receipts
 
@@ -51,8 +95,9 @@ python3 scripts/tests/browser-matrix/verify.py /share/matrix/result-FILTERED /pr
   --baseline /share/matrix/result-BASELINE --require-ech-offer
 python3 -m unittest discover -s scripts/tests/browser-matrix
 node --test scripts/tests/browser-matrix/browser.test.cjs
+(cd scripts/tests/browser-matrix/origin && go test ./... && go vet ./...)
 ```
 
-Use `--require-ech-offer` for the GREASE regression. It requires the origin to observe the ECH extension on ordinary browser HTTPS connections in both phases. The fixture has no ECH configuration, so these offers exercise GREASE. The explicit clear-SNI controls must omit the extension, and curl uses its own TLS defaults.
+Use `--require-ech-offer` only for the ordinary GREASE regression with browser ECH policies inactive. It requires the origin to observe the ECH extension on ordinary browser HTTPS connections in both phases. The fixture has no ECH configuration, so these offers exercise GREASE. The explicit clear-SNI controls must omit the extension, and curl uses its own TLS defaults.
 
 The verifier matches unique tokens, HTTP authority, transport and a corresponding control for each browser version and mode. It fails on an excluded origin receipt, missing allowed page/image, unconfirmed transport, missing browser or incomplete account cleanup. Use multiple `--baseline` arguments for controls split across separate invocations. A single case JSONL can also be supplied together with its original session and exit-status files. Stop the fixture, archive the logs you need and remove its disposable keys.

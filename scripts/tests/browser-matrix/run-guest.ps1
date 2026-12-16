@@ -1,11 +1,15 @@
 param(
     [Parameter(Mandatory)][string]$Stage,
     [ValidateSet('edge','chrome','yandex','opera','firefox','curl')][string[]]$Browsers = @('edge','chrome','yandex','opera','firefox'),
-    [ValidateSet('https','http','clear-sni','h3')][string[]]$Modes = @('https','http'),
+    [ValidateSet('https','http','clear-sni','reuse','ech-policy','h3')][string[]]$Modes = @('https','http'),
     [Parameter(Mandatory)][ValidateSet('baseline','filtered')][string]$Phase,
+    [ipaddress]$EchFixture,
     [string]$OperaPath = (Join-Path $env:LOCALAPPDATA 'Programs\Opera\opera.exe')
 )
 $ErrorActionPreference = 'Stop'
+if ($Modes -contains 'ech-policy' -and (!$EchFixture -or $EchFixture.AddressFamily -ne 'InterNetwork')) {
+    throw 'Specify the private ECH fixture IPv4 address with -EchFixture.'
+}
 $Stage = (Resolve-Path $Stage).Path
 $run = [guid]::NewGuid().ToString('N').Substring(0,10)
 $name = "BBWM$run"
@@ -66,6 +70,7 @@ try {
             if ($browser -eq 'curl' -and $mode -notin 'http','https') { continue }
             $tag = "$run-$browser-$mode"
             $spec = @{tag=$tag; browser=$browser; mode=$mode; phase=$Phase; exe=$exe; version=$version}
+            if ($mode -eq 'ech-policy') { $spec.resolver = $EchFixture.IPAddressToString }
             $spec | ConvertTo-Json | Set-Content (Join-Path $dir 'case.json') -Encoding UTF8
             Note "START $tag $version"
             $p = Start-Process powershell.exe -Credential $cred -LoadUserProfile -WorkingDirectory $dir -PassThru -ArgumentList "-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File `"$dir\run-child.ps1`""

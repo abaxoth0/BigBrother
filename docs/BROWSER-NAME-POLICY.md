@@ -31,6 +31,8 @@ Restart all selected browsers, including background processes. Check the browser
 
 A browser may still send a dummy ECH extension (GREASE) with ECH disabled. Firefox explicitly documents this behavior. `reject_ech=1` can therefore block ordinary HTTPS even on a managed machine. To verify actual ECH suppression, compare server-confirmed ECH negotiation before and after enabling the policy against a private ECH-capable origin. The extension alone cannot prove acceptance. These settings cannot enforce individual requests on a reused encrypted connection.
 
+The [Windows 10 qualification](qualification/direct-web-firewall.md) used a private ECH-capable origin with the same disposable browser configuration in both phases. Chrome, Edge and Firefox negotiated genuine ECH before management and continued to load the page without ECH after management. Firefox retained its dummy extension.
+
 ## Remove
 
 ```powershell

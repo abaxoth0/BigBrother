@@ -200,6 +200,58 @@ static void check_response(uint16_t type, uint16_t query_flags, int edns, int fa
     assert(parsed.question.type == type && parsed.question.qclass == 1);
 }
 
+static void direct_dns_test(void) {
+    char folder[MAX_PATH], old_config[MAX_PATH];
+    strcpy(old_config, g_ConfigPath);
+    assert(GetTempPathA(sizeof(folder), folder));
+    assert(GetTempFileNameA(folder, "bbd", 0, g_ConfigPath));
+    assert(WritePrivateProfileStringA("filtration", "inspect_web_names", "1", g_ConfigPath));
+    const char rules[] = "*.net:443\n!xse-application-dns.net:443\n";
+    assert(!WhitelistLoadFromData(&g_Whitelist, &g_Blacklist, rules, strlen(rules)));
+    for (int type = 1; type <= 65; type += 64) {
+        UINT trimmed = make_query(type, 0x0100, 1);
+        input[41] = 'X';
+        run_packet();
+        assert(send_count == 1 && !output_addr.Outbound && output_len == trimmed);
+        DnsPacket reply = DnsParse(output + 28, output_len - 28);
+        assert(reply.is_valid && reply.is_response && reply.header.flags == 0x8185);
+        assert(!reply.header.answer_count && !reply.header.additional_count);
+        assert(!strcmp(reply.question.domain, "xse-application-dns.net"));
+        input[41] = 'A';
+        assert_passthrough();
+        input[41] = 'X';
+        g_FiltrationEnabled = 0;
+        assert_passthrough();
+    }
+    check_response(1, 0x0100, 1, 0);
+    static PendingDns pending[512];
+    DnsConnection conn = {pending, {1, 2, 3, 50000, 53}, false};
+    make_query(1, 0x0100, 0);
+    input[41] = 'X';
+    assert(!allowed_dns_frame(input + 28, input_len - 28, &conn));
+    input[41] = 'A';
+    assert(allowed_dns_frame(input + 28, input_len - 28, &conn));
+    conn.response = true;
+    input[30] = 0x81;
+    input[31] = 0x80;
+    input[35] = 1;
+    const uint8_t record[] = {0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, 3};
+    memcpy(input + input_len, record, sizeof(record));
+    assert(allowed_dns_frame(input + 28, input_len - 28 + sizeof(record), &conn));
+    assert(!allowed_dns_frame(input + 28, input_len - 28 + sizeof(record), &conn));
+    WebDestination dest = {0xc0000203, 443, time(NULL), false};
+    assert(allowed_web_name("ase-application-dns.net", true, &dest));
+    assert(!allowed_web_name("bse-application-dns.net", true, &dest));
+    dest.now += 61;
+    assert(!allowed_web_name("ase-application-dns.net", true, &dest));
+    WhitelistFree(&g_Whitelist);
+    WhitelistFree(&g_Blacklist);
+    IpAllowlistFree(&g_IpAllowlist);
+    IpAllowlistFree(&g_IpBlocklist);
+    assert(DeleteFileA(g_ConfigPath));
+    strcpy(g_ConfigPath, old_config);
+}
+
 static int peer_process(unsigned port) {
     WSADATA wsa;
     assert(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
@@ -357,6 +409,7 @@ int main(int argc, char** argv) {
     if (argc == 3 && !strcmp(argv[1], "--peer")) return peer_process((unsigned)atoi(argv[2]));
     socket_owner_test();
     policy_tests();
+    direct_dns_test();
     HANDLE ready = CreateEvent(NULL, TRUE, FALSE, NULL);
     assert(ready);
     fail_open = 1;

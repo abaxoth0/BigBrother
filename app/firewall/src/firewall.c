@@ -335,6 +335,8 @@ static int should_log_block(uint32_t dest_ip) {
     return 1;
 }
 
+#define DNS_PENDING_SLOTS 512
+
 /** @brief A short-lived resolver request tracked on the packet-processing thread. */
 typedef struct {
     uint32_t client, resolver, iface;
@@ -347,19 +349,75 @@ typedef struct {
 static bool dns_exchange(PendingDns *pending, const DnsPacket *dns, bool response, uint32_t client,
                          uint32_t resolver, uint32_t iface, uint16_t port) {
     if (!dns->is_valid || dns->question.qclass != 1) return false;
-    size_t slot = (client ^ resolver ^ iface ^ port ^ dns->header.transaction_id) % 512;
-    PendingDns *entry = &pending[slot];
+    size_t slot = (client ^ resolver ^ iface ^ port ^ dns->header.transaction_id) % DNS_PENDING_SLOTS;
+    PendingDns* entry = NULL;
     ULONGLONG now = GetTickCount64();
-    if (response) {
-        if (entry->until <= now || entry->client != client || entry->resolver != resolver ||
-            entry->iface != iface || entry->port != port || entry->id != dns->header.transaction_id || entry->type != dns->question.type ||
-            strcmp(entry->domain, dns->question.domain)) return false;
-        entry->until = 0;
-        return true;
+    for (unsigned i = 0; i < 8; ++i) {
+        PendingDns* candidate = &pending[(slot + i) % DNS_PENDING_SLOTS];
+        if (candidate->until <= now) {
+            if (!entry) {
+                entry = candidate;
+            }
+        } else if (candidate->client == client && candidate->resolver == resolver &&
+                   candidate->iface == iface && candidate->port == port &&
+                   candidate->id == dns->header.transaction_id && candidate->type == dns->question.type &&
+                   !strcmp(candidate->domain, dns->question.domain)) {
+            if (response) {
+                candidate->until = 0;
+                return true;
+            }
+            entry = candidate;
+            break;
+        }
+    }
+    if (response || !entry) {
+        return false;
     }
     *entry = (PendingDns){.client = client, .resolver = resolver, .iface = iface,
         .port = port, .id = dns->header.transaction_id, .type = dns->question.type, .until = now + 10000};
     strcpy(entry->domain, dns->question.domain);
+    return true;
+}
+
+/** @brief Save only answer records from a matched transaction while holding the policy lock. */
+static void learn_answers(const DnsPacket* dns) {
+    const char* name = dns->question.domain;
+    bool permit = WhitelistMatches(&g_Whitelist, name, RULE_ANY_PORT);
+    bool deny = WhitelistMatches(&g_Blacklist, name, RULE_ANY_PORT);
+    for (uint32_t i = 0; i < dns->answer_count; ++i) {
+        const DnsAnswer* record = &dns->answers[i];
+        uint32_t ip = record->ips[0];
+        if (permit) {
+            IpAllowlistAdd(&g_IpAllowlist, ip, name, record->ttl);
+        }
+        if (deny) {
+            IpAllowlistAdd(&g_IpBlocklist, ip, name, IP_BLOCKLIST_TTL);
+        }
+    }
+}
+
+/** @brief Resolver tuple in client-to-server order for both halves of a TCP exchange. */
+typedef struct {
+    PendingDns* pending;
+    WebTuple client;
+    bool response;
+} DnsConnection;
+
+/** @brief Check each length-delimited DNS message before forwarding the TCP data. */
+static bool allowed_dns_frame(const uint8_t* message, size_t length, void* context) {
+    DnsConnection* conn = context;
+    WebTuple t = conn->client;
+    DnsPacket dns = DnsParse(message, length);
+    if (!dns.is_valid || dns.is_response != conn->response || dns.question.qclass != 1 ||
+        (!conn->response && !DnsGetQuestionEnd(message, length)) ||
+        !strcmp(dns.question.domain, "use-application-dns.net") ||
+        !WhitelistAllowsResolution(&g_Whitelist, &g_Blacklist, dns.question.domain) ||
+        !dns_exchange(conn->pending, &dns, conn->response, t.src, t.dst, t.iface, t.sport)) {
+        return false;
+    }
+    if (conn->response) {
+        learn_answers(&dns);
+    }
     return true;
 }
 
@@ -442,14 +500,18 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
     void* payload_ptr = NULL;
     UINT payload_len = 0;
 
-    PendingDns *pending = calloc(512, sizeof(*pending));
+    // UDP and TCP use independent DNS transaction spaces.
+    PendingDns* pending = calloc(2 * DNS_PENDING_SLOTS, sizeof(*pending));
     bool inspect_web = GetPrivateProfileIntA("filtration", "inspect_web_names", 0, g_ConfigPath) != 0;
     bool reject_ech = GetPrivateProfileIntA("filtration", "reject_ech", 0, g_ConfigPath) != 0;
     WebFlows *web_flows = inspect_web ? WebFlowsCreate() : NULL;
+    WebFlows* dns_flows = inspect_web ? WebFlowsCreate() : NULL;
     LONG web_epoch = InterlockedCompareExchange(&g_FilterEpoch, 0, 0);
-    if (!pending || (inspect_web && !web_flows)) {
+    LONG dns_epoch = web_epoch;
+    if (!pending || (inspect_web && (!web_flows || !dns_flows))) {
         free(pending);
         WebFlowsDestroy(web_flows);
+        WebFlowsDestroy(dns_flows);
         CloseHandle(recv_event);
         WinDivertClose(handle);
         free(packet);
@@ -559,10 +621,32 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
         if (opening) NetworkNewFlow(&network, src_ip, dest_ip, sport, dport);
         bool dns_out = (udp_hdr || tcp_hdr) && addr.Outbound && dport == 53 &&
                        NetworkResolver(&network, addr.Network.IfIdx, dest_ip);
-        bool dns_in = udp_hdr && (!addr.Outbound || addr.Loopback) && sport == 53 &&
+        bool dns_in = (udp_hdr || tcp_hdr) && (!addr.Outbound || addr.Loopback) && sport == 53 &&
                       NetworkResolver(&network, addr.Network.IfIdx, src_ip);
-        bool allow_dns = tcp_hdr && (dns_out || (addr.Loopback && sport == 53 &&
-                                      NetworkResolver(&network, addr.Network.IfIdx, src_ip)));
+        bool direct_dns = inspect_web && g_FiltrationEnabled && !network.managed_web;
+        if (direct_dns && (dns_out || dns_in)) {
+            LONG epoch = InterlockedCompareExchange(&g_FilterEpoch, 0, 0);
+            if (epoch != dns_epoch) {
+                WebFlowsReset(dns_flows);
+                memset(pending, 0, 2 * DNS_PENDING_SLOTS * sizeof(*pending));
+                dns_epoch = epoch;
+            }
+            if (tcp_hdr) {
+                WebTuple tuple = {src_ip, dest_ip, addr.Network.IfIdx, sport, dport};
+                WebTuple reverse = {dest_ip, src_ip, addr.Network.IfIdx, dport, sport};
+                DnsConnection conn = {pending + DNS_PENDING_SLOTS, dns_in ? reverse : tuple, dns_in};
+                AcquireSRWLockExclusive(&g_AllowlistLock);
+                WebFlowVerdict verdict =
+                    WebFlowDns(dns_flows, tuple, tcp_hdr, payload_ptr, payload_len, packet, recv_len, &addr,
+                               allowed_dns_frame, &conn, SendPacket, handle, GetTickCount64());
+                ReleaseSRWLockExclusive(&g_AllowlistLock);
+                if (verdict == WEB_FLOW_ALLOW) {
+                    SendPacket(handle, packet, recv_len, &addr);
+                }
+                continue;
+            }
+        }
+        bool allow_dns = tcp_hdr && (dns_out || (addr.Loopback && dns_in));
         if (udp_hdr && (dns_out || dns_in)) {
             // Not char* cuz DNS packets contain binary data, not a null-terminated strings
             uint8_t* dns_data = (uint8_t*)payload_ptr;
@@ -583,23 +667,33 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
 #endif
 
                 if (!dns.is_valid || dns.question.domain[0] == '\0') {
+                    if (direct_dns) {
+                        continue;
+                    }
                     goto filtering;
                 }
 
-                if (dns_out && !dns.is_response && dns.question.qclass == 1) {
-                    allow_dns = true;
-                    dns_exchange(pending, &dns, false, src_ip, dest_ip, addr.Network.IfIdx, sport);
+                bool query = dns_out && !dns.is_response && dns.question.qclass == 1;
+                bool canary =
+                    query && g_FiltrationEnabled && !strcmp(dns.question.domain, "use-application-dns.net");
+                bool refused = false;
+                if (direct_dns && query) {
+                    if (!DnsGetQuestionEnd(dns_data, dns_len)) {
+                        continue;
+                    }
+                    AcquireSRWLockShared(&g_AllowlistLock);
+                    refused = !WhitelistAllowsResolution(&g_Whitelist, &g_Blacklist, dns.question.domain);
+                    ReleaseSRWLockShared(&g_AllowlistLock);
                 }
-                if (g_FiltrationEnabled && addr.Outbound &&
-                    ntohs(udp_hdr->DstPort) == 53 && !dns.is_response &&
-                    dns.header.question_count == 1 && dns.question.qclass == 1 &&
-                    strcmp(dns.question.domain, "use-application-dns.net") == 0) {
+                if (canary || refused) {
                     size_t q_end = DnsGetQuestionEnd(dns_data, dns_len);
-                    if (q_end == 0) goto filtering;
+                    if (!q_end) {
+                        continue;
+                    }
 
-                    // Firefox's automatic DoH mode requires a negative canary result.
+                    // Preserve Firefox's NXDOMAIN canary. REFUSED reports a policy decision for other names.
                     DnsHeader* response = (DnsHeader*)dns_data;
-                    response->flags = htons(0x8083 | (dns.header.flags & 0x0100));
+                    response->flags = htons((canary ? 0x8083 : 0x8085) | (dns.header.flags & 0x0100));
                     response->answer_count = 0;
                     response->authority_count = 0;
                     response->additional_count = 0;
@@ -615,32 +709,33 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
                     UINT new_len = (UINT)(dns_data - (uint8_t*)packet + q_end);
                     ip_hdr->Length = htons((UINT16)new_len);
                     WINDIVERT_ADDRESS response_addr = addr;
-                    response_addr.Outbound = 0;
+                    response_addr.Outbound = addr.Loopback;
                     if (WinDivertHelperCalcChecksums(packet, new_len, &response_addr, 0) &&
                         SendPacket(handle, packet, new_len, &response_addr)) {
-                        DLOGF("[DNS-SPOOF] NXDOMAIN for %s", dns.question.domain);
+                        DLOGF("[DNS] %s for %s", canary ? "NXDOMAIN" : "REFUSED", dns.question.domain);
                     }
                     continue;
                 }
 
-                // Only process DNS responses (not queries) with answer records
-                if (!dns_in || !dns.is_response || !dns_exchange(pending, &dns, true, dest_ip, src_ip,
-                                                                  addr.Network.IfIdx, dport)) {
-                    goto filtering;
+                if (query) {
+                    allow_dns =
+                        dns_exchange(pending, &dns, false, src_ip, dest_ip, addr.Network.IfIdx, sport);
+                    if (!direct_dns) {
+                        allow_dns = true;
+                    }
+                } else if (dns_in && dns.is_response &&
+                           dns_exchange(pending, &dns, true, dest_ip, src_ip, addr.Network.IfIdx, dport)) {
+                    AcquireSRWLockExclusive(&g_AllowlistLock);
+                    allow_dns = !direct_dns ||
+                                WhitelistAllowsResolution(&g_Whitelist, &g_Blacklist, dns.question.domain);
+                    if (allow_dns) {
+                        learn_answers(&dns);
+                    }
+                    ReleaseSRWLockExclusive(&g_AllowlistLock);
                 }
-
-                allow_dns = true;
-                AcquireSRWLockExclusive(&g_AllowlistLock);
-                bool permit = WhitelistMatches(&g_Whitelist, dns.question.domain, RULE_ANY_PORT);
-                bool deny = WhitelistMatches(&g_Blacklist, dns.question.domain, RULE_ANY_PORT);
-                for (uint32_t i = 0; i < dns.answer_count; ++i) {
-                    const DnsAnswer *record = &dns.answers[i];
-                    uint32_t ip = record->ips[0];
-                    if (permit) IpAllowlistAdd(&g_IpAllowlist, ip, dns.question.domain, record->ttl);
-                    if (deny) IpAllowlistAdd(&g_IpBlocklist, ip, dns.question.domain, IP_BLOCKLIST_TTL);
-                }
-                ReleaseSRWLockExclusive(&g_AllowlistLock);
-
+            }
+            if (direct_dns && !allow_dns) {
+                continue;
             }
         }
 
@@ -737,6 +832,7 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
 
     WebFlowsDestroy(web_flows);
     ApplicationTcpClose(applications);
+    WebFlowsDestroy(dns_flows);
     NetworkPolicyClose(&network);
     free(pending);
     CloseHandle(recv_event);

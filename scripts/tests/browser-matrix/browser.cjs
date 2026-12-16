@@ -14,7 +14,8 @@ function record(event, data = {}) {
 }
 function target(host, token, resource = '/') {
     const scheme = spec.mode === 'http' ? 'http' : 'https';
-    return `${scheme}://${host}${resource}?token=${spec.tag}-${token}`;
+    const port = spec.mode === 'ech-policy' ? ':28443' : '';
+    return `${scheme}://${host}${port}${resource}?token=${spec.tag}-${token}`;
 }
 async function waitFor(description, check, ms) {
     const until = Date.now() + ms;
@@ -50,6 +51,14 @@ async function startChromium() {
         fs.mkdirSync(profile, { recursive: true });
         fs.writeFileSync(path.join(profile, 'Local State'), JSON.stringify({ ssl: { ech_enabled: false } }));
         args.push('--disable-quic');
+    }
+    if (spec.mode === 'ech-policy') {
+        const templates = `https://${spec.resolver}:28444/dns-query{?dns}`;
+        const prefs = JSON.stringify({ dns_over_https: { mode: 'secure', templates } });
+        fs.mkdirSync(path.join(profile, 'Default'), { recursive: true });
+        fs.writeFileSync(path.join(profile, 'Local State'), prefs);
+        fs.writeFileSync(path.join(profile, 'Default', 'Preferences'), prefs);
+        args.push('--dns-over-https-mode=secure', '--dns-over-https-templates=' + templates);
     }
     if (spec.mode === 'h3') args.push('--origin-to-force-quic-on=' + first + ':443,' + second + ':443');
     let context, instance, child;
@@ -170,6 +179,13 @@ async function startFirefox() {
                 'security.tls.ech.grease_probability': 0,
                 'network.http.http3.enable': false,
             });
+        if (spec.mode === 'ech-policy')
+            Object.assign(prefs, {
+                'network.trr.mode': 3,
+                'network.trr.uri': `https://${spec.resolver}:28444/dns-query`,
+                'network.trr.allow-rfc1918': true,
+                'network.trr.confirmationNS': 'skip',
+            });
         const options = { binary: spec.exe, args: ['-headless', '-no-remote', '-profile', profile], prefs };
         const res = await wd('POST', '/session', {
             capabilities: {
@@ -276,6 +292,29 @@ function runCurl() {
     }
     record('pass');
 }
+async function loadImage(browser, host, token) {
+    const size = await browser.evaluate(
+        (url) =>
+            new Promise((resolve) => {
+                const img = new Image();
+                const timer = setTimeout(() => resolve('timeout'), 7000);
+                img.onload = () => {
+                    clearTimeout(timer);
+                    resolve(img.naturalWidth + 'x' + img.naturalHeight);
+                };
+                img.onerror = () => {
+                    clearTimeout(timer);
+                    resolve('error');
+                };
+                document.body.appendChild(img);
+                img.src = url;
+            }),
+        target(host, token, '/pixel.png'),
+    );
+    record('image', { host, token, size });
+    return size;
+}
+
 async function run() {
     record('start', {
         tag: spec.tag,
@@ -287,30 +326,18 @@ async function run() {
     if (spec.browser === 'curl') return runCurl();
     const browser = spec.browser === 'firefox' ? await startFirefox() : await startChromium();
     try {
-        // The excluded origin is the first navigation in a fresh profile and connection pool.
-        await navigation(browser, second, 'second', spec.phase === 'baseline');
-        // A timed-out navigation can asynchronously replace its tab with a browser error page.
-        await browser.newTab();
+        if (!['reuse', 'ech-policy'].includes(spec.mode)) {
+            await navigation(browser, second, 'second', spec.phase === 'baseline');
+            // A timed-out navigation can asynchronously replace its tab with a browser error page.
+            await browser.newTab();
+        }
         await navigation(browser, first, 'first', true);
-        const size = await browser.evaluate(
-            (url) =>
-                new Promise((resolve) => {
-                    const img = new Image();
-                    const timer = setTimeout(() => resolve('timeout'), 7000);
-                    img.onload = () => {
-                        clearTimeout(timer);
-                        resolve(img.naturalWidth + 'x' + img.naturalHeight);
-                    };
-                    img.onerror = () => {
-                        clearTimeout(timer);
-                        resolve('error');
-                    };
-                    document.body.appendChild(img);
-                    img.src = url;
-                }),
-            target(first, 'image', '/pixel.png'),
-        );
-        record('image', { size });
+        if (spec.mode === 'reuse') {
+            const other = await loadImage(browser, second, 'second');
+            if ((other === '1x1') !== (spec.phase === 'baseline'))
+                throw Error('Unexpected cross-origin image result ' + other);
+        }
+        const size = await loadImage(browser, first, 'image');
         if (size !== '1x1') throw Error('Allowed image returned ' + size);
         record('pass');
     } finally {

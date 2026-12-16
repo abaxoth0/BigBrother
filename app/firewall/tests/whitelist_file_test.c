@@ -91,8 +91,15 @@ int main(void) {
     write_policy(path, "[20]*.com:443\nexample.com:80\n");
     assert(LoadWhiteList(path) == STATUS_OK);
     assert(allowed_web_name("example.com", false, &dest));
+    assert(allowed_web_name("example.com", true, &dest));
+    assert(!allowed_web_name("other.com", true, &dest));
+    write_policy(path, "\"example\":443\n");
+    assert(LoadWhiteList(path) == STATUS_OK);
     assert(!allowed_web_name("example.com", true, &dest));
     write_policy(path, "[20]*.com:443\nexample.com:443\n!example.com:443\n");
+    assert(LoadWhiteList(path) == STATUS_OK);
+    assert(allowed_web_name("example.com", true, &dest));
+    write_policy(path, "*.com:443\n!example.com:443\n");
     assert(LoadWhiteList(path) == STATUS_OK);
     assert(!allowed_web_name("example.com", true, &dest));
     write_policy(path, "[10]example.com:443\n[10]!2.2.2.2:443\n");

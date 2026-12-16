@@ -159,7 +159,10 @@ int WhitelistAllows(const Whitelist* wl, const Whitelist* bl, const IpAllowlist*
 /** @brief Match an actual request hostname and IP, or only port-scoped literal allows for direct traffic. */
 int WhitelistAllowsRequest(const Whitelist *wl, const Whitelist *bl, const char *host, uint32_t ip, int port);
 
-/** @brief Require an exact lower-case DNS grant for public SNI, with exclusions winning priority ties. */
+/** @brief Permit a lower-case DNS lookup only if some port survives all applicable name exclusions. */
+int WhitelistAllowsResolution(const Whitelist* wl, const Whitelist* bl, const char* host);
+
+/** @brief Require a literal or label-boundary wildcard rule for a DNS-confirmed public SNI. */
 int WhitelistAllowsOuterName(const Whitelist *wl, const Whitelist *bl, const char *host, uint32_t ip, int port);
 
 #endif

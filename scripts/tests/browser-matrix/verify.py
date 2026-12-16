@@ -25,6 +25,8 @@ def qualify(browser_log, events, require_ech_offer=False):
         "https",
         "h3",
         "clear-sni",
+        "reuse",
+        "ech-policy",
     }:
         raise ValueError("Unknown qualification case")
     error = next(
@@ -38,7 +40,7 @@ def qualify(browser_log, events, require_ech_offer=False):
     ):
         raise ValueError("Missing standard-user success")
     expected = {"first": "allow", "image": "allow"}
-    if phase == "baseline":
+    if phase == "baseline" and mode != "ech-policy":
         expected["second"] = "deny"
     requests = [
         r
@@ -60,6 +62,25 @@ def qualify(browser_log, events, require_ech_offer=False):
             raise ValueError(f"Unapproved TLS handshake name {r['sni']}")
         if mode == "h3" and r["protocol"] != "HTTP/3.0":
             raise ValueError(f"Requested HTTP/3 negotiated {r['protocol']}")
+    if mode == "ech-policy" and any(r.get("ech_accepted") is not (phase == "baseline") for r in requests):
+        raise ValueError("ECH acceptance must be confirmed before policy and absent afterwards")
+    if mode == "reuse":
+        attempts = [
+            row.get("size")
+            for row in checks
+            if row.get("event") == "image" and row.get("token") == "second"
+            and row.get("host") == "deny.bbqual.test"
+        ]
+        if len(attempts) != 1 or attempts[0] not in ({"1x1"} if phase == "baseline" else {"error", "timeout"}):
+            raise ValueError("Missing or unexpected cross-origin image result")
+        if {r["protocol"] for r in requests} != {"HTTP/2.0"} or len({r["connection"] for r in requests}) != 1:
+            raise ValueError("Reuse case requires one HTTP/2 connection")
+        if any(r["sni"] != "allow.bbqual.test" for r in requests):
+            raise ValueError("Reuse case requires the allowed handshake first")
+        if phase == "baseline" and not any(
+            r["host"] == "deny.bbqual.test" and r["path"] == "/pixel.png" for r in requests
+        ):
+            raise ValueError("Missing cross-origin image on the shared connection")
     hello_by_connection = {
         row["connection"]: row["ech_extension"]
         for row in events

@@ -1,8 +1,10 @@
 """Run the Windows backend and firewall regression executables."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 
 root = Path(__file__).resolve().parents[3]
 backend = root / "client/backend"
@@ -15,8 +17,15 @@ if sys.platform != "win32":
 if "--lifecycle-only" in sys.argv:
     if sys.platform == "win32":
         raise SystemExit("Run the service lifecycle fixture in an isolated Wine prefix.")
-    executable = backend / "build/service-lifecycle-test/BigBrother Client.exe"
-    subprocess.run(["wine", str(executable)], cwd=executable.parent, env=env, check=True, timeout=180)
+    fixture = backend / "build/service-lifecycle-test"
+    # A failed lifecycle run can leave a disabled preference beside the fixture executables.
+    with tempfile.TemporaryDirectory(prefix="bb-lifecycle-") as temporary:
+        runtime = Path(temporary)
+        (runtime / "GUI").mkdir()
+        for name in ("BigBrother Client.exe", "BigBrother Client Daemon.exe", "GUI/BigBrother Client.exe"):
+            shutil.copy2(fixture / name, runtime / name)
+        subprocess.run(["wine", str(runtime / "BigBrother Client.exe")], cwd=runtime,
+                       env=env, check=True, timeout=180)
     raise SystemExit(0)
 
 cases = [

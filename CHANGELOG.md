@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Experimental direct filtering checks visible TLS SNI and plaintext HTTP Host against the destination’s DNS answers and current site rules. Browsers offering ECH or GREASE require an exact rule for the visible public name. Administrators can reject all such offers with `reject_ech=1`. A genuinely encrypted inner name stays hidden.
+- Experimental direct filtering checks visible TLS SNI and plaintext HTTP Host against the destination’s DNS answers and current site rules. For ECH or GREASE, exact and suffix wildcard rules require a live DNS answer for the specific visible name. Administrators can reject all such offers with `reject_ech=1`. A genuinely encrypted inner name stays hidden.
+- Direct inspection filters DNS queries on configured IPv4 resolvers using the active site rules and port priorities. This mitigates cross-host HTTP/2 connection reuse on fresh lookups. Reused encrypted requests remain outside the firewall’s visibility.
 
 - Client Setup can pause or continue network filtering offline and can install a managed HTTPS proxy for per-site enforcement. The proxy verifies upstream TLS certificates, and Setup removes its local trust and browser settings on disable or uninstall.
 - First enrollment requires an independently verified server certificate. Client update publication and execution verify a release signature using a separately provisioned machine public key.
@@ -20,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - A reversible [Windows administration script](docs/BROWSER-NAME-POLICY.md) can disable ECH for Chrome, Edge and Firefox. It can also disable browser DNS over HTTPS on those browsers and Yandex Browser for organizations.
-- A repeatable Windows 10 browser qualification runs Edge, Chrome, Firefox, Opera and Yandex as a standard user and checks shared-IP HTTP and HTTPS firewall decisions against independent origin receipts. All five passed HTTP and ordinary HTTPS with GREASE, as well as HTTPS with ECH disabled. Standalone Windows curl passed HTTP and HTTPS.
+- The [Windows 10 browser tests](docs/qualification/direct-web-firewall.md) compare firewall decisions with independent DNS and web server logs. All 22 shared-IP cases passed across Edge, Chrome, Firefox, Opera, Yandex and standalone curl. Separate tests verify genuine ECH negotiation before and after browser management.
 
 - Administrators can edit the application blacklist under **Списки → Приложения** on the server. Clients can view the synchronized list on the same tab. Firewall whitelists are under **Списки → Firewall** on both frontends.
 - BigBrother Process Monitor runs in the background for each active Windows user session. It terminates matching desktop applications using executable-name patterns, priorities and exceptions. Monitoring runs while the client is connected, the list has rules and both the server and client switches are enabled.

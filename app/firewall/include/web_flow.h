@@ -20,6 +20,7 @@ typedef struct {
 typedef enum { WEB_FLOW_DENY, WEB_FLOW_ALLOW, WEB_FLOW_HELD } WebFlowVerdict;
 
 typedef bool (*WebNameAllowed)(const char* name, bool outer_name, void* context);
+typedef bool (*DnsFrameAllowed)(const uint8_t* message, size_t length, void* context);
 typedef int (*WebSend)(HANDLE handle, void* packet, UINT length, WINDIVERT_ADDRESS* address);
 
 /** @brief Allocate connection state owned exclusively by the packet thread. */
@@ -36,4 +37,8 @@ WebFlowVerdict WebFlowAccept(WebFlows* flows, WebTuple tuple, const WINDIVERT_TC
                              const void* payload, UINT size, void* packet, UINT length,
                              WINDIVERT_ADDRESS* address, WebNameAllowed allowed, void* context, WebSend send,
                              HANDLE handle, ULONGLONG now);
+/** @brief Require complete length-prefixed messages before releasing TCP resolver data in either direction. */
+WebFlowVerdict WebFlowDns(WebFlows* flows, WebTuple tuple, const WINDIVERT_TCPHDR* tcp, const void* payload,
+                          UINT size, void* packet, UINT length, WINDIVERT_ADDRESS* address,
+                          DnsFrameAllowed check, void* context, WebSend send, HANDLE handle, ULONGLONG now);
 #endif

@@ -57,6 +57,7 @@ func origin(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.TLS != nil {
 		line["tls"] = tls.VersionName(r.TLS.Version)
+		line["ech_accepted"] = r.TLS.ECHAccepted
 	}
 	emit(line)
 	w.Header().Set("Cache-Control", "no-store")
@@ -81,6 +82,9 @@ func main() {
 	if net.ParseIP(addr).To4() == nil || net.ParseIP(guest).To4() == nil {
 		log.Fatal("Set BB_MATRIX_HOST and BB_MATRIX_GUEST to the private IPv4 addresses")
 	}
+	if resolver := os.Getenv("BB_MATRIX_DNS"); resolver != "" {
+		startResolver(resolver)
+	}
 	cert, e := tls.LoadX509KeyPair("leaf.pem", "leaf.key")
 	if e != nil {
 		panic(e)
@@ -101,6 +105,18 @@ func main() {
 			ReadHeaderTimeout: 10 * time.Second, ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 				return context.WithValue(ctx, ctxKey(0), fmt.Sprintf("%s-%d", tag, seq.Add(1)))
 			}}
+	}
+	if os.Getenv("BB_MATRIX_ECH") == "1" {
+		key, err := fixtureKey()
+		if err != nil {
+			log.Fatal(err)
+		}
+		doh := httpCfg("28444", dohHandler(key), "doh")
+		target := httpCfg("28443", http.HandlerFunc(origin), "ech")
+		target.TLSConfig.MinVersion = tls.VersionTLS13
+		target.TLSConfig.EncryptedClientHelloKeys = []tls.EncryptedClientHelloKey{key}
+		go func() { log.Fatal(doh.ListenAndServeTLS("", "")) }()
+		log.Fatal(target.ListenAndServeTLS("", ""))
 	}
 	h3 := &http3.Server{
 		Addr: net.JoinHostPort(addr, originPort), TLSConfig: cfg.Clone(), Handler: http.HandlerFunc(origin),
