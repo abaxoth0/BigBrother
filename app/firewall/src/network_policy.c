@@ -279,6 +279,26 @@ bool NetworkLocalSocketPair(unsigned port, unsigned peer, bool handshake) {
     return local_pid && local_pid == peer_pid;
 }
 
+DWORD NetworkTcpOwner(uint32_t src, uint32_t dst, unsigned sport, unsigned dport) {
+    MIB_TCPTABLE_OWNER_PID* table = tcp_table(TCP_TABLE_OWNER_PID_CONNECTIONS);
+    DWORD pid = 0;
+    for (DWORD i = 0; table && i < table->dwNumEntries; ++i) {
+        const MIB_TCPROW_OWNER_PID* row = &table->table[i];
+        if (row->dwState < MIB_TCP_STATE_SYN_SENT || row->dwState > MIB_TCP_STATE_LAST_ACK ||
+            ntohl(row->dwLocalAddr) != src || ntohl(row->dwRemoteAddr) != dst ||
+            ntohs((u_short)row->dwLocalPort) != sport || ntohs((u_short)row->dwRemotePort) != dport) {
+            continue;
+        }
+        if (!row->dwOwningPid || (pid && pid != row->dwOwningPid)) {
+            pid = 0;
+            break;
+        }
+        pid = row->dwOwningPid;
+    }
+    free(table);
+    return pid;
+}
+
 bool NetworkServiceFlow(NetworkPolicy* policy, uint32_t src, uint32_t dst, unsigned sport, unsigned dport,
                         const ServiceIdentity* service, bool closing) {
     if (!service->process || WaitForSingleObject(service->process, 0) != WAIT_TIMEOUT) {

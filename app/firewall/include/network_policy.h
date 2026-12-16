@@ -52,6 +52,8 @@ bool NetworkServiceListening(const ServiceIdentity* service, uint32_t ip, unsign
  * For an empty handshake packet, port is the initiating endpoint and peer the destination listener.
  */
 bool NetworkLocalSocketPair(unsigned port, unsigned peer, bool handshake);
+/** @brief Obtain a unique live TCP owner from a fresh Windows snapshot, or zero. */
+DWORD NetworkTcpOwner(uint32_t src, uint32_t dst, unsigned sport, unsigned dport);
 /** @brief Check a TCP connection against the OS endpoint owner and the expected SCM service. */
 bool NetworkServiceFlow(NetworkPolicy* policy, uint32_t src, uint32_t dst, unsigned sport, unsigned dport,
                         const ServiceIdentity* service, bool closing);

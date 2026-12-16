@@ -9,7 +9,24 @@ static void write_policy(const char* path, const char* rules) {
     assert(fclose(file) == 0);
 }
 
+static void application_exclusions(void) {
+    const uint32_t ip = 0xc0000207;
+    const time_t now = time(NULL);
+    assert(!application_excluded(ip, 28691, now));
+    assert(!WhitelistAdd(&g_Blacklist, "192.0.2.7:28691"));
+    assert(application_excluded(ip, 28691, now));
+    assert(!application_excluded(ip, 28692, now));
+    assert(!application_excluded(ip + 1, 28691, now));
+    assert(!WhitelistAdd(&g_Blacklist, "*.example:28692"));
+    assert(!IpAllowlistAdd(&g_IpBlocklist, ip, "private.example", 60));
+    assert(application_excluded(ip, 28692, now));
+    assert(!application_excluded(ip, 28692, now + 65));
+    IpAllowlistFree(&g_IpBlocklist);
+    WhitelistFree(&g_Blacklist);
+}
+
 int main(void) {
+    application_exclusions();
     char directory[MAX_PATH], path[MAX_PATH];
     assert(GetTempPathA(sizeof(directory), directory));
     assert(GetTempFileNameA(directory, "bbw", 0, path));

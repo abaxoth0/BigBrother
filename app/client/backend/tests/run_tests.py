@@ -41,7 +41,7 @@ for case in cases:
     print(f"Running {case[0]} {' '.join(case[1:])}", flush=True)
     subprocess.run(command, cwd=executable.parent, env=env, check=True, timeout=75)
 
-for name in ("web_identity", "web_flow", "allowlist", "ipv6_block", "whitelist_file", "dns_canary", "backend_lifetime"):
+for name in ("application_tcp", "web_identity", "web_flow", "allowlist", "ipv6_block", "whitelist_file", "dns_canary", "backend_lifetime"):
     executable = root / f"firewall/build/{name}_test.exe"
     command = [str(executable)] if sys.platform == "win32" else ["wine", str(executable)]
     subprocess.run(command, cwd=executable.parent, env=env, check=True, timeout=75)
