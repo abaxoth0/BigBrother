@@ -6,6 +6,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "ip_address.h"
 
 typedef struct ApplicationTcp ApplicationTcp;
 
@@ -15,11 +16,8 @@ ApplicationTcp* ApplicationTcpLoad(const char* config_path);
 void ApplicationTcpClose(ApplicationTcp* policy);
 /** @brief Forget a cached application when a new outbound connection opens, even while filtering is paused. */
 void ApplicationTcpForget(ApplicationTcp* policy, uint16_t sport);
-/** @brief Match an outbound IPv4 TCP socket to a live, approved process. Addresses and ports are host-order. */
-bool ApplicationTcpAllowed(ApplicationTcp* policy, uint32_t src, uint32_t dst, uint16_t sport,
+/** @brief Match a TCP socket to a live, approved process. Ports use host byte order. */
+bool ApplicationTcpAllowed(ApplicationTcp* policy, IpAddress src, IpAddress dst, uint16_t sport,
                            uint16_t dport);
-/** @brief Match an outbound IPv6 TCP socket using 16-byte network-order addresses and host-order ports. */
-bool ApplicationTcpAllowed6(ApplicationTcp* policy, const void* src, const void* dst, uint16_t sport,
-                            uint16_t dport);
 
 #endif

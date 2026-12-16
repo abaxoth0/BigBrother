@@ -76,7 +76,7 @@ def build(args):
             (hashlib.sha256(leaf).hexdigest(), leaf, bytes.fromhex("0a020803")),
         )
     shutil.copyfile(args.geckodriver, stage / "geckodriver.exe")
-    for name in ("run-guest.ps1", "run-child.ps1", "fixture-hosts.ps1", "browser.cjs"):
+    for name in ("run-guest.ps1", "run-child.ps1", "fixture-hosts.ps1", "test-dns.ps1", "browser.cjs"):
         shutil.copyfile(BASE / name, stage / name)
     with zipfile.ZipFile(
         stage / "runtime.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=2
@@ -98,6 +98,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("stage", "private", "node", "playwright", "geckodriver"):
         parser.add_argument("--" + name, type=Path, required=True)
-    parser.add_argument("--host", type=ipaddress.IPv4Address, required=True)
-    parser.add_argument("--guest", type=ipaddress.IPv4Address, required=True)
+    parser.add_argument("--host", type=ipaddress.ip_address, required=True)
+    parser.add_argument("--guest", type=ipaddress.ip_address, required=True)
     build(parser.parse_args())

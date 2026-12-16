@@ -1,3 +1,4 @@
+import ipaddress
 import json
 import tempfile
 import unittest
@@ -44,6 +45,16 @@ class QualificationTest(unittest.TestCase):
         self.assertEqual(
             qualify(self.log, self.events)["received"], {"first": 1, "image": 1}
         )
+
+    def test_address_family(self):
+        expected = ipaddress.ip_address("fd42:bb:16::10")
+        for event in self.events:
+            event["address"] = "fd42:bb:16:0::10"
+        qualify(self.log, self.events, origin_address=expected)
+        for wrong in ("192.0.2.1", "fd42:bb:16::11", None):
+            self.events[0]["address"] = wrong
+            with self.assertRaisesRegex(ValueError, "Expected origin address"):
+                qualify(self.log, self.events, origin_address=expected)
 
     def test_unexpected_excluded_receipt(self):
         with self.assertRaisesRegex(ValueError, "Incorrect server receipts"):

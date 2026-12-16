@@ -1,6 +1,7 @@
 """Check the direct-browser matrix against independently logged fixture requests."""
 
 import argparse
+import ipaddress
 import json
 from collections import Counter
 from pathlib import Path
@@ -14,7 +15,7 @@ def rows(path):
     ]
 
 
-def qualify(browser_log, events, require_ech_offer=False):
+def qualify(browser_log, events, require_ech_offer=False, origin_address=None):
     checks = rows(browser_log)
     if not checks or checks[0].get("event") != "start":
         raise ValueError("Missing browser start")
@@ -51,6 +52,10 @@ def qualify(browser_log, events, require_ech_offer=False):
     if counts != Counter(expected.keys()):
         raise ValueError(f"Incorrect server receipts {dict(counts)}")
     for r in requests:
+        if origin_address is not None and (
+            not r.get("address") or ipaddress.ip_address(r["address"]) != origin_address
+        ):
+            raise ValueError(f"Expected origin address {origin_address}, got {r.get('address')}")
         token = r["token"].removeprefix(tag + "-")
         if r["host"] != expected[token] + ".bbqual.test":
             raise ValueError("Receipt for unexpected hostname")
@@ -113,7 +118,7 @@ def qualify(browser_log, events, require_ech_offer=False):
     }
 
 
-def verify(result, events, require_ech_offer=False):
+def verify(result, events, require_ech_offer=False, origin_address=None):
     directory = result.parent if result.is_file() else result
     session = (directory / "session.txt").read_text(encoding="utf-8-sig")
     tags = [
@@ -137,7 +142,7 @@ def verify(result, events, require_ech_offer=False):
     results = []
     for tag in tags:
         try:
-            results.append(qualify(directory / (tag + ".jsonl"), events, require_ech_offer))
+            results.append(qualify(directory / (tag + ".jsonl"), events, require_ech_offer, origin_address))
         except (ValueError, KeyError, OSError) as exc:
             errors.append(f"{tag}: {exc}")
     return results, errors
@@ -158,15 +163,19 @@ if __name__ == "__main__":
         action="store_true",
         help="Require an ECH extension on ordinary browser HTTPS connections, including controls",
     )
+    parser.add_argument(
+        "--origin-address", type=ipaddress.ip_address,
+        help="Require every receipt in both phases to use the specified fixture IP",
+    )
     args = parser.parse_args()
     events = rows(args.origin_log)
-    results, errors = verify(args.result, events, args.require_ech_offer)
+    results, errors = verify(args.result, events, args.require_ech_offer, args.origin_address)
     if not args.baseline and any(r["phase"] == "filtered" for r in results):
         errors.append("Filtered results require a matching --baseline")
     if args.baseline:
         controls = set()
         for directory in args.baseline:
-            before, failures = verify(directory, events, args.require_ech_offer)
+            before, failures = verify(directory, events, args.require_ech_offer, args.origin_address)
             errors.extend(failures)
             controls.update(
                 (r["browser"], r["version"], r["mode"])

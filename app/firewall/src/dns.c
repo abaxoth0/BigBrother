@@ -129,7 +129,8 @@ DnsPacket DnsParse(const uint8_t* payload, size_t payload_len) {
     packet.question.qclass = word(payload + offset + 2);
     offset += 4;
     packet.is_valid = true;
-    if (!packet.is_response || (packet.header.flags & 0x020f) || packet.question.type != DNS_TYPE_A ||
+    if (!packet.is_response || (packet.header.flags & 0x020f) ||
+        (packet.question.type != DNS_TYPE_A && packet.question.type != DNS_TYPE_AAAA) ||
         packet.question.qclass != DNS_CLASS_IN) return packet;
 
     struct Alias { char owner[256], target[256]; uint32_t ttl; } aliases[DNS_MAX_IPS];
@@ -149,11 +150,12 @@ DnsPacket DnsParse(const uint8_t* payload, size_t payload_len) {
             strcpy(alias->owner, owner);
             if (read_name(payload, payload_len, offset, alias->target) != offset + len) goto invalid;
             alias->ttl = ttl;
-        } else if (cls == DNS_CLASS_IN && type == DNS_TYPE_A && len == 4 && packet.answer_count < DNS_MAX_IPS) {
+        } else if (cls == DNS_CLASS_IN && type == packet.question.type && packet.answer_count < DNS_MAX_IPS) {
+            if (len != (type == DNS_TYPE_A ? IP_V4_SIZE : IP_V6_SIZE)) goto invalid;
             DnsAnswer *record = &packet.answers[packet.answer_count++];
             strcpy(record->domain, owner);
-            record->ip_count = 1;
-            record->ips[0] = ((uint32_t)word(payload + offset) << 16) | word(payload + offset + 2);
+            record->ip.v6 = type == DNS_TYPE_AAAA;
+            memcpy(record->ip.bytes, payload + offset, len);
             record->ttl = ttl;
         }
         offset += len;

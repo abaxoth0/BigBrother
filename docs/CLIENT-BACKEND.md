@@ -42,9 +42,9 @@ parent. Restarting the backend starts a firewall instance bound to the new backe
 
 The firewall initializes its local pipe and WinDivert driver before reporting Running. A failed reload of `whitelist.txt` preserves the previously loaded rules and DNS caches. Restore file access and retry Reload. Saving an intentionally empty file and reloading clears the rules.
 
-The firewall applies IPv4 destination policy to the LAN and internet. Bootstrap traffic includes DHCP broadcasts and renewals to the adapter's DHCP server, DNS on the adapter's configured resolvers, and BigBrother discovery on the local link. Applications that use TCP socket pairs for internal communication can connect over 127.0.0.1 when Windows identifies the same owner at both ends. The backend can connect to its configured management endpoint. SCM identity and the Windows TCP endpoint table authenticate the management flow. Add a numeric IPv4 address and destination port for each additional LAN service, including SMB update shares.
+The firewall applies IPv4 destination policy to the LAN and internet. Bootstrap traffic includes DHCP broadcasts and renewals to the adapter's DHCP server, DNS on the adapter's configured resolvers, and BigBrother discovery on the local link. Applications that use TCP socket pairs for internal communication can connect over `127.0.0.1` or, when IPv6 whitelist mode is enabled, `::1` when Windows identifies the same owner at both ends. The backend can connect to its configured management endpoint. SCM identity and the Windows TCP endpoint table authenticate the management flow. Add a numeric IPv4 address and destination port for each additional LAN service, including SMB update shares.
 
-Activation imports exact domain rules from the Windows DNS cache. If a name has no cached answer, the firewall asks the Windows DNS resolver in the background. The firewall keeps unexpired DNS associations for current rules across filtration pauses and logs the lookup result for each exact name. For live DNS it matches a reply to the outstanding query, interface, resolver, socket and transaction, then learns only IN A answers belonging to the queried name or its validated CNAME chain. Packet-mode hostname rules authorize resolved addresses, including services sharing those addresses. Wildcard rules in packet mode start learning when a matching lookup is observed.
+Activation imports exact domain rules from the Windows DNS cache. If a name has no cached answer, the firewall asks the Windows DNS resolver in the background. The firewall keeps unexpired DNS associations for current rules across filtration pauses and logs the lookup result for each exact name. For live DNS it matches a reply to the outstanding query, interface, resolver, socket and transaction, then learns only IN A and AAAA answers belonging to the queried name or its validated CNAME chain. Packet-mode hostname rules authorize resolved addresses, including services sharing those addresses. Wildcard rules in packet mode start learning when a matching lookup is observed.
 
 For HTTPS clients that check certificate revocation online, add the hostname and port of the certificate issuer’s CRL or OCSP endpoint to the direct-mode policy.
 
@@ -172,27 +172,44 @@ log rows, including recovery from a short clipboard lock and feedback for a pers
 UDP discovery uses the responding interface address and the advertised TCP port. If broadcasts are unavailable, enter the endpoint in the client server settings and verify the certificate using the normal trust workflow. The session supervisor closes monitor jobs for disconnected desktops and recreates them when their sessions become active again.
 
 
+## IPv6 destination filtering
+
+While filtering is active, `[filtration] block_ipv6=1` (the default) blocks outgoing IPv6. Clearing the client checkbox or disabling the blanket block from the server selects **whitelist enforcement** (`block_ipv6=0`). The client saves this preference across restarts. Managed HTTPS proxy mode continues to block IPv6. Pausing filtering lets both families through.
+
+Upgrade the firewall on every target machine before disabling the block or publishing IPv6 rules. Older versions can allow unfiltered IPv6 or reject the entire mixed list. The server's remote-control capability flag only confirms support for changing the setting.
+
+| Rule | Meaning |
+| --- | --- |
+| `[2001:db8::7]:443` | Allow that endpoint on port 443, including all sites sharing the address |
+| `[fd42:bb::10]:{22\|8000-8010}` | Allow the listed ports on a private IPv6 address |
+| `[20]![2001:db8::7]:443` | Exclude port 443 with priority 20 |
+| `*.example.test:443` | Match names with A or AAAA records, subject to the selected inspection mode |
+
+Enclose an IPv6 literal in brackets even without ports. The address is compared in binary. Zone identifiers, mapped IPv4 literals and CIDR ranges are unsupported. A link-local literal has no interface restriction. Port-qualified literal grants cover TCP and UDP. To limit access to specific sites on a shared address, use hostname rules with direct inspection.
+
+The firewall supports IPv6 TCP, UDP and ICMPv6 directly following the base header. It drops outgoing fragments, extension headers and unsupported next headers during filtering. It allows host neighbor discovery and multicast DHCPv6 client requests on the local link and recognizes resolvers on their configured interfaces. This change covers filtered application traffic. BigBrother discovery, management and the managed proxy still use IPv4.
+
 ## Direct web hostname inspection
 
 For qualification on a managed Windows client, an administrator can put `inspect_web_names=1` in the `[filtration]` section of the installed `config/config.ini` and restart the client and firewall services. The default is `0`. The client must have active network filtering. Offline tests also require an active fallback whitelist. Existing managed HTTPS proxy mode takes precedence.
 
-When active, the firewall checks Internet-class DNS queries to configured IPv4 resolvers on UDP and TCP port 53. A name can resolve if at least one port is allowed by the current hostname rules. Exclusions win priority ties. For example, `*.example.test:{80|443}` with `!private.example.test:443` still permits DNS for HTTP on port 80. Adding an exclusion on 80 removes that last grant. IP-only rules and application exceptions do not grant DNS lookups. Account for dependencies such as authentication, update and content hosts before deploying a restrictive policy.
+When active, the firewall checks Internet-class DNS queries to configured IPv4 or IPv6 resolvers on UDP and TCP port 53. A name can resolve if at least one port is allowed by the current hostname rules. Exclusions win priority ties. For example, `*.example.test:{80|443}` with `!private.example.test:443` still permits DNS for HTTP on port 80. Adding an exclusion on 80 removes that last grant. IP-only rules and application exceptions do not grant DNS lookups. Account for dependencies such as authentication, update and content hosts before deploying a restrictive policy.
 
 The firewall returns `REFUSED` for excluded or unlisted UDP questions. It retains the Firefox canary’s `NXDOMAIN` response. Excluded TCP questions are dropped and may time out. Replies must match a recent request to the configured resolver. An existing hosts entry, cached answer or application-managed encrypted resolver may avoid a new DNS transaction. A wildcard rule needs an observed DNS answer for the specific name. After switching policies, an application using an older cached address may need to resolve again.
 
-In this mode, an IPv4 hostname grant on TCP 443 requires the TLS ClientHello's visible SNI to match both the active rules and an unexpired DNS answer for the actual destination. TCP 80 applies the same check to the Host field of each supported HTTP/1 GET or HEAD request. DNS expiry affects new TLS connections and new HTTP requests. An admitted TLS connection keeps its decision until a policy reset or flow expiration. The firewall holds incomplete headers before forwarding them. Eligible applications use their own sockets and TLS certificate verification. No browser extension or CA installation is required.
+In this mode, an IPv4 or IPv6 hostname grant on TCP 443 requires the TLS ClientHello's visible SNI to match both the active rules and an unexpired DNS answer for the actual destination. TCP 80 applies the same check to the Host field of each supported HTTP/1 GET or HEAD request. DNS expiry affects new TLS connections and new HTTP requests. An admitted TLS connection keeps its decision until a policy reset or flow expiration. The firewall holds incomplete headers before forwarding them. Eligible applications use their own sockets and TLS certificate verification. No browser extension or CA installation is required.
 
 - Browsers can send a dummy ECH extension (GREASE) when the server offers ordinary TLS. For a ClientHello carrying the extension, the firewall requires a visible, valid outer SNI, an unexpired matching DNS answer and an exact hostname or `*.` suffix rule covering TCP 443. The DNS answer must belong to that specific hostname. A sibling on the same IP does not inherit the grant. Higher-priority exclusions and ties deny access. A quoted substring rule alone is insufficient. Missing SNI and malformed offers are denied.
 - Real encrypted ClientHello (ECH) can put a different hostname inside the encrypted part. An exact or wildcard grant covering a shared ECH public name may cover multiple hidden sites. Only grant such a name when that scope is acceptable. Set `reject_ech=1` under `[filtration]` and restart the services to reject every ECH offer, including GREASE. This restores the original strict behavior and can prevent ordinary browsers from connecting. [RFC 9849 §§6.1–6.2](https://www.rfc-editor.org/rfc/rfc9849.html#section-6.2)
 - [Managed browser policies](BROWSER-NAME-POLICY.md) can disable actual ECH on Chrome, Edge and Firefox and optionally select system DNS. This separate administrator action affects all users until reversed. The firewall does not change browser policies on startup.
 - Hostname rules on UDP 443 deny HTTP/3. Clients that support TCP can retry there.
 - The firewall sees the TLS handshake once. An encrypted HTTP/2 connection can subsequently carry requests for a second hostname on the same certificate. DNS refusal reduces reuse when a browser needs a fresh lookup. This mode cannot enforce a per-request HTTPS allowlist on that connection. [RFC 9113 §9.1.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-9.1.1)
-- Unsupported plaintext requests, including bodies, upgrades and pipelined header blocks, are denied. IPv6 and outbound fragmented IPv4 packets are blocked while inspection and filtering are active. Other IPv4 ports use existing address rules. Use port-qualified website rules to restrict the intended service.
+- Unsupported plaintext requests, including bodies, upgrades and pipelined header blocks, are denied. Outbound IPv4 fragments are blocked during direct inspection. Other ports use existing address rules. Use port-qualified website rules to restrict the intended service.
 - An explicit IP-and-port grant permits the endpoint, including applicable UDP traffic. Limit those grants to services where every hostname at that endpoint is acceptable. New web connections are needed after policy replacement or a filtering pause.
 
 ### Standalone application exceptions
 
-In direct inspection mode an administrator can give a specific Windows executable access to one IPv4 TCP endpoint. This can support a native application with a proprietary protocol or certificate pinning. Use an endpoint whose entire service is acceptable for that application. The exception covers the whole TCP connection, including any encrypted requests, and applies to all users who run that binary. It does not grant DNS resolution or remove access independently allowed by the general policy.
+In direct inspection mode an administrator can give a specific Windows executable access to one IPv4 or IPv6 TCP endpoint. This can support a native application with a proprietary protocol or certificate pinning. Use an endpoint whose entire service is acceptable for that application. The exception covers the whole TCP connection, including any encrypted requests, and applies to all users who run that binary. It does not grant DNS resolution or remove access independently allowed by the general policy.
 
 1. Install the executable and its dependencies in a protected directory under Program Files or Program Files (x86). Verify that standard users cannot replace the executable, change its directory or supply executable plug-ins. Avoid general-purpose browsers, interpreters and network relays.
 2. Verify the trusted binary version and compute its digest with `(Get-FileHash -LiteralPath 'C:\Program Files\Vendor\Client.exe' -Algorithm SHA256).Hash`.
@@ -202,6 +219,8 @@ In direct inspection mode an administrator can give a specific Windows executabl
 [application_tcp]
 vendor=192.0.2.7:28691|C:\Program Files\Vendor\Client.exe|<64 hexadecimal SHA-256 digits>
 ```
+
+For IPv6 use a bracketed global (`2000::/3`) or unique-local (`fc00::/7`) endpoint such as `[fd42:bb::10]:28691`. The blanket block takes precedence.
 
 This optional section accepts up to 32 entries. Use a full, resolved local path under 260 characters. No loopback, multicast, wildcard or TCP port 53 grants are accepted. A malformed entry, inaccessible file or mismatched digest disables the entire section. Update the digest and restart the services after upgrading the approved application. Removing the section and restarting revokes these exceptions.
 

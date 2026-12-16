@@ -9,12 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Disabling the blanket IPv6 block now applies the whitelist to IPv6 traffic. The block remains on by default and in managed proxy mode. Upgrade older clients before disabling it or distributing IPv6 rules.
+- The firewall, server and editors support bracketed IPv6 rules with ports, priorities and exclusions. DNS learning, direct web inspection and pinned application exceptions now support IPv6.
+
 - Experimental direct filtering checks visible TLS SNI and plaintext HTTP Host against the destination’s DNS answers and current site rules. For ECH or GREASE, exact and suffix wildcard rules require a live DNS answer for the specific visible name. Administrators can reject all such offers with `reject_ech=1`. A genuinely encrypted inner name stays hidden.
-- Direct inspection filters DNS queries on configured IPv4 resolvers using the active site rules and port priorities. This mitigates cross-host HTTP/2 connection reuse on fresh lookups. Reused encrypted requests remain outside the firewall’s visibility.
+- Direct inspection filters DNS queries on configured IPv4 and IPv6 resolvers using the active site rules and port priorities. This mitigates cross-host HTTP/2 connection reuse on fresh lookups. Reused encrypted requests remain outside the firewall’s visibility.
 
 - Client Setup can pause or continue network filtering offline and can install a managed HTTPS proxy for per-site enforcement. The proxy verifies upstream TLS certificates, and Setup removes its local trust and browser settings on disable or uninstall.
 - First enrollment requires an independently verified server certificate. Client update publication and execution verify a release signature using a separately provisioned machine public key.
-- Direct filtering supports administrator-managed IPv4 TCP endpoint exceptions scoped to an installed executable path and SHA-256 digest.
+- Direct filtering supports administrator-managed IPv4 and IPv6 TCP endpoint exceptions scoped to an installed executable path and SHA-256 digest.
 - Windows applications such as curl can use a private loopback socket pair while filtering is active. The firewall checks both endpoint owners.
 - The client retries an unacknowledged empty firewall policy. Full Client Setup cleans up matching orphaned legacy uninstall entries.
 

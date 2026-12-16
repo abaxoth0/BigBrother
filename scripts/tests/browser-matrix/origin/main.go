@@ -39,7 +39,7 @@ func allowed(h string) bool {
 }
 func remoteOK(r *http.Request) bool {
 	h, _, e := net.SplitHostPort(r.RemoteAddr)
-	return e == nil && (h == addr || h == guest || net.ParseIP(h).IsLoopback())
+	return e == nil && (net.ParseIP(h).Equal(net.ParseIP(addr)) || net.ParseIP(h).Equal(net.ParseIP(guest)) || net.ParseIP(h).IsLoopback())
 }
 func origin(w http.ResponseWriter, r *http.Request) {
 	host := strings.Split(r.Host, ":")[0]
@@ -52,7 +52,7 @@ func origin(w http.ResponseWriter, r *http.Request) {
 		sni = r.TLS.ServerName
 	}
 	line := map[string]any{
-		"kind": "origin", "host": host, "path": r.URL.Path, "token": r.URL.Query().Get("token"),
+		"kind": "origin", "address": addr, "host": host, "path": r.URL.Path, "token": r.URL.Query().Get("token"),
 		"connection": r.Context().Value(ctxKey(0)), "protocol": r.Proto, "sni": sni,
 	}
 	if r.TLS != nil {
@@ -79,8 +79,9 @@ func origin(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(line)
 }
 func main() {
-	if net.ParseIP(addr).To4() == nil || net.ParseIP(guest).To4() == nil {
-		log.Fatal("Set BB_MATRIX_HOST and BB_MATRIX_GUEST to the private IPv4 addresses")
+	hostIP, guestIP := net.ParseIP(addr), net.ParseIP(guest)
+	if !hostIP.IsPrivate() || !guestIP.IsPrivate() || (hostIP.To4() == nil) != (guestIP.To4() == nil) {
+		log.Fatal("Set BB_MATRIX_HOST and BB_MATRIX_GUEST to private addresses of the same family")
 	}
 	if resolver := os.Getenv("BB_MATRIX_DNS"); resolver != "" {
 		startResolver(resolver)

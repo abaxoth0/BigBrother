@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 umask 077
-: "${BB_MATRIX_HOST:?set BB_MATRIX_HOST to the test host IPv4}"
+: "${BB_MATRIX_HOST:?set BB_MATRIX_HOST to the test host address}"
 for file in ca.key leaf.key; do
     if test -e "$file"; then
         echo "Existing fixture key $file" >&2

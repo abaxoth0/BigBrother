@@ -1,5 +1,5 @@
 /** @file web_flow.h
- * @brief Bounded inspection of outbound IPv4 web connections in direct filtering mode.
+ * @brief Bounded inspection of outbound web connections in direct filtering mode.
  */
 #ifndef BB_WEB_FLOW_H
 #define BB_WEB_FLOW_H
@@ -8,11 +8,13 @@
 #include <windivert.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include "ip_address.h"
 
 typedef struct WebFlows WebFlows;
-/** @brief Directional IPv4 endpoints and outbound interface. */
+/** @brief Directional endpoints and outbound interface. */
 typedef struct {
-    uint32_t src, dst, iface;
+    IpAddress src, dst;
+    uint32_t iface;
     uint16_t sport, dport;
 } WebTuple;
 

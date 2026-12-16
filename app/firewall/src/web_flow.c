@@ -80,12 +80,13 @@ void WebFlowsDestroy(WebFlows* flows) {
 
 /** @brief Match both endpoints and the outgoing interface. */
 static bool same(WebTuple a, WebTuple b) {
-    return a.src == b.src && a.dst == b.dst && a.iface == b.iface && a.sport == b.sport && a.dport == b.dport;
+    return a.iface == b.iface && a.sport == b.sport && a.dport == b.dport &&
+           IpEqual(a.src, b.src) && IpEqual(a.dst, b.dst);
 }
 
 /** @brief Look up a live flow or return a free slot for a new SYN. */
 static WebFlow* lookup(WebFlows* flows, WebTuple t, ULONGLONG now, bool create) {
-    uint32_t key = (((t.src * 31 + t.dst) * 31 + t.sport) * 31 + t.dport) ^ t.iface;
+    uint32_t key = (((IpHash(t.src) * 31 + IpHash(t.dst)) * 31 + t.sport) * 31 + t.dport) ^ t.iface;
     WebFlow *bucket = flows->buckets[key % FLOW_BUCKETS], *vacant = NULL;
     for (size_t i = 0; i < FLOW_WAYS; ++i) {
         if (bucket[i].expires <= now) {

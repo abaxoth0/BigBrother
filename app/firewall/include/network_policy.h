@@ -1,5 +1,5 @@
 /** @file network_policy.h
- * @brief IPv4 bootstrap peers and service-owned socket authorization.
+ * @brief IP bootstrap peers and service-owned socket authorization.
  */
 #ifndef BB_NETWORK_POLICY_H
 #define BB_NETWORK_POLICY_H
@@ -41,6 +41,8 @@ void NetworkPolicyRefresh(NetworkPolicy* policy, const char* config_path);
 void NetworkPolicyClose(NetworkPolicy* policy);
 /** @brief Check whether Windows configured this IPv4 resolver on the traffic interface. */
 bool NetworkResolver(const NetworkPolicy* policy, ULONG iface, uint32_t ip);
+/** @brief Check the configured IPv6 resolver and its adapter scope. */
+bool NetworkResolver6(const NetworkPolicy* policy, ULONG iface, const void* ip);
 /** @brief Admit IPv4 management, link discovery and DHCP on their specific endpoints. */
 bool NetworkBootstrap(const NetworkPolicy* policy, ULONG iface, bool loopback, uint32_t src, uint32_t dst,
                       bool tcp, unsigned source_port, unsigned dest_port, const void* payload, size_t length);
@@ -48,10 +50,10 @@ bool NetworkBootstrap(const NetworkPolicy* policy, ULONG iface, bool loopback, u
 void NetworkNewFlow(NetworkPolicy* policy, uint32_t src, uint32_t dst, unsigned sport, unsigned dport);
 /** @brief Check the owner of the listening TCP socket before the accepted connection is visible. */
 bool NetworkServiceListening(const ServiceIdentity* service, uint32_t ip, unsigned port, bool allow_wildcard);
-/** @brief Match both ends of a 127.0.0.1 TCP socket pair to the same PID in one fresh OS snapshot.
+/** @brief Match both ends of an IPv4 or IPv6 loopback TCP pair to the same PID in one fresh OS snapshot.
  * For an empty handshake packet, port is the initiating endpoint and peer the destination listener.
  */
-bool NetworkLocalSocketPair(unsigned port, unsigned peer, bool handshake);
+bool NetworkLocalSocketPair(bool ipv6, unsigned port, unsigned peer, bool handshake);
 /** @brief Obtain a unique live TCP owner from a fresh Windows snapshot, or zero. */
 DWORD NetworkTcpOwner(uint32_t src, uint32_t dst, unsigned sport, unsigned dport);
 /** @brief Obtain a unique unscoped IPv6 owner using 16-byte network-order addresses and host-order ports. */

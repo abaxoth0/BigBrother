@@ -1,6 +1,6 @@
 # Direct Windows browser qualification
 
-Run a controlled baseline and a filtered pass on a Windows 10 guest. Edge, Chrome, Firefox, Opera and Yandex navigate directly to two names on one private IPv4 address. A separate origin counts requests to each hostname and records the TLS handshake name, ECH extension presence, HTTP version and connection ID. No browser extension, HTTPS proxy or Windows root-store installation is required.
+Run a controlled baseline and a filtered pass on a Windows 10 guest. Edge, Chrome, Firefox, Opera and Yandex navigate directly to two names on one private IPv4 or IPv6 address. A separate origin counts requests to each hostname and records the TLS handshake name, ECH extension presence, HTTP version and connection ID. No browser extension, HTTPS proxy or Windows root-store installation is required.
 
 ## Prepare the private origin and shared folder
 
@@ -37,6 +37,26 @@ Run the baseline with filtering off. Enable direct inspection with `reject_ech=0
 Check all three names with `Resolve-DnsName -Type A -DnsOnly -Server 172.17.0.1`, once normally and once with `-TcpOnly`. All six controls should succeed. Under filtering, only the allowed name should resolve on either transport. Check the independent resolver log for excluded names in the filtered interval. An excluded UDP query should return REFUSED. An excluded TCP query may time out.
 
 The `reuse` case opens the allowed page first, tries an image from the other hostname, then loads a same-origin image. The baseline must deliver all three resources on the same HTTP/2 connection. In the filtered pass, the excluded image must fail without a server receipt and the allowed page and image must share one connection. This verifies the fresh lookup case only.
+
+## IPv6-only origin and DNS
+
+Repeat the DNS procedure with a private IPv6 address on each machine. For example, prepare the fixture with `--host fd42:bb:16::10 --guest fd42:bb:16::20` and run it on the host with the following environment.
+
+```sh
+BB_MATRIX_HOST=fd42:bb:16::10 BB_MATRIX_GUEST=fd42:bb:16::20 BB_MATRIX_DNS=fd42:bb:16::10 ./origin > ipv6.jsonl
+```
+
+The IPv6 fixture returns AAAA records and empty A answers. Use an isolated guest with a route for IPv6 connectivity checks. Some browsers can suppress AAAA requests when the guest has only an on-link private prefix. Confirm that all baseline cases reach the origin before activating the firewall. Keep management access over IPv4, restore the adapter settings afterwards and use a separate log per origin process.
+
+Run the staged DNS check in each phase. It compares all three names over UDP and TCP. It fails on any unexpected result, including a baseline timeout. The same check accepts IPv4 addresses for an A-record fixture.
+
+```powershell
+& "$stage\test-dns.ps1" -Phase baseline -Resolver fd42:bb:16::10 -Origin fd42:bb:16::10
+# Activate the test policy, then clear the DNS cache before repeating.
+& "$stage\test-dns.ps1" -Phase filtered -Resolver fd42:bb:16::10 -Origin fd42:bb:16::10
+```
+
+Set `block_ipv6=0` alongside `inspect_web_names=1` for the filtered phase. Supply `--origin-address fd42:bb:16::10` to the verifier to require IPv6 receipts in both phases. This option needs logs from the updated fixture.
 
 ## Hosts-file controls for exact rules
 

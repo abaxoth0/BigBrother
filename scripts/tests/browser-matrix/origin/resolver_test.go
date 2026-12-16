@@ -68,3 +68,22 @@ func TestPrivateECH(t *testing.T) {
 		t.Fatal("bad ECHConfigList")
 	}
 }
+
+func TestIPv6OnlyZone(t *testing.T) {
+	old := addr
+	addr = "fd42:bb:16::10"
+	defer func() { addr = old }()
+	for _, kind := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
+		var reply dnsmessage.Message
+		if err := reply.Unpack(answer(question(t, "allow.bbqual.test", kind), "udp", nil)); err != nil || reply.RCode != dnsmessage.RCodeSuccess {
+			t.Fatal(err, reply)
+		}
+		if kind == dnsmessage.TypeA {
+			if len(reply.Answers) != 0 {
+				t.Fatal("IPv4 fallback", reply)
+			}
+		} else if len(reply.Answers) != 1 || reply.Answers[0].Body.(*dnsmessage.AAAAResource).AAAA != [16]byte{0xfd, 0x42, 0, 0xbb, 0, 0x16, 15: 0x10} {
+			t.Fatal(reply)
+		}
+	}
+}

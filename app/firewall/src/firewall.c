@@ -23,7 +23,7 @@
 #include "../include/application_tcp.h"
 #include "../include/web_flow.h"
 #include "../include/common.h"
-#include "../include/allowlist.h"
+#include "../include/firewall.h"
 #include "../include/dns.h"
 #include "../include/ipc.h"
 #include "log/log.h"
@@ -131,7 +131,7 @@ static void init_logging(void) {
 
 
 /** @brief Import matching Windows resolver answers under the currently active rule set. */
-static size_t warm_cached_domain(char *domain, PDNS_RECORD records) {
+static size_t warm_cached_domain(char *domain, PDNS_RECORD records, WORD type) {
     char *terminal = domain;
     uint32_t ttl = UINT32_MAX;
     for (unsigned depth = 0;; ++depth) {
@@ -152,9 +152,9 @@ static size_t warm_cached_domain(char *domain, PDNS_RECORD records) {
     bool deny = WhitelistMatches(&g_Blacklist, domain, RULE_ANY_PORT);
     size_t count = 0;
     for (const DNS_RECORD *r = records; r && (allow || deny); r = r->pNext) {
-        if (r->Flags.S.Section != DnsSectionAnswer || r->wType != DNS_TYPE_A ||
+        if (r->Flags.S.Section != DnsSectionAnswer || r->wType != type ||
             !r->pName || !DnsNameCompare_A(terminal, r->pName)) continue;
-        uint32_t ip = ntohl(r->Data.A.IpAddress);
+        IpAddress ip = type == DNS_TYPE_A ? Ip4(ntohl(r->Data.A.IpAddress)) : Ip6(&r->Data.AAAA.Ip6Address);
         if (allow) IpAllowlistAdd(&g_IpAllowlist, ip, domain, ttl < r->dwTtl ? ttl : r->dwTtl);
         if (deny) IpAllowlistAdd(&g_IpBlocklist, ip, domain, IP_BLOCKLIST_TTL);
         ++count;
@@ -184,16 +184,21 @@ static bool resolve_policy(bool cache_only) {
 
     DWORD options = DNS_QUERY_TREAT_AS_FQDN | DNS_QUERY_NO_MULTICAST | DNS_QUERY_NO_NETBT;
     if (cache_only) options |= DNS_QUERY_NO_WIRE_QUERY;
-    for (size_t i = 0; i < count; ++i) {
-        if (WaitForSingleObject(g_ServiceStopEvent, 0) == WAIT_OBJECT_0 ||
-            (!cache_only && WaitForSingleObject(resolve_policy_event, 0) == WAIT_OBJECT_0)) break;
-        PDNS_RECORD records = NULL;
-        DNS_STATUS status = DnsQuery_A(domains[i], DNS_TYPE_A, options, NULL, &records, NULL);
-        size_t learned = status == ERROR_SUCCESS ? warm_cached_domain(domains[i], records) : 0;
-        missed |= !learned;
-        LOGF("[Firewall] DNS %s %s: %zu address(es), status %ld", cache_only ? "cache" : "lookup",
-             domains[i], learned, (long)status);
-        if (records) DnsRecordListFree(records, DnsFreeRecordList);
+    const WORD types[] = {DNS_TYPE_A, DNS_TYPE_AAAA};
+    for (size_t family = 0; family < 2; ++family) {
+        WORD type = types[family];
+        for (size_t i = 0; i < count; ++i) {
+            if ((family && InterlockedCompareExchange(&g_BlockIpv6, 0, 0)) ||
+                WaitForSingleObject(g_ServiceStopEvent, 0) == WAIT_OBJECT_0 ||
+                (!cache_only && WaitForSingleObject(resolve_policy_event, 0) == WAIT_OBJECT_0)) break;
+            PDNS_RECORD records = NULL;
+            DNS_STATUS status = DnsQuery_A(domains[i], type, options, NULL, &records, NULL);
+            size_t learned = status == ERROR_SUCCESS ? warm_cached_domain(domains[i], records, type) : 0;
+            missed |= !learned;
+            LOGF("[Firewall] DNS %s %s %s: %zu address(es), status %ld", cache_only ? "cache" : "lookup",
+                 family ? "AAAA" : "A", domains[i], learned, (long)status);
+            if (records) DnsRecordListFree(records, DnsFreeRecordList);
+        }
     }
     free(domains);
     return missed;
@@ -299,7 +304,7 @@ static int SendPacket(HANDLE handle, void* data, UINT len, WINDIVERT_ADDRESS* ad
 
 /** @brief Destination key and last emitted tick used by the packet thread's log rate limiter. */
 typedef struct {
-    uint32_t ip;
+    IpAddress ip;
     DWORD last_log_ms;
 } BlockLogEntry;
 
@@ -309,18 +314,12 @@ typedef struct {
  * @return 1 if this destination should be logged now, 0 within BLOCK_LOG_INTERVAL_MS of its last log.
  * @pre Called only by the packet-processing thread; the static cache is not synchronized.
  */
-static int should_log_block(uint32_t dest_ip) {
+static int should_log_block(IpAddress dest_ip) {
     static BlockLogEntry entries[BLOCK_LOG_SLOTS];
-    static int initialized = 0;
     static size_t next = 0;
-    if (!initialized) {
-        for (size_t i = 0; i < BLOCK_LOG_SLOTS; i++) entries[i].ip = 0;
-        initialized = 1;
-    }
-
     DWORD now = GetTickCount();
     for (size_t i = 0; i < BLOCK_LOG_SLOTS; i++) {
-        if (entries[i].ip == dest_ip) {
+        if (IpEqual(entries[i].ip, dest_ip)) {
             // Signed difference is wraparound-safe for GetTickCount.
             if ((int32_t)(now - entries[i].last_log_ms) < BLOCK_LOG_INTERVAL_MS) return 0;
             entries[i].last_log_ms = now;
@@ -339,17 +338,18 @@ static int should_log_block(uint32_t dest_ip) {
 
 /** @brief A short-lived resolver request tracked on the packet-processing thread. */
 typedef struct {
-    uint32_t client, resolver, iface;
+    IpAddress client, resolver;
+    uint32_t iface;
     uint16_t port, id, type;
     char domain[MAX_DOMAIN_LEN];
     ULONGLONG until;
 } PendingDns;
 
-/** @brief Bind an IPv4 answer to a recent allowed query on the same socket, interface and resolver. */
-static bool dns_exchange(PendingDns *pending, const DnsPacket *dns, bool response, uint32_t client,
-                         uint32_t resolver, uint32_t iface, uint16_t port) {
+/** @brief Bind an answer to a recent allowed query on the same socket, interface and resolver. */
+static bool dns_exchange(PendingDns *pending, const DnsPacket *dns, bool response, IpAddress client,
+                         IpAddress resolver, uint32_t iface, uint16_t port) {
     if (!dns->is_valid || dns->question.qclass != 1) return false;
-    size_t slot = (client ^ resolver ^ iface ^ port ^ dns->header.transaction_id) % DNS_PENDING_SLOTS;
+    size_t slot = (IpHash(client) ^ IpHash(resolver) ^ iface ^ port ^ dns->header.transaction_id) % DNS_PENDING_SLOTS;
     PendingDns* entry = NULL;
     ULONGLONG now = GetTickCount64();
     for (unsigned i = 0; i < 8; ++i) {
@@ -358,7 +358,7 @@ static bool dns_exchange(PendingDns *pending, const DnsPacket *dns, bool respons
             if (!entry) {
                 entry = candidate;
             }
-        } else if (candidate->client == client && candidate->resolver == resolver &&
+        } else if (IpEqual(candidate->client, client) && IpEqual(candidate->resolver, resolver) &&
                    candidate->iface == iface && candidate->port == port &&
                    candidate->id == dns->header.transaction_id && candidate->type == dns->question.type &&
                    !strcmp(candidate->domain, dns->question.domain)) {
@@ -386,12 +386,11 @@ static void learn_answers(const DnsPacket* dns) {
     bool deny = WhitelistMatches(&g_Blacklist, name, RULE_ANY_PORT);
     for (uint32_t i = 0; i < dns->answer_count; ++i) {
         const DnsAnswer* record = &dns->answers[i];
-        uint32_t ip = record->ips[0];
         if (permit) {
-            IpAllowlistAdd(&g_IpAllowlist, ip, name, record->ttl);
+            IpAllowlistAdd(&g_IpAllowlist, record->ip, name, record->ttl);
         }
         if (deny) {
-            IpAllowlistAdd(&g_IpBlocklist, ip, name, IP_BLOCKLIST_TTL);
+            IpAllowlistAdd(&g_IpBlocklist, record->ip, name, IP_BLOCKLIST_TTL);
         }
     }
 }
@@ -423,7 +422,7 @@ static bool allowed_dns_frame(const uint8_t* message, size_t length, void* conte
 
 /** @brief Destination and lookup time for an inspected connection. */
 typedef struct {
-    uint32_t ip;
+    IpAddress ip;
     int port;
     time_t now;
     bool reject_ech;
@@ -446,8 +445,30 @@ static bool allowed_web_name(const char *name, bool outer_name, void *context) {
 /** @brief An application exception has lower priority than any known endpoint exclusion.
  * @pre The caller holds the allowlist lock.
  */
-static bool application_excluded(uint32_t ip, int port, time_t now) {
+static bool application_excluded(IpAddress ip, int port, time_t now) {
     return WhitelistAllows(&g_Blacklist, &(Whitelist){0}, &g_IpAllowlist, &g_IpBlocklist, ip, port, now);
+}
+
+/** @brief Permit host-side neighbor discovery and DHCPv6 multicast on the local link. */
+static bool link_control6(const WINDIVERT_IPV6HDR* ip, const WINDIVERT_ICMPV6HDR* icmp,
+                          uint16_t sport, uint16_t dport, UINT size) {
+    const uint8_t* dst = (const uint8_t*)ip->DstAddr;
+    static const uint8_t routers[16] = {0xff, 2, [15] = 2};
+    static const uint8_t dhcp[16] = {0xff, 2, [13] = 1, [15] = 2};
+    if (ip->NextHdr == IPPROTO_UDP)
+        return sport == 546 && dport == 547 && size >= 4 && !memcmp(dst, dhcp, 16);
+    if (ip->NextHdr != IPPROTO_ICMPV6 || !icmp || icmp->Code || ip->HopLimit != 255) return false;
+    if (icmp->Type == 133) return !memcmp(dst, routers, 16);
+    if ((icmp->Type != 135 && icmp->Type != 136) || size < 16) return false;
+    const uint8_t* target = (const uint8_t*)(icmp + 1);
+    if (target[0] == 0xff) return false;
+    if (icmp->Type == 136) {
+        static const uint8_t nodes[16] = {0xff, 2, [15] = 1};
+        return dst[0] != 0xff || !memcmp(dst, nodes, 16);
+    }
+    static const uint8_t solicited[13] = {0xff, 2, [11] = 1, 0xff};
+    return !memcmp(dst, target, 16) ||
+           (!memcmp(dst, solicited, 13) && !memcmp(dst + 13, target + 13, 3));
 }
 
 #define WINDIVERT_FILTER "ip or ipv6"
@@ -492,6 +513,8 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
     HANDLE recv_waits[] = {g_ServiceStopEvent, recv_event};
 
     PWINDIVERT_IPHDR ip_hdr = NULL;
+    PWINDIVERT_IPV6HDR ip6 = NULL;
+    PWINDIVERT_ICMPV6HDR icmp6 = NULL;
     PWINDIVERT_TCPHDR tcp_hdr = NULL;
     PWINDIVERT_UDPHDR udp_hdr = NULL;
 
@@ -563,15 +586,15 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
         recv_failures = 0;
 
         ip_hdr = NULL;
+        ip6 = NULL;
+        icmp6 = NULL;
         tcp_hdr = NULL;
         udp_hdr = NULL;
 
         BOOL ok = WinDivertHelperParsePacket(
             packet, recv_len,
-            &ip_hdr,
-            NULL,
-            NULL,
-            NULL, NULL,
+            &ip_hdr, &ip6, NULL,
+            NULL, &icmp6,
             &tcp_hdr,
             &udp_hdr,
             (void*)&payload_ptr, &payload_len,
@@ -579,37 +602,35 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
         );
 
         NetworkPolicyRefresh(&network, g_ConfigPath);
-        if (addr.IPv6) {
-            // IPv6 passes without whitelist checks when the client opts out.
-            if (!g_FiltrationEnabled || !addr.Outbound ||
-                (!network.managed_web && !inspect_web && !InterlockedCompareExchange(&g_BlockIpv6, 0, 0))) {
-                SendPacket(handle, packet, recv_len, &addr);
-            }
+        if (addr.IPv6 && (network.managed_web || InterlockedCompareExchange(&g_BlockIpv6, 0, 0))) {
+            if (!g_FiltrationEnabled || !addr.Outbound) SendPacket(handle, packet, recv_len, &addr);
             continue;
         }
-
+        if (!ok || (addr.IPv6 ? !ip6 : !ip_hdr)) {
+            if (!g_FiltrationEnabled || !addr.Outbound) SendPacket(handle, packet, recv_len, &addr);
+            continue;
+        }
         if (inspect_web && addr.Outbound && g_FiltrationEnabled && ip_hdr &&
             (WINDIVERT_IPHDR_GET_MF(ip_hdr) || WINDIVERT_IPHDR_GET_FRAGOFF(ip_hdr))) continue;
 
-        if (!ok || ip_hdr == NULL) {
+        // Only directly carried transports are supported. Never classify a fragment as portless traffic.
+        if (ip6 && !((ip6->NextHdr == IPPROTO_TCP && tcp_hdr) ||
+                     (ip6->NextHdr == IPPROTO_UDP && udp_hdr) ||
+                     (ip6->NextHdr == IPPROTO_ICMPV6 && icmp6))) {
             if (!g_FiltrationEnabled || !addr.Outbound) SendPacket(handle, packet, recv_len, &addr);
             continue;
         }
 
+        uint32_t src4 = ip_hdr ? ntohl(ip_hdr->SrcAddr) : 0;
+        uint32_t dst4 = ip_hdr ? ntohl(ip_hdr->DstAddr) : 0;
+        IpAddress src_ip = ip6 ? Ip6(ip6->SrcAddr) : Ip4(src4);
+        IpAddress dest_ip = ip6 ? Ip6(ip6->DstAddr) : Ip4(dst4);
 #ifdef DEBUG
-        char src[16], dst[16];
-        inet_ntop(AF_INET, &ip_hdr->SrcAddr, src, sizeof(src));
-        inet_ntop(AF_INET, &ip_hdr->DstAddr, dst, sizeof(dst));
-        if (udp_hdr) {
-            DLOGF("[UDP] %s -> %s | src: %u; dst: %u | payload: %u",
-                  src, dst, ntohs(udp_hdr->SrcPort), ntohs(udp_hdr->DstPort), payload_len);
-        } else if (tcp_hdr) {
-            DLOGF("[TCP] %s -> %s | src: %u; dst: %u | payload: %u",
-                  src, dst, ntohs(tcp_hdr->SrcPort), ntohs(tcp_hdr->DstPort), payload_len);
-        }
+        char src[INET6_ADDRSTRLEN], dst[INET6_ADDRSTRLEN];
+        inet_ntop(ip6 ? AF_INET6 : AF_INET, src_ip.bytes, src, sizeof(src));
+        inet_ntop(ip6 ? AF_INET6 : AF_INET, dest_ip.bytes, dst, sizeof(dst));
+        DLOGF("[%s] %s -> %s | payload: %u", tcp_hdr ? "TCP" : udp_hdr ? "UDP" : "other", src, dst, payload_len);
 #endif
-
-        uint32_t src_ip = ntohl(ip_hdr->SrcAddr), dest_ip = ntohl(ip_hdr->DstAddr);
         uint16_t sport = udp_hdr ? ntohs(udp_hdr->SrcPort) : tcp_hdr ? ntohs(tcp_hdr->SrcPort) : 0;
         uint16_t dport = udp_hdr ? ntohs(udp_hdr->DstPort) : tcp_hdr ? ntohs(tcp_hdr->DstPort) : 0;
         if (web_flows && !addr.Outbound && tcp_hdr && (sport == 80 || sport == 443)) {
@@ -618,11 +639,13 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
         }
         bool opening = tcp_hdr && tcp_hdr->Syn && !tcp_hdr->Ack;
         if (opening && addr.Outbound && applications) ApplicationTcpForget(applications, sport);
-        if (opening) NetworkNewFlow(&network, src_ip, dest_ip, sport, dport);
+        if (opening && ip_hdr) NetworkNewFlow(&network, src4, dst4, sport, dport);
         bool dns_out = (udp_hdr || tcp_hdr) && addr.Outbound && dport == 53 &&
-                       NetworkResolver(&network, addr.Network.IfIdx, dest_ip);
+                       (ip6 ? NetworkResolver6(&network, addr.Network.IfIdx, dest_ip.bytes)
+                            : NetworkResolver(&network, addr.Network.IfIdx, dst4));
         bool dns_in = (udp_hdr || tcp_hdr) && (!addr.Outbound || addr.Loopback) && sport == 53 &&
-                      NetworkResolver(&network, addr.Network.IfIdx, src_ip);
+                      (ip6 ? NetworkResolver6(&network, addr.Network.IfIdx, src_ip.bytes)
+                            : NetworkResolver(&network, addr.Network.IfIdx, src4));
         bool direct_dns = inspect_web && g_FiltrationEnabled && !network.managed_web;
         if (direct_dns && (dns_out || dns_in)) {
             LONG epoch = InterlockedCompareExchange(&g_FilterEpoch, 0, 0);
@@ -698,16 +721,21 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
                     response->authority_count = 0;
                     response->additional_count = 0;
 
-                    UINT32 tmp_ip = ip_hdr->SrcAddr;
-                    ip_hdr->SrcAddr = ip_hdr->DstAddr;
-                    ip_hdr->DstAddr = tmp_ip;
                     UINT16 tmp_port = udp_hdr->SrcPort;
                     udp_hdr->SrcPort = udp_hdr->DstPort;
                     udp_hdr->DstPort = tmp_port;
 
                     udp_hdr->Length = htons((UINT16)(sizeof(*udp_hdr) + q_end));
                     UINT new_len = (UINT)(dns_data - (uint8_t*)packet + q_end);
-                    ip_hdr->Length = htons((UINT16)new_len);
+                    if (ip6) {
+                        memcpy(ip6->SrcAddr, dest_ip.bytes, 16);
+                        memcpy(ip6->DstAddr, src_ip.bytes, 16);
+                        ip6->Length = udp_hdr->Length;
+                    } else {
+                        ip_hdr->SrcAddr = htonl(dst4);
+                        ip_hdr->DstAddr = htonl(src4);
+                        ip_hdr->Length = htons((UINT16)new_len);
+                    }
                     WINDIVERT_ADDRESS response_addr = addr;
                     response_addr.Outbound = addr.Loopback;
                     if (WinDivertHelperCalcChecksums(packet, new_len, &response_addr, 0) &&
@@ -741,22 +769,24 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
 
     filtering:
         if (g_FiltrationEnabled && addr.Outbound) {
-            bool bootstrap = (tcp_hdr || udp_hdr) && NetworkBootstrap(&network, addr.Network.IfIdx, addr.Loopback,
-                src_ip, dest_ip, tcp_hdr != NULL, sport, dport, payload_ptr, payload_len);
+            bool bootstrap = ip_hdr && (tcp_hdr || udp_hdr) &&
+                NetworkBootstrap(&network, addr.Network.IfIdx, addr.Loopback, src4, dst4,
+                                 tcp_hdr != NULL, sport, dport, payload_ptr, payload_len);
             bool closing = tcp_hdr && (tcp_hdr->Fin || tcp_hdr->Rst);
             if (tcp_hdr && bootstrap) {
-                const ServiceIdentity *owner = dport == network.server_port && dest_ip == network.server ?
+                const ServiceIdentity *owner = dport == network.server_port && dst4 == network.server ?
                                                &network.backend : &network.server_service;
-                bootstrap = NetworkServiceFlow(&network, src_ip, dest_ip, sport, dport, owner, closing);
+                bootstrap = NetworkServiceFlow(&network, src4, dst4, sport, dport, owner, closing);
             }
             if (network.managed_web && tcp_hdr && addr.Loopback &&
-                dest_ip == 0x7f000001 && dport == 28194)
-                bootstrap = (!opening && NetworkServiceFlow(&network, dest_ip, src_ip, dport, sport,
+                dst4 == 0x7f000001 && dport == 28194)
+                bootstrap = (!opening && NetworkServiceFlow(&network, dst4, src4, dport, sport,
                                                               &network.proxy, closing)) ||
-                            NetworkServiceListening(&network.proxy, dest_ip, dport, false);
-            if (!bootstrap && tcp_hdr && tcp_hdr->Syn && tcp_hdr->Ack && !payload_len && sport == network.server_port)
-                bootstrap = NetworkServiceListening(&network.server_service, src_ip, sport, true);
-            if (allow_dns || bootstrap) {
+                            NetworkServiceListening(&network.proxy, dst4, dport, false);
+            if (ip_hdr && !bootstrap && tcp_hdr && tcp_hdr->Syn && tcp_hdr->Ack &&
+                !payload_len && sport == network.server_port)
+                bootstrap = NetworkServiceListening(&network.server_service, src4, sport, true);
+            if (allow_dns || bootstrap || (ip6 && link_control6(ip6, icmp6, sport, dport, payload_len))) {
                 SendPacket(handle, packet, recv_len, &addr);
                 continue;
             }
@@ -802,21 +832,24 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
             }
             ReleaseSRWLockShared(&g_AllowlistLock);
 
-            if (!allowed && tcp_hdr && !opening && sport == network.server_port && network.server_service.process)
-                allowed = NetworkServiceFlow(&network, src_ip, dest_ip, sport, dport, &network.server_service, closing);
-            if (!allowed && network.managed_web && tcp_hdr)
-                allowed = NetworkServiceFlow(&network, src_ip, dest_ip, sport, dport, &network.proxy, closing);
-            if (!allowed && tcp_hdr && addr.Loopback && src_ip == INADDR_LOOPBACK && dest_ip == INADDR_LOOPBACK) {
+            if (ip_hdr && !allowed && tcp_hdr && !opening && sport == network.server_port && network.server_service.process)
+                allowed = NetworkServiceFlow(&network, src4, dst4, sport, dport, &network.server_service, closing);
+            if (ip_hdr && !allowed && network.managed_web && tcp_hdr)
+                allowed = NetworkServiceFlow(&network, src4, dst4, sport, dport, &network.proxy, closing);
+            if (!allowed && tcp_hdr && addr.Loopback) {
+                const IN6_ADDR local6 = IN6ADDR_LOOPBACK_INIT;
+                IpAddress local = ip6 ? Ip6(&local6) : Ip4(INADDR_LOOPBACK);
                 bool reply = tcp_hdr->Syn && tcp_hdr->Ack;
-                allowed = NetworkLocalSocketPair(reply ? dport : sport, reply ? sport : dport,
-                                                 tcp_hdr->Syn && !payload_len);
+                allowed = IpEqual(src_ip, local) && IpEqual(dest_ip, local) &&
+                    NetworkLocalSocketPair(ip6 != NULL, reply ? dport : sport, reply ? sport : dport,
+                                           tcp_hdr->Syn && !payload_len);
             }
             if (!allowed) {
                 // Format the destination only when actually logging a block,
                 // and throttle per-destination to avoid log-lock saturation.
                 if (should_log_block(dest_ip)) {
-                    char dst[16];
-                    inet_ntop(AF_INET, &ip_hdr->DstAddr, dst, sizeof(dst));
+                    char dst[INET6_ADDRSTRLEN];
+                    inet_ntop(ip6 ? AF_INET6 : AF_INET, dest_ip.bytes, dst, sizeof(dst));
                     if (domain_buf[0]) {
                         LOGB("Packet to %s blocked (domain: %s not whitelisted)", dst, domain_buf);
                     } else {

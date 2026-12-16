@@ -73,7 +73,7 @@ static int parse_port(const char** cursor, unsigned* value) {
 /** @brief Read an optional [N] prefix; absent priorities default to zero, malformed ones return -1. */
 static int read_priority(const char** cursor, int32_t* priority, int* explicit_priority) {
     const char* p = *cursor;
-    *explicit_priority = *p == '[';
+    *explicit_priority = *p == '[' && p[1 + strspn(p + 1, "0123456789")] == ']';
     *priority = 0;
     if (!*explicit_priority) {
         return 0;
@@ -166,23 +166,36 @@ static int add_rule(Whitelist* wl, const char* body, int32_t priority) {
     entry.priority = priority;
     int exception = *body == '!';
     const char* text = exception ? body + 1 : body;
-    if (strchr(text, '[') || strchr(text, ']')) {
-        return -1;
+    bool bracketed = *text == '[';
+    const char* end;
+    const char* colon;
+    if (bracketed) {
+        end = strchr(++text, ']');
+        if (!end || (end[1] && end[1] != ':')) return -1;
+        colon = end[1] ? end + 1 : NULL;
+    } else {
+        if (strchr(text, '[') || strchr(text, ']')) return -1;
+        colon = strchr(text, ':');
+        end = colon ? colon : text + strlen(text);
     }
-
-    const char* colon = strchr(text, ':');
-    size_t host_len = colon ? (size_t)(colon - text) : strlen(text);
-    if (!host_len || host_len >= MAX_DOMAIN_LEN) {
-        return -1;
-    }
+    size_t host_len = end - text;
+    if (!host_len || host_len >= MAX_DOMAIN_LEN) return -1;
 
     memcpy(entry.domain, text, host_len);
     STR_COPY_LOWER(entry.pattern_lower, entry.domain, MAX_DOMAIN_LEN);
     ToLowerInplace(entry.pattern_lower);
 
-    struct in_addr addr;
-    entry.is_ip = inet_pton(AF_INET, entry.domain, &addr) == 1;
-    entry.ip = entry.is_ip ? ntohl(addr.s_addr) : 0;
+    if (bracketed) {
+        struct in6_addr addr;
+        if (strchr(entry.domain, '%') || inet_pton(AF_INET6, entry.domain, &addr) != 1 ||
+            IN6_IS_ADDR_V4MAPPED(&addr)) return -1;
+        entry.is_ip = 1;
+        entry.ip = Ip6(&addr);
+    } else {
+        struct in_addr addr;
+        entry.is_ip = inet_pton(AF_INET, entry.domain, &addr) == 1;
+        if (entry.is_ip) entry.ip = Ip4(ntohl(addr.s_addr));
+    }
 
     if (colon && parse_rule_ports(&entry, colon + 1) != 0) {
         goto invalid;
@@ -319,28 +332,28 @@ static int rule_matches_domains(const WhitelistEntry* rule, const AllowedIp* ent
     return 0;
 }
 
-/** @brief Match the port and either a literal IPv4 address or a name from either DNS cache. */
+/** @brief Match the port and either a literal IP address or a name from either DNS cache. */
 static int rule_matches_ip(const WhitelistEntry* rule, const AllowedIp* learned, const AllowedIp* blocked,
-                           uint32_t ip, int port, time_t now) {
+                           IpAddress ip, int port, time_t now) {
     if (!port_matches(rule, port)) {
         return 0;
     }
-    if (rule->is_ip && rule->ip == ip) {
-        return 1;
+    if (rule->is_ip) {
+        return IpEqual(rule->ip, ip);
     }
     return rule_matches_domains(rule, learned, now) || rule_matches_domains(rule, blocked, now);
 }
 
 int WhitelistAllows(const Whitelist* wl, const Whitelist* bl, const IpAllowlist* al,
-                    const IpAllowlist* blocked, uint32_t ip, int port, time_t now) {
+                    const IpAllowlist* blocked, IpAddress ip, int port, time_t now) {
     if (!wl->count) {
         return 0;
     }
 
     AllowedIp* learned_entry = NULL;
     AllowedIp* blocked_entry = NULL;
-    HASH_FIND_INT(al->head, &ip, learned_entry);
-    HASH_FIND_INT(blocked->head, &ip, blocked_entry);
+    HASH_FIND(hh, al->head, &ip, sizeof(ip), learned_entry);
+    HASH_FIND(hh, blocked->head, &ip, sizeof(ip), blocked_entry);
 
     size_t allow = 0, deny = 0;
     // Merge priority-descending arrays, checking exclusions first on ties.
@@ -356,17 +369,17 @@ int WhitelistAllows(const Whitelist* wl, const Whitelist* bl, const IpAllowlist*
 }
 
 /** @brief Return the highest matching request priority, or -1 when no rule applies. */
-static int64_t request_priority(const Whitelist *list, const char *host, uint32_t ip, int port, int direct_allow) {
+static int64_t request_priority(const Whitelist *list, const char *host, IpAddress ip, int port, int direct_allow) {
     for (size_t i = 0; i < list->count; ++i) {
         const WhitelistEntry *rule = &list->entries[i];
         if (!port_matches(rule, port) || (direct_allow && !rule->port_count)) continue;
-        if (rule->is_ip ? rule->ip == ip : host && DnsCheckDomainLower(host, rule->pattern_lower))
+        if (rule->is_ip ? IpEqual(rule->ip, ip) : host && DnsCheckDomainLower(host, rule->pattern_lower))
             return rule->priority;
     }
     return -1;
 }
 
-int WhitelistAllowsRequest(const Whitelist *wl, const Whitelist *bl, const char *host, uint32_t ip, int port) {
+int WhitelistAllowsRequest(const Whitelist *wl, const Whitelist *bl, const char *host, IpAddress ip, int port) {
     return request_priority(wl, host, ip, port, host == NULL) > request_priority(bl, host, ip, port, 0);
 }
 
@@ -408,7 +421,7 @@ int WhitelistAllowsResolution(const Whitelist* wl, const Whitelist* bl, const ch
     return 0;
 }
 
-int WhitelistAllowsOuterName(const Whitelist *wl, const Whitelist *bl, const char *host, uint32_t ip, int port) {
+int WhitelistAllowsOuterName(const Whitelist *wl, const Whitelist *bl, const char *host, IpAddress ip, int port) {
     if (!host || !*host) {
         return 0;
     }
@@ -566,7 +579,7 @@ void IpAllowlistCleanup(IpAllowlist* al) {
     al->last_sweep = now;
 }
 
-int IpAllowlistAdd(IpAllowlist* al, uint32_t ip, const char* domain, uint32_t ttl) {
+int IpAllowlistAdd(IpAllowlist* al, IpAddress ip, const char* domain, uint32_t ttl) {
     if (!al || !domain || strlen(domain) >= MAX_DOMAIN_LEN) {
         return -1;
     }
@@ -578,7 +591,7 @@ int IpAllowlistAdd(IpAllowlist* al, uint32_t ip, const char* domain, uint32_t tt
     }
 
     AllowedIp* entry = NULL;
-    HASH_FIND_INT(al->head, &ip, entry);
+    HASH_FIND(hh, al->head, &ip, sizeof(ip), entry);
     CachedDomain* d = entry ? entry->domains : NULL;
     for (; d; d = d->next) {
         if (_stricmp(d->domain, domain) == 0) {
@@ -602,7 +615,7 @@ int IpAllowlistAdd(IpAllowlist* al, uint32_t ip, const char* domain, uint32_t tt
             return -1;
         }
         entry->ip = ip;
-        HASH_ADD_INT(al->head, ip, entry);
+        HASH_ADD(hh, al->head, ip, sizeof(ip), entry);
         al->count++;
     }
 
@@ -611,11 +624,11 @@ int IpAllowlistAdd(IpAllowlist* al, uint32_t ip, const char* domain, uint32_t tt
     return 0;
 }
 
-int IpAllowlistContains(IpAllowlist* al, uint32_t ip) {
+int IpAllowlistContains(IpAllowlist* al, IpAddress ip) {
     return IpAllowlistLookup(al, ip, time(NULL)) != NULL;
 }
 
-const char* IpAllowlistGetDomain(IpAllowlist* al, uint32_t ip) {
+const char* IpAllowlistGetDomain(IpAllowlist* al, IpAddress ip) {
     AllowedIp* entry = IpAllowlistLookup(al, ip, time(NULL));
     if (entry) {
         for (CachedDomain* d = entry->domains; d; d = d->next) {
@@ -627,12 +640,12 @@ const char* IpAllowlistGetDomain(IpAllowlist* al, uint32_t ip) {
     return NULL;
 }
 
-AllowedIp* IpAllowlistLookup(IpAllowlist* al, uint32_t ip, time_t now) {
+AllowedIp* IpAllowlistLookup(IpAllowlist* al, IpAddress ip, time_t now) {
     if (!al) {
         return NULL;
     }
     AllowedIp* entry = NULL;
-    HASH_FIND_INT(al->head, &ip, entry);
+    HASH_FIND(hh, al->head, &ip, sizeof(ip), entry);
     if (entry) {
         for (CachedDomain* d = entry->domains; d; d = d->next) {
             if (d->expires > now) {
@@ -643,12 +656,12 @@ AllowedIp* IpAllowlistLookup(IpAllowlist* al, uint32_t ip, time_t now) {
     return NULL;
 }
 
-int IpAllowlistRemove(IpAllowlist* al, uint32_t ip) {
+int IpAllowlistRemove(IpAllowlist* al, IpAddress ip) {
     if (!al) {
         return 0;
     }
     AllowedIp* entry = NULL;
-    HASH_FIND_INT(al->head, &ip, entry);
+    HASH_FIND(hh, al->head, &ip, sizeof(ip), entry);
     if (!entry) {
         return 0;
     }

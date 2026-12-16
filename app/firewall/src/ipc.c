@@ -177,7 +177,12 @@ static int parse_and_execute(HANDLE pipe, char* buffer, size_t size) {
                 write_error(pipe, "expected value 0 or 1");
                 break;
             }
-            InterlockedExchange(&g_BlockIpv6, data[0] == '1');
+            LONG block = data[0] == '1';
+            AcquireSRWLockExclusive(&g_AllowlistLock);
+            bool changed = InterlockedExchange(&g_BlockIpv6, block) != block;
+            if (changed) InterlockedIncrement(&g_FilterEpoch);
+            ReleaseSRWLockExclusive(&g_AllowlistLock);
+            if (changed && !block) PreResolveWhitelist();
             write_ok(pipe);
             break;
         }
@@ -233,7 +238,7 @@ static const char *web_decision(char *fields) {
     const char *reply = "OFF\n";
     if (g_FiltrationEnabled) {
         int allowed = WhitelistAllowsRequest(&g_Whitelist, &g_Blacklist, is_literal ? "" : fields,
-                                             ntohl(address.s_addr), number);
+                                             Ip4(ntohl(address.s_addr)), number);
         reply = allowed ? "ALLOW\n" : "DENY\n";
     }
     ReleaseSRWLockShared(&g_AllowlistLock);

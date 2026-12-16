@@ -40,11 +40,15 @@ func answer(query []byte, transport string, https []byte) []byte {
 		response.RCode = dnsmessage.RCodeNameError
 	} else {
 		emit(map[string]any{"kind": "dns", "host": name, "transport": transport, "type": int(q.Type)})
-		if q.Type == dnsmessage.TypeA && q.Class == dnsmessage.ClassINET {
-			response.Answers = []dnsmessage.Resource{{
-				Header: dnsmessage.ResourceHeader{Name: q.Name, Class: q.Class, TTL: 180},
-				Body:   &dnsmessage.AResource{A: [4]byte(net.ParseIP(addr).To4())},
-			}}
+		ip := net.ParseIP(addr)
+		if q.Class == dnsmessage.ClassINET {
+			header := dnsmessage.ResourceHeader{Name: q.Name, Class: q.Class, TTL: 180}
+			switch {
+			case q.Type == dnsmessage.TypeA && ip.To4() != nil:
+				response.Answers = []dnsmessage.Resource{{Header: header, Body: &dnsmessage.AResource{A: [4]byte(ip.To4())}}}
+			case q.Type == dnsmessage.TypeAAAA && ip.To4() == nil && ip.To16() != nil:
+				response.Answers = []dnsmessage.Resource{{Header: header, Body: &dnsmessage.AAAAResource{AAAA: [16]byte(ip.To16())}}}
+			}
 		}
 	}
 	reply, err := response.Pack()
@@ -84,15 +88,15 @@ func serveQueries(connection net.Conn) {
 
 func startResolver(host string) {
 	ip := net.ParseIP(host)
-	if ip.To4() == nil || !ip.IsPrivate() {
-		log.Fatal("Need a private fixture resolver IPv4 address")
+	if !ip.IsPrivate() || (ip.To4() == nil) != (net.ParseIP(guest).To4() == nil) {
+		log.Fatal("Need a private fixture resolver address in the guest address family")
 	}
 	endpoint := net.JoinHostPort(host, "53")
-	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip, Port: 53})
+	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: ip, Port: 53})
 	if err != nil {
 		log.Fatal(err)
 	}
-	tcp, err := net.Listen("tcp4", endpoint)
+	tcp, err := net.Listen("tcp", endpoint)
 	if err != nil {
 		log.Fatal(err)
 	}

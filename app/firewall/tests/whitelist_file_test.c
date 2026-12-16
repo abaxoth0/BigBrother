@@ -10,13 +10,13 @@ static void write_policy(const char* path, const char* rules) {
 }
 
 static void application_exclusions(void) {
-    const uint32_t ip = 0xc0000207;
+    const IpAddress ip = Ip4(0xc0000207);
     const time_t now = time(NULL);
     assert(!application_excluded(ip, 28691, now));
     assert(!WhitelistAdd(&g_Blacklist, "192.0.2.7:28691"));
     assert(application_excluded(ip, 28691, now));
     assert(!application_excluded(ip, 28692, now));
-    assert(!application_excluded(ip + 1, 28691, now));
+    assert(!application_excluded(Ip4(0xc0000208), 28691, now));
     assert(!WhitelistAdd(&g_Blacklist, "*.example:28692"));
     assert(!IpAllowlistAdd(&g_IpBlocklist, ip, "private.example", 60));
     assert(application_excluded(ip, 28692, now));
@@ -38,13 +38,13 @@ int main(void) {
     assert(g_Whitelist.count == 2 && g_Blacklist.count == 1);
     assert(g_Whitelist.entries[0].port_count == 101);
     assert(WhitelistAllows(&g_Whitelist, &g_Blacklist, &g_IpAllowlist, &g_IpBlocklist,
-                           0x01010101, 80, time(NULL)));
+                           Ip4(0x01010101), 80, time(NULL)));
     assert(!WhitelistAllows(&g_Whitelist, &g_Blacklist, &g_IpAllowlist, &g_IpBlocklist,
-                            0x01010101, 443, time(NULL)));
-    assert(IpAllowlistAdd(&g_IpAllowlist, 0x02020202, "Example.Com", 300) == 0);
+                            Ip4(0x01010101), 443, time(NULL)));
+    assert(IpAllowlistAdd(&g_IpAllowlist, Ip4(0x02020202), "Example.Com", 300) == 0);
     assert(WhitelistAllows(&g_Whitelist, &g_Blacklist, &g_IpAllowlist, &g_IpBlocklist,
-                           0x02020202, 443, time(NULL)));
-    assert(IpAllowlistAdd(&g_IpBlocklist, 0x01010101, "1.1.1.1", 300) == 0);
+                           Ip4(0x02020202), 443, time(NULL)));
+    assert(IpAllowlistAdd(&g_IpBlocklist, Ip4(0x01010101), "1.1.1.1", 300) == 0);
     HANDLE lock = CreateFileA(path, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
     assert(lock != INVALID_HANDLE_VALUE);
     assert(LoadWhiteList(path) == STATUS_FAILED_TO_READ_WHITELIST);
@@ -62,22 +62,22 @@ int main(void) {
     write_policy(path, "EXAMPLE.COM:80\n");
     assert(LoadWhiteList(path) == STATUS_OK);
     assert(!WhitelistAllows(&g_Whitelist, &g_Blacklist, &g_IpAllowlist, &g_IpBlocklist,
-                            0x02020202, 443, time(NULL)));
+                            Ip4(0x02020202), 443, time(NULL)));
     assert(WhitelistAllows(&g_Whitelist, &g_Blacklist, &g_IpAllowlist, &g_IpBlocklist,
-                           0x02020202, 80, time(NULL)));
+                           Ip4(0x02020202), 80, time(NULL)));
     write_policy(path, "# default\n[10]\nEXAMPLE.COM:443\n[0]!example.com:443\n");
     assert(LoadWhiteList(path) == STATUS_OK);
     assert(g_Whitelist.count == 1 && g_Whitelist.entries[0].priority == 10);
     assert(WhitelistAllows(&g_Whitelist, &g_Blacklist, &g_IpAllowlist, &g_IpBlocklist,
-                           0x02020202, 443, time(NULL)));
+                           Ip4(0x02020202), 443, time(NULL)));
     write_policy(path, "[0]\nEXAMPLE.COM:443\n!example.com:443\n");
     assert(LoadWhiteList(path) == STATUS_OK);
     assert(!WhitelistAllows(&g_Whitelist, &g_Blacklist, &g_IpAllowlist, &g_IpBlocklist,
-                            0x02020202, 443, time(NULL)));
+                            Ip4(0x02020202), 443, time(NULL)));
     write_policy(path, "example.com:443\nother.example:443\n!private.example:443\n");
     assert(LoadWhiteList(path) == STATUS_OK);
-    assert(IpAllowlistAdd(&g_IpAllowlist, 0x02020202, "example.com", 90) == 0);
-    WebDestination dest = {0x02020202, 443, time(NULL), false};
+    assert(IpAllowlistAdd(&g_IpAllowlist, Ip4(0x02020202), "example.com", 90) == 0);
+    WebDestination dest = {Ip4(0x02020202), 443, time(NULL), false};
     assert(allowed_web_name(NULL, false, &dest));
     assert(allowed_web_name("example.com", false, &dest));
     assert(!allowed_web_name("other.example", false, &dest));

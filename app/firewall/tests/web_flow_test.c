@@ -5,7 +5,8 @@
 
 static int sent;
 static bool dns_valid = true;
-static const WebTuple http = {1, 2, 1, 20000, 80}, tls = {1, 2, 1, 20001, 443};
+static const WebTuple http = {{.bytes = {0, 0, 0, 1}}, {.bytes = {0, 0, 0, 2}}, 1, 20000, 80};
+static const WebTuple tls = {{.bytes = {0, 0, 0, 1}}, {.bytes = {0, 0, 0, 2}}, 1, 20001, 443};
 static const char get[] = "GET / HTTP/1.1\r\nHost: one.test\r\n\r\n";
 
 static bool permit(const char* name, bool outer_name, void* unused) {
@@ -100,7 +101,7 @@ static int replay_dns(HANDLE handle, void* packet, UINT length, WINDIVERT_ADDRES
 
 static void tcp_dns(void) {
     WebFlows* flows = WebFlowsCreate();
-    WebTuple tuple = {1, 2, 1, 50000, 53};
+    WebTuple tuple = {Ip4(1), Ip4(2), 1, 50000, 53};
     WINDIVERT_ADDRESS addr = {0};
     WINDIVERT_TCPHDR tcp = syn;
     int count = 0;
@@ -143,7 +144,23 @@ static void tcp_dns(void) {
     WebFlowsDestroy(flows);
 }
 
+static void ipv6_flows(void) {
+    WebFlows* flows = WebFlowsCreate();
+    assert(flows);
+    WebTuple one = http;
+    one.src = Ip6((uint8_t[16]){0xfd, [15] = 1});
+    one.dst = Ip6((uint8_t[16]){0xfd, [15] = 2});
+    WebTuple other = one;
+    other.dst.bytes[6] = 42;
+    assert(submit(flows, one, syn, 1, NULL, 0, 1) == WEB_FLOW_ALLOW);
+    assert(submit(flows, other, ack, 2, get, strlen(get), 2) == WEB_FLOW_DENY);
+    assert(submit(flows, http, ack, 2, get, strlen(get), 2) == WEB_FLOW_DENY);
+    assert(submit(flows, one, ack, 2, get, strlen(get), 3) == WEB_FLOW_ALLOW);
+    WebFlowsDestroy(flows);
+}
+
 int main(void) {
+    ipv6_flows();
     tcp_dns();
     sent = 0;
     WebFlows* flows = WebFlowsCreate();

@@ -117,11 +117,14 @@ preparation worker. See [client backend architecture](CLIENT-BACKEND.md).
 | `INSPECT_SERVER_CERTIFICATE` | none | address, port, saved pin, observed SHA-256 fingerprint | Inspect the configured server with TLS only; no credentials are sent and trust is unchanged |
 | `UPDATE_SERVER_FINGERPRINT` | address, port, original pin, verified fingerprint | none | Recheck the peer and saved endpoint/pin, then persist the verified replacement; reject stale inspections |
 | `GET_IPV6_BLOCK` | none | `0` or `1` | Get the persisted IPv6 blocking preference (default `1`) |
-| `SET_IPV6_BLOCK` | `0` or `1` | none | Save the preference and apply it to the firewall; disabling it allows IPv6 without whitelist checks |
+| `SET_IPV6_BLOCK` | `0` or `1` | none | Apply and persist the blanket IPv6 block. On updated firewalls 0 selects whitelist filtering |
 
 The IPv6 preference is stored in `config.ini` under `[filtration] block_ipv6`.
 It applies only while filtration is enabled and survives client/firewall restarts.
 If the firewall is stopped when the preference is saved, it is applied on startup.
+Managed proxy mode keeps IPv6 blocked. Earlier firewalls may pass IPv6 unchecked when the block is disabled.
+Upgrade all target clients before using [IPv6 rules](CLIENT-BACKEND.md#ipv6-destination-filtering).
+`canSetIpv6Block` reports toggle support only.
 
 ---
 
@@ -204,6 +207,8 @@ failure continues to use automatic retry. Deploy both updated daemons for this
 behavior.
 
 Whitelist source text accepts a standalone `[N]` as its first non-comment, nonempty entry to set a default priority. An inline `[N]rule` prefix overrides that default for one rule; the prefix precedes `!` for exclusions. Priorities range from 0 to 2147483647; an omitted declaration means 0. Source order and the declaration are preserved by `SAVE_WHITELIST` / `GET_WHITELIST` on the administrator pipe, and declarations are excluded from rule counts.
+
+IPv6 literals use brackets, with a port selector outside the closing bracket. For example, `[10]![2001:db8::1]:443` is a priority-10 exclusion. The server normalizes equivalent IPv6 spellings for composition and keeps the original source text for editing.
 
 The server resolves defaults independently for each source whitelist before composition. Client downloads and firewall readback contain only rules with effective priorities: nonzero priorities use `[N]rule`, zero priorities have no prefix, and default declarations are omitted. The firewall compares matching host/IP and destination-port rules by priority; an exclusion wins at equal priority. Exact allow/exclusion pairs remain in the composition for matching; conflict metadata includes `allowedPriority` / `excludedPriority` (omitted when zero). Priority changes are included in whitelist revisions and apply to existing DNS-to-IP associations.
 

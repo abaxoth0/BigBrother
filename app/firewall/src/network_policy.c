@@ -79,7 +79,7 @@ void NetworkPolicyRefresh(NetworkPolicy* policy, const char* path) {
         if (!next) {
             break;
         }
-        result = GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST, NULL, next,
+        result = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST, NULL, next,
                                       &bytes);
     }
     free(policy->adapters);
@@ -106,6 +106,24 @@ bool NetworkResolver(const NetworkPolicy* policy, ULONG iface, uint32_t ip) {
             if (ipv4(server->Address) == ip) {
                 return true;
             }
+        }
+    }
+    return false;
+}
+
+bool NetworkResolver6(const NetworkPolicy* policy, ULONG iface, const void* ip) {
+    IN6_ADDR address;
+    memcpy(&address, ip, sizeof(address));
+    if (IN6_IS_ADDR_UNSPECIFIED(&address) || IN6_IS_ADDR_MULTICAST(&address)) return false;
+    for (const IP_ADAPTER_ADDRESSES* a = policy->adapters; a; a = a->Next) {
+        if (a->OperStatus != IfOperStatusUp ||
+            (a->Ipv6IfIndex != iface && !IN6_IS_ADDR_LOOPBACK(&address))) continue;
+        for (const IP_ADAPTER_DNS_SERVER_ADDRESS* server = a->FirstDnsServerAddress; server;
+             server = server->Next) {
+            const SOCKADDR_IN6* sa = (const SOCKADDR_IN6*)server->Address.lpSockaddr;
+            if (sa && server->Address.iSockaddrLength >= (int)sizeof(*sa) && sa->sin6_family == AF_INET6 &&
+                (!sa->sin6_scope_id || sa->sin6_scope_id == iface) &&
+                IN6_ADDR_EQUAL(&sa->sin6_addr, &address)) return true;
         }
     }
     return false;
@@ -243,35 +261,55 @@ bool NetworkServiceListening(const ServiceIdentity* service, uint32_t ip, unsign
     return found;
 }
 
-bool NetworkLocalSocketPair(unsigned port, unsigned peer, bool handshake) {
+bool NetworkLocalSocketPair(bool ipv6, unsigned port, unsigned peer, bool handshake) {
     if (!port || !peer || port == peer) return false;
-    MIB_TCPTABLE_OWNER_PID* table = tcp_table(AF_INET, TCP_TABLE_OWNER_PID_ALL);
+    void* table = tcp_table(ipv6 ? AF_INET6 : AF_INET, TCP_TABLE_OWNER_PID_ALL);
     if (!table) return false;
     DWORD local_pid = 0, peer_pid = 0, listener_pid = 0;
     bool unique_listener = true;
+    const MIB_TCP6TABLE_OWNER_PID* v6 = table;
+    const MIB_TCPTABLE_OWNER_PID* v4 = table;
     const DWORD loopback = htonl(INADDR_LOOPBACK);
-    for (DWORD i = 0; i < table->dwNumEntries; ++i) {
-        const MIB_TCPROW_OWNER_PID* row = &table->table[i];
-        unsigned local_port = ntohs((u_short)row->dwLocalPort);
-        if (handshake && row->dwState == MIB_TCP_STATE_LISTEN && local_port == peer &&
-            (!row->dwLocalAddr || row->dwLocalAddr == loopback)) {
-            if (row->dwLocalAddr != loopback || !row->dwOwningPid ||
-                (listener_pid && listener_pid != row->dwOwningPid)) unique_listener = false;
-            listener_pid = row->dwOwningPid;
+    const IN6_ADDR loopback6 = IN6ADDR_LOOPBACK_INIT, any6 = IN6ADDR_ANY_INIT;
+    DWORD count = ipv6 ? v6->dwNumEntries : v4->dwNumEntries;
+    for (DWORD i = 0; i < count; ++i) {
+        bool local, remote, wildcard;
+        DWORD state, pid;
+        unsigned local_port, remote_port;
+        if (ipv6) {
+            const MIB_TCP6ROW_OWNER_PID* row = &v6->table[i];
+            local = !memcmp(row->ucLocalAddr, &loopback6, sizeof(loopback6));
+            remote = !memcmp(row->ucRemoteAddr, &loopback6, sizeof(loopback6));
+            wildcard = !memcmp(row->ucLocalAddr, &any6, sizeof(any6));
+            state = row->dwState;
+            pid = row->dwOwningPid;
+            local_port = ntohs((u_short)row->dwLocalPort);
+            remote_port = ntohs((u_short)row->dwRemotePort);
+        } else {
+            const MIB_TCPROW_OWNER_PID* row = &v4->table[i];
+            local = row->dwLocalAddr == loopback;
+            remote = row->dwRemoteAddr == loopback;
+            wildcard = !row->dwLocalAddr;
+            state = row->dwState;
+            pid = row->dwOwningPid;
+            local_port = ntohs((u_short)row->dwLocalPort);
+            remote_port = ntohs((u_short)row->dwRemotePort);
         }
-        if (row->dwLocalAddr != loopback || row->dwRemoteAddr != loopback ||
-            row->dwState < MIB_TCP_STATE_SYN_SENT ||
-            row->dwState > (handshake ? MIB_TCP_STATE_ESTAB : MIB_TCP_STATE_LAST_ACK)) continue;
-        unsigned remote_port = ntohs((u_short)row->dwRemotePort);
+        if (handshake && state == MIB_TCP_STATE_LISTEN && local_port == peer && (wildcard || local)) {
+            if (wildcard || !pid || (listener_pid && listener_pid != pid)) unique_listener = false;
+            listener_pid = pid;
+        }
+        if (!local || !remote || state < MIB_TCP_STATE_SYN_SENT ||
+            state > (handshake ? MIB_TCP_STATE_ESTAB : MIB_TCP_STATE_LAST_ACK)) continue;
         DWORD* owner;
         if (local_port == port && remote_port == peer) owner = &local_pid;
         else if (local_port == peer && remote_port == port) owner = &peer_pid;
         else continue;
-        if (!row->dwOwningPid || (*owner && *owner != row->dwOwningPid)) {
+        if (!pid || (*owner && *owner != pid)) {
             free(table);
             return false;
         }
-        *owner = row->dwOwningPid;
+        *owner = pid;
     }
     free(table);
     if (handshake && (!unique_listener || (listener_pid && listener_pid != local_pid))) return false;
