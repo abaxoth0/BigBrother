@@ -203,12 +203,12 @@ void NetworkNewFlow(NetworkPolicy* policy, uint32_t src, uint32_t dst, unsigned 
     flow_slot(policy, dst, src, dport, sport)->until = 0;
 }
 
-/** @brief Snapshot the Windows IPv4 TCP table, retrying when its size changes. */
-static MIB_TCPTABLE_OWNER_PID* tcp_table(TCP_TABLE_CLASS type) {
+/** @brief Snapshot the requested Windows TCP table, retrying when its size changes. */
+static void* tcp_table(ULONG family, TCP_TABLE_CLASS type) {
     DWORD bytes = 0;
-    MIB_TCPTABLE_OWNER_PID* table = NULL;
+    void* table = NULL;
     for (unsigned attempt = 0; attempt < 3; ++attempt) {
-        DWORD rc = GetExtendedTcpTable(table, &bytes, FALSE, AF_INET, type, 0);
+        DWORD rc = GetExtendedTcpTable(table, &bytes, FALSE, family, type, 0);
         if (rc == NO_ERROR) {
             return table;
         }
@@ -225,7 +225,7 @@ bool NetworkServiceListening(const ServiceIdentity* service, uint32_t ip, unsign
     if (!service->process || WaitForSingleObject(service->process, 0) != WAIT_TIMEOUT) {
         return false;
     }
-    MIB_TCPTABLE_OWNER_PID* table = tcp_table(TCP_TABLE_OWNER_PID_LISTENER);
+    MIB_TCPTABLE_OWNER_PID* table = tcp_table(AF_INET, TCP_TABLE_OWNER_PID_LISTENER);
     bool found = false;
     for (DWORD i = 0; table && i < table->dwNumEntries; ++i) {
         const MIB_TCPROW_OWNER_PID* row = &table->table[i];
@@ -245,7 +245,7 @@ bool NetworkServiceListening(const ServiceIdentity* service, uint32_t ip, unsign
 
 bool NetworkLocalSocketPair(unsigned port, unsigned peer, bool handshake) {
     if (!port || !peer || port == peer) return false;
-    MIB_TCPTABLE_OWNER_PID* table = tcp_table(TCP_TABLE_OWNER_PID_ALL);
+    MIB_TCPTABLE_OWNER_PID* table = tcp_table(AF_INET, TCP_TABLE_OWNER_PID_ALL);
     if (!table) return false;
     DWORD local_pid = 0, peer_pid = 0, listener_pid = 0;
     bool unique_listener = true;
@@ -280,7 +280,7 @@ bool NetworkLocalSocketPair(unsigned port, unsigned peer, bool handshake) {
 }
 
 DWORD NetworkTcpOwner(uint32_t src, uint32_t dst, unsigned sport, unsigned dport) {
-    MIB_TCPTABLE_OWNER_PID* table = tcp_table(TCP_TABLE_OWNER_PID_CONNECTIONS);
+    MIB_TCPTABLE_OWNER_PID* table = tcp_table(AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS);
     DWORD pid = 0;
     for (DWORD i = 0; table && i < table->dwNumEntries; ++i) {
         const MIB_TCPROW_OWNER_PID* row = &table->table[i];
@@ -290,6 +290,31 @@ DWORD NetworkTcpOwner(uint32_t src, uint32_t dst, unsigned sport, unsigned dport
             continue;
         }
         if (!row->dwOwningPid || (pid && pid != row->dwOwningPid)) {
+            pid = 0;
+            break;
+        }
+        pid = row->dwOwningPid;
+    }
+    free(table);
+    return pid;
+}
+
+DWORD NetworkTcpOwner6(const void* src, const void* dst, unsigned sport, unsigned dport) {
+    // A loopback pair can carry a nonzero scope ID but never spans interfaces.
+    const IN6_ADDR loopback = IN6ADDR_LOOPBACK_INIT;
+    bool local = !memcmp(src, &loopback, sizeof(loopback)) && !memcmp(dst, &loopback, sizeof(loopback));
+    MIB_TCP6TABLE_OWNER_PID* table = tcp_table(AF_INET6, TCP_TABLE_OWNER_PID_CONNECTIONS);
+    DWORD pid = 0;
+    for (DWORD i = 0; table && i < table->dwNumEntries; ++i) {
+        const MIB_TCP6ROW_OWNER_PID* row = &table->table[i];
+        if (row->dwState < MIB_TCP_STATE_SYN_SENT || row->dwState > MIB_TCP_STATE_LAST_ACK ||
+            ntohs((u_short)row->dwLocalPort) != sport || ntohs((u_short)row->dwRemotePort) != dport ||
+            memcmp(row->ucLocalAddr, src, sizeof(row->ucLocalAddr)) ||
+            memcmp(row->ucRemoteAddr, dst, sizeof(row->ucRemoteAddr))) {
+            continue;
+        }
+        if ((!local && (row->dwLocalScopeId || row->dwRemoteScopeId)) || !row->dwOwningPid ||
+            (pid && pid != row->dwOwningPid)) {
             pid = 0;
             break;
         }
@@ -313,7 +338,7 @@ bool NetworkServiceFlow(NetworkPolicy* policy, uint32_t src, uint32_t dst, unsig
         }
         return cached->pid == service->pid;
     }
-    MIB_TCPTABLE_OWNER_PID* table = tcp_table(TCP_TABLE_OWNER_PID_ALL);
+    MIB_TCPTABLE_OWNER_PID* table = tcp_table(AF_INET, TCP_TABLE_OWNER_PID_ALL);
     DWORD pid = 0;
     if (table) {
         for (DWORD i = 0; i < table->dwNumEntries; ++i) {
