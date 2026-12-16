@@ -174,7 +174,7 @@ UDP discovery uses the responding interface address and the advertised TCP port.
 
 ## IPv6 destination filtering
 
-While filtering is active, `[filtration] block_ipv6=1` (the default) blocks outgoing IPv6. Clearing the client checkbox or disabling the blanket block from the server selects **whitelist enforcement** (`block_ipv6=0`). The client saves this preference across restarts. Managed HTTPS proxy mode continues to block IPv6. Pausing filtering lets both families through.
+While filtering is active, `[filtration] block_ipv6=1` (the default) blocks outgoing IPv6. Clearing the client checkbox or disabling the blanket block from the server selects **whitelist enforcement** (`block_ipv6=0`). The client saves this preference across restarts. The firewall reads it before resolving the first hostname rules. A missing or invalid setting keeps the block enabled. Managed HTTPS proxy mode continues to block IPv6. Pausing filtering lets both families through.
 
 Upgrade the firewall on every target machine before disabling the block or publishing IPv6 rules. Older versions can allow unfiltered IPv6 or reject the entire mixed list. The server's remote-control capability flag only confirms support for changing the setting.
 

@@ -251,8 +251,11 @@ int LoadWhiteList(char* path) {
     return STATUS_OK;
 }
 
-/** @brief Create the first empty policy without ever replacing an existing policy file. */
+/** @brief Restore the IPv6 preference before the first DNS lookup and create only missing policy files. */
 static int load_initial_policy(void) {
+    char block[8];
+    GetPrivateProfileStringA("filtration", "block_ipv6", "1", block, sizeof(block), g_ConfigPath);
+    InterlockedExchange(&g_BlockIpv6, strcmp(block, "0") != 0);
     HANDLE file = CreateFileA(g_WhitelistPath, GENERIC_WRITE, FILE_SHARE_READ, NULL,
                               CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     if (file != INVALID_HANDLE_VALUE) {
