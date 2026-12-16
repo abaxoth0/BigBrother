@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A reversible [Windows administration script](docs/BROWSER-NAME-POLICY.md) can disable ECH for Chrome, Edge and Firefox. It can also disable browser DNS over HTTPS on those browsers and Yandex Browser for organizations.
 - A repeatable Windows 10 browser qualification runs Edge, Chrome, Firefox, Opera and Yandex as a standard user and checks shared-IP HTTP and HTTPS firewall decisions against independent origin receipts. All five passed HTTP and ordinary HTTPS with GREASE, as well as HTTPS with ECH disabled. Standalone Windows curl passed HTTP and HTTPS.
 
 - Administrators can edit the application blacklist under **Списки → Приложения** on the server. Clients can view the synchronized list on the same tab. Firewall whitelists are under **Списки → Firewall** on both frontends.
