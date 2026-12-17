@@ -1,6 +1,7 @@
 <UserControl x:Class="frontend.Views.NetworkSchemeView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:globalization="clr-namespace:System.Globalization;assembly=mscorlib"
              FontSize="{DynamicResource FontSize14}">
     <UserControl.Resources>
         <Style x:Key="NodeFiltration" TargetType="TextBlock">
@@ -45,7 +46,7 @@
             <Button x:Name="ActualSizeButton" Content="100%" Click="ActualSize_Click" Margin="0,0,6,6"/>
             <Button x:Name="ResetButton" Content="Сбросить расположение" Click="Reset_Click" Margin="0,0,16,6"/>
             <TextBlock Text="Масштаб:" VerticalAlignment="Center" Margin="0,0,6,6"/>
-            <TextBlock x:Name="ZoomLevel" Text="{Binding Zoom, RelativeSource={RelativeSource AncestorType=UserControl}, StringFormat={}{0:P0}}"
+            <TextBlock x:Name="ZoomLevel" Text="{Binding Zoom, RelativeSource={RelativeSource AncestorType=UserControl}, ConverterCulture={x:Static globalization:CultureInfo.CurrentCulture}, StringFormat={}{0:P0}}"
                        VerticalAlignment="Center" Margin="0,0,6,6" ToolTip="Ctrl + колесо мыши — изменить масштаб"/>
         </WrapPanel>
         <StackPanel Grid.Row="1" Margin="0,0,0,8">

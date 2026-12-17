@@ -37,7 +37,31 @@ func Details(snapshot *entity.WhitelistSnapshot) []entity.WhitelistDetails {
 	return result
 }
 
+func normalizeIPv6Rule(body string) (string, bool) {
+	host, excluded := strings.CutPrefix(body, "!")
+	literal, suffix, found := strings.Cut(host, "]")
+	if !found || !strings.HasPrefix(literal, "[") {
+		return "", false
+	}
+	addr, err := netip.ParseAddr(literal[1:])
+	if err != nil || !addr.Is6() || addr.Is4In6() || addr.Zone() != "" {
+		return "", false
+	}
+	if suffix != "" && (!strings.HasPrefix(suffix, ":") || !validPortSelector(suffix[1:])) {
+		return "", false
+	}
+	rule := "[" + addr.String() + "]" + suffix
+	if excluded {
+		rule = "!" + rule
+	}
+	return rule, true
+}
+
 func validRuleBody(body string) bool {
+	if strings.HasPrefix(strings.TrimPrefix(body, "!"), "[") {
+		_, ok := normalizeIPv6Rule(body)
+		return ok
+	}
 	host, ports, hasPorts := strings.Cut(strings.TrimPrefix(body, "!"), ":")
 	if len(host) == 0 || len(host) > 255 || (hasPorts && !validPortSelector(ports)) {
 		return false

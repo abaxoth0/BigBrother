@@ -274,12 +274,16 @@ int LoadUserName(char* buffer, size_t size);
  */
 int SaveUserName(const char* name);
 
+/** @brief Read the saved P-256 device-key fingerprint; an empty output means no identity exists yet. */
+int ReadDeviceKeyFingerprint(char out[65]);
+
+enum { REGISTRATION_REQUIRES_SERVER_PIN = -3 };
+
 /**
- * @brief Register user on server (pending approval).
+ * @brief Register a keyed device with the pinned server (pending approval).
  *
  * @param name Username to register.
- *
- * @return 0 on success, -1 on request failure or -2 for an explicit invalid-token rejection.
+ * @return 0 on success, REGISTRATION_REQUIRES_SERVER_PIN without a valid pin, or a request error.
  */
 int ServerRegister(const char* name);
 

@@ -1,5 +1,6 @@
 #include "../include/ipc_daemon.h"
 #include "../include/ipc_client.h"
+#include "backend_client.h"
 #include "process_monitors.h"
 #include "runtime.h"
 #include <assert.h>
@@ -83,10 +84,31 @@ static std::string frontend_request(const char* command) {
     return response;
 }
 
+static DWORD WINAPI delayed_backend(LPVOID) {
+    Sleep(150);
+    client::Handle pipe(CreateNamedPipeW(L"\\\\.\\pipe\\BigBrother.Client.Backend", PIPE_ACCESS_DUPLEX,
+        PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, nullptr));
+    assert(pipe);
+    assert(ConnectNamedPipe(pipe.get(), nullptr) || GetLastError() == ERROR_PIPE_CONNECTED);
+    char request[64]{};
+    DWORD count = 0;
+    assert(ReadFile(pipe.get(), request, sizeof(request) - 1, &count, nullptr));
+    assert(!strcmp(request, "GET_SERVER_PORT\n\n"));
+    const char response[] = "OK\n4\n1984\n\n";
+    assert(WriteFile(pipe.get(), response, sizeof(response) - 1, &count, nullptr));
+    assert(FlushFileBuffers(pipe.get()));
+    return 0;
+}
+
 int main(void) {
     HANDLE timeout = CreateThread(NULL, 0, watchdog, NULL, 0, NULL);
     assert(timeout);
     CloseHandle(timeout);
+    client::Handle delayed(CreateThread(nullptr, 0, delayed_backend, nullptr, 0, nullptr));
+    assert(delayed);
+    const auto reply = client::SendBackendCommand("GET_SERVER_PORT", {});
+    assert(reply.ok && reply.values.size() == 1 && reply.values[0] == "1984");
+    assert(WaitForSingleObject(delayed.get(), 5000) == WAIT_OBJECT_0);
     ready = CreateEvent(NULL, TRUE, FALSE, NULL);
     assert(ready);
     HANDLE thread = CreateThread(NULL, 0, firewall, NULL, 0, NULL);

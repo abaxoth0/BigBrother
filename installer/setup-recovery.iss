@@ -164,6 +164,7 @@ begin
   SaveField('installation', 'path', ExpandConstant('{app}'));
   SnapshotService('{#ServiceName}');
 #if Product == "Client"
+  SnapshotService('BigBrother Web Proxy');
   SnapshotService('BigBrother Firewall');
   SnapshotService('BigBrother.Client');
 #endif
@@ -214,6 +215,22 @@ begin
   RecoveryPending := True;
   StopService('{#ServiceName}', False);
 #if Product == "Client"
+  if GetIniString('BigBrother Web Proxy', 'exists', '', StateFile) <> '' then
+    StopService('BigBrother Web Proxy', False);
+  if GetIniString('policy', 'changingWeb', '', StateFile) = '1' then
+  begin
+    if GetIniString('BigBrother Web Proxy', 'exists', '0', StateFile) = '1' then
+      RunRequired(ExpandConstant('{app}\BigBrother Web Proxy.exe'), '--enable', 'Cannot restore managed HTTPS settings.')
+    else RunRequired(ExpandConstant('{app}\BigBrother Web Proxy.exe'), '--disable', 'Cannot remove managed HTTPS settings.');
+    SaveField('policy', 'changingWeb', '0');
+  end;
+  Relative := GetIniString('policy', 'offline', '', StateFile);
+  if Relative <> '' then
+  begin
+    if Relative = 'missing' then DeleteIniEntry('filtration', 'auto_disable', ExpandConstant('{app}\config\config.ini'))
+    else if not SetIniString('filtration', 'auto_disable', Relative, ExpandConstant('{app}\config\config.ini')) then
+      RaiseException('Cannot restore offline policy.');
+  end;
   StopService('BigBrother.Client', False);
   StopService('BigBrother Firewall', False);
 #endif
@@ -228,7 +245,10 @@ begin
   end;
   RestoreService('{#ServiceName}');
 #if Product == "Client"
+  if GetIniString('BigBrother Web Proxy', 'exists', '', StateFile) <> '' then
+    RestoreService('BigBrother Web Proxy');
   RestoreService('BigBrother Firewall');
+  if GetIniString('BigBrother Web Proxy', 'running', '', StateFile) = '1' then StartAndWait('BigBrother Web Proxy');
   if GetIniString('BigBrother.Client', 'running', '', StateFile) = '1' then StartAndWait('BigBrother.Client');
 #endif
   if GetIniString('{#ServiceName}', 'running', '', StateFile) = '1' then StartAndWait('{#ServiceName}');

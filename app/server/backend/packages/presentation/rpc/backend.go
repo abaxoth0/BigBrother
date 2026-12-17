@@ -5,6 +5,7 @@ package rpc
 import (
 	buildlog "bigbrother_server_backend/packages/common/log"
 	"context"
+	"crypto/rsa"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -12,10 +13,13 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"bigbrother_server_backend/packages/application/processlist"
 	"bigbrother_server_backend/packages/application/settings"
@@ -29,10 +33,10 @@ import (
 )
 
 type BackendHandler struct {
+	releaseKey   func() (*rsa.PublicKey, error)
 	db           database.DBInstance
 	connManager  connection.Manager
 	pendingUsers *pending.UserStorage
-	startTime    time.Time
 	bus          *notification.Manager
 	updatePeers  sync.Map // username -> *updatePeer, for the lifetime of SUBSCRIBE
 }
@@ -66,10 +70,10 @@ func NewBackendHandler(
 	bus *notification.Manager,
 ) *BackendHandler {
 	return &BackendHandler{
+		releaseKey:   machineReleaseKey,
 		db:           db,
 		connManager:  connManager,
 		pendingUsers: pendingUsers,
-		startTime:    time.Now(),
 		bus:          bus,
 	}
 }
@@ -149,6 +153,9 @@ func (h *BackendHandler) handle(conn net.Conn) {
 				continue
 			}
 			publication, err := updates.ParsePublication(data)
+			if err == nil {
+				err = verifyPublication(publication, h.releaseKey)
+			}
 			if err != nil {
 				writeErrorTLV(conn, err.Error())
 				continue
@@ -186,24 +193,46 @@ func (h *BackendHandler) handle(conn net.Conn) {
 			writeTLVResponse(conn, data...)
 
 		case "REGISTER":
+			peer := hostOf(conn.RemoteAddr())
+			if !h.pendingUsers.AllowRequest(peer) {
+				writeErrorTLV(conn, "registration rate limit reached")
+				return
+			}
 			if len(args) < 1 {
 				writeErrorTLV(conn, "Missing name")
 				continue
 			}
-			addr := conn.RemoteAddr().String()
+			addr := ""
 			if len(args) >= 2 && args[1] != "" {
-				addr = args[1]
+				ip, err := netip.ParseAddr(args[1])
+				if err != nil || strings.ContainsFunc(ip.Zone(), func(r rune) bool { return r < '0' || r > '9' }) {
+					writeErrorTLV(conn, "invalid reported IP address")
+					continue
+				}
+				addr = ip.Unmap().String()
+			}
+			if !utf8.ValidString(args[0]) || strings.TrimSpace(args[0]) == "" || strings.ContainsFunc(args[0], func(r rune) bool {
+				return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
+			}) {
+				writeErrorTLV(conn, "invalid registration name")
+				continue
 			}
 			signPublic := ""
 			if len(args) >= 3 {
 				signPublic = args[2]
 			}
-			if err := h.RegisterPendingUser(args[0], addr, signPublic); err != nil {
+			if signPublic != "" {
+				if _, ok := parseP256Public(signPublic); !ok {
+					writeErrorTLV(conn, "invalid registration public key")
+					continue
+				}
+			}
+			if err := h.pendingUsers.Add(args[0], addr, peer, signPublic); err != nil {
 				writeErrorTLV(conn, err.Error())
 			} else {
 				h.bus.Publish(notification.Event{
 					Type: notification.PendingAdded,
-					Data: map[string]string{"name": args[0], "addr": addr},
+					Data: map[string]string{"name": args[0], "addr": peer},
 				})
 				writeOK(conn)
 			}
@@ -262,14 +291,7 @@ func (h *BackendHandler) handle(conn net.Conn) {
 			}
 
 		case "GET_STATUS":
-			status := h.GetStatus()
-			var data []string
-			data = append(data, fmt.Sprintf("uptime:%s", status.Uptime.String()))
-			for _, connection := range status.Connections {
-				client := connection.GetUser()
-				data = append(data, fmt.Sprintf("%s:%s:%s", client.Name, client.Addr, "Active"))
-			}
-			writeTLVResponse(conn, data...)
+			writeOK(conn)
 
 		case "GET_SERVER_NAME":
 			name, err := h.db.GetSetting("server_name")
@@ -489,16 +511,4 @@ func (s *BackendHandler) authenticate(username, token string) bool {
 		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(u.Token), []byte(token)) == 1
-}
-
-func (s *BackendHandler) RegisterPendingUser(username, addr, signPublic string) error {
-	log.Info("Registration request for user \""+username+"\"", nil)
-	return s.pendingUsers.Add(username, addr, signPublic)
-}
-
-func (s *BackendHandler) GetStatus() *ServerStatus {
-	return &ServerStatus{
-		Connections: s.connManager.GetAllConnections(),
-		Uptime:      time.Since(s.startTime),
-	}
 }

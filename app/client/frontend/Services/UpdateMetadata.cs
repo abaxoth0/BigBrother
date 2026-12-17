@@ -26,7 +26,8 @@ public sealed record ClientUpdate(
     [property: JsonPropertyName("location")] string Location,
     [property: JsonPropertyName("size")] long Size,
     [property: JsonPropertyName("sha256")] string Sha256,
-    [property: JsonPropertyName("release_notes")] ReleaseNotes? ReleaseNotes = null)
+    [property: JsonPropertyName("release_notes")] ReleaseNotes? ReleaseNotes = null,
+    [property: JsonPropertyName("signature")] string? Signature = null)
 {
     public const int MaxMetadataSize = 128 * 1024;
 
@@ -55,5 +56,5 @@ public sealed record ClientUpdate(
     }
 
     public bool SamePackage(ClientUpdate other) => Version == other.Version && Size == other.Size &&
-        Sha256 == other.Sha256 && string.Equals(Location, other.Location, StringComparison.OrdinalIgnoreCase);
+        File == other.File && Signature == other.Signature && Sha256 == other.Sha256 && string.Equals(Location, other.Location, StringComparison.OrdinalIgnoreCase);
 }

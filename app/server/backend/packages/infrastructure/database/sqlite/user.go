@@ -97,47 +97,37 @@ func (db *Database) SetUserToken(username string, token string) error {
 	return checkUserUpdate(db.conn.Exec("UPDATE user SET token = ? WHERE name = ?", token, username))
 }
 
-// SetUserSignPublic stores the client's Ed25519 public key (hex).
+// SetUserSignPublic stores the client's P-256 public key (hex).
 func (db *Database) SetUserSignPublic(username string, signPublic string) error {
 	return checkUserUpdate(db.conn.Exec("UPDATE user SET sign_public = ? WHERE name = ?", signPublic, username))
 }
 
-type userWriter interface {
-	QueryRow(query string, args ...any) *sql.Row
-}
-
-func upsertUser(writer userWriter, name, addr string) (string, error) {
-	var id string
-	err := writer.QueryRow(`INSERT INTO user(id, name, addr) VALUES (?, ?, ?)
-        ON CONFLICT(name) DO UPDATE SET addr = excluded.addr
-        ON CONFLICT(addr) DO UPDATE SET name = excluded.name
-        RETURNING id`, uuid.NewString(), name, addr).Scan(&id)
-	return id, err
-}
-
 func (db *Database) CreateUser(name, addr string) (string, error) {
-	return upsertUser(db.conn, name, addr)
+	var id string
+	err := db.conn.QueryRow("INSERT INTO user(id, name, addr) VALUES (?, ?, ?) RETURNING id",
+		uuid.NewString(), name, addr).Scan(&id)
+	return id, err
 }
 
 func (db *Database) EnrollUser(user entity.PendingUser, token string) error {
 	if token == "" {
 		return errors.New("empty enrollment token")
 	}
-	tx, err := db.conn.Begin()
-	if err != nil {
-		return err
+	_, err := db.conn.Exec("INSERT INTO user(id, name, addr, token, sign_public) VALUES (?, ?, ?, ?, ?)",
+		uuid.NewString(), user.Name, user.EnrollmentAddress(), token, user.SignPublic)
+	if errors.Is(err, sqlite3.CONSTRAINT_UNIQUE) {
+		return errors.New("name or address is already registered")
 	}
-	defer tx.Rollback()
-	id, err := upsertUser(tx, user.Name, user.Addr)
-	if err != nil {
-		return err
+	return err
+}
+
+func (db *Database) ReplaceEnrollment(user entity.PendingUser, token string, previous entity.User) error {
+	if token == "" || user.SignPublic == "" || previous.Name != user.Name {
+		return errors.New("replacement requires the registered name and a new identity key")
 	}
-	result, err := tx.Exec(`UPDATE user SET token = ?, sign_public = COALESCE(NULLIF(?, ''), sign_public)
-        WHERE id = ?`, token, user.SignPublic, id)
-	if err := checkUserUpdate(result, err); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return checkUserUpdate(db.conn.Exec(`UPDATE user SET addr = ?, token = ?, sign_public = ?
+        WHERE id = ? AND name = ? AND addr = ? AND COALESCE(token, '') = ? AND COALESCE(sign_public, '') = ?`,
+		user.EnrollmentAddress(), token, user.SignPublic, previous.Id, previous.Name, previous.Addr, previous.Token, previous.SignPublic))
 }
 
 func checkUserUpdate(result sql.Result, err error) error {

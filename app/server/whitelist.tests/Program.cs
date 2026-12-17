@@ -118,7 +118,8 @@ var checker = new DomainCheckViewModel(new[]
 {
     new ComposedWhitelistEntry { Value = "*.example.com", Sources = new() { "Работа", "Учёба" } },
     new ComposedWhitelistEntry { Value = "!blocked.example.com:443", Sources = new() { "Исключения" } },
-    new ComposedWhitelistEntry { Value = "8.8.8.8", Sources = new() { "DNS" } }
+    new ComposedWhitelistEntry { Value = "8.8.8.8", Sources = new() { "DNS" } },
+    new ComposedWhitelistEntry { Value = "[2001:db8::1]:443", Sources = new() { "IPv6" } }
 });
 checker.TestInput = "blocked.example.com:443";
 Check(checker.TestResult.StartsWith("Исключён"), "Domain checker lost exception priority");
@@ -130,6 +131,8 @@ Check(checker.TestResult.StartsWith("Разрешён"), "Domain checker result 
 Check(!checker.TestResult.Contains("Исключения"), "Unmatched rule source shown");
 checker.TestInput = "8.8.8.8";
 Check(checker.TestResult.StartsWith("Разрешён"), "Domain checker lost IPv4 support");
+checker.TestInput = "[2001:db8:0::1]:443";
+Check(checker.TestResult.StartsWith("Разрешён") && checker.TestResult.Contains("«IPv6»"), "Domain checker lost IPv6 sources");
 checker.TestInput = "https://example.com";
 Check(checker.TestResult.StartsWith("Введите"), "Domain checker accepted a URL");
 var emptyChecker = new DomainCheckViewModel(Array.Empty<ComposedWhitelistEntry>()) { TestInput = "example.com" };

@@ -7,13 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Security
+
+- Disabling the blanket IPv6 block now applies the whitelist to IPv6 traffic. The firewall restores the saved setting before its first DNS lookup. The block remains on by default and in managed proxy mode. Upgrade older clients before disabling it or distributing IPv6 rules.
+- The firewall, server and editors support bracketed IPv6 rules with ports, priorities and exclusions. DNS learning, direct web inspection and pinned application exceptions now support IPv6.
+
+- Experimental direct filtering checks visible TLS SNI and plaintext HTTP Host against the destination’s DNS answers and current site rules. For ECH or GREASE, exact and suffix wildcard rules require a live DNS answer for the specific visible name. Administrators can reject all such offers with `reject_ech=1`. A genuinely encrypted inner name stays hidden.
+- Direct inspection filters DNS queries on configured IPv4 and IPv6 resolvers using the active site rules and port priorities. This mitigates cross-host HTTP/2 connection reuse on fresh lookups. Reused encrypted requests remain outside the firewall’s visibility.
+
+- Client Setup can pause or continue network filtering offline and can install a managed HTTPS proxy for per-site enforcement. The proxy verifies upstream TLS certificates, and Setup removes its local trust and browser settings on disable or uninstall.
+- First enrollment requires an independently verified server certificate. Client update publication and execution verify a release signature using a separately provisioned machine public key.
+- Direct filtering supports administrator-managed IPv4 and IPv6 TCP endpoint exceptions scoped to an installed executable path and SHA-256 digest.
+- Windows applications such as curl can use a private loopback socket pair while filtering is active. The firewall checks both endpoint owners.
+- The client retries an unacknowledged empty firewall policy. Full Client Setup cleans up matching orphaned legacy uninstall entries.
+
 ### Added
+
+- A reversible [Windows administration script](docs/BROWSER-NAME-POLICY.md) can disable ECH for Chrome, Edge and Firefox. It can also disable browser DNS over HTTPS on those browsers and Yandex Browser for organizations.
+- The [Windows 10 browser tests](docs/qualification/direct-web-firewall.md) compare firewall decisions with independent DNS and web server logs. All 22 shared-IP cases passed across Edge, Chrome, Firefox, Opera, Yandex and standalone curl. Separate tests verify genuine ECH negotiation before and after browser management.
 
 - Administrators can edit the application blacklist under **Списки → Приложения** on the server. Clients can view the synchronized list on the same tab. Firewall whitelists are under **Списки → Firewall** on both frontends.
 - BigBrother Process Monitor runs in the background for each active Windows user session. It terminates matching desktop applications using executable-name patterns, priorities and exceptions. Monitoring runs while the client is connected, the list has rules and both the server and client switches are enabled.
 - The control panels above the logs show status indicators for each control. The server can toggle network filtration and application blocking independently. Each client can pause application blocking locally and see when the server has disabled it. Pausing blocking preserves the saved rules.
 
 ### Changed
+
+- The roadmap prioritizes accurate website allowlisting on shared IP addresses. Windows 10 qualification covers Edge and Chrome with HTTP/2, HTTP/3, ECH and connection reuse, alongside per-application network access.
 
 - The BigBrother Client service now coordinates client applications, handles the server connection and routes frontend and command-line requests. Each backend service start or restart starts the firewall, including while offline. The firewall stops if the backend stops or crashes. The frontend stays available for service controls.
 - A 2.2.0 client using an older single-package 3.0.0 publication requires full Client Setup to add the process monitor and migrate services. The routed publication offers the compatible 2.2.1 bridge before Setup instead.
@@ -22,6 +41,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Applications now live under `app/`, shared native code under `lib/common/`, build scripts under `scripts/`, and installer definitions under `installer/`. The client backend uses C++20. Native projects share formatting settings, Doxygen configuration and a documentation coverage check.
 
 ### Fixed
+
+- The network map formats its zoom percentage using the Windows regional settings.
+- Copying selected log rows retries briefly when the Windows clipboard is busy.
+
+- Ordinary device approval rejects registered names and addresses. Administrators can review the observed peer and key fingerprint and explicitly replace a same-name device. Enrollment now has per-peer and global quotas, and public health responses omit the client inventory.
+- Firewall confines network bootstrap to configured peers, validates DNS answers and resolves exact-name rules through Windows when its DNS cache is cold. It retains valid answers across filtering pauses. Managed web filtering checks the requested hostname and permits upstream web connections from the proxy service.
+- New client registrations require a verified server certificate pin and a local signing key. The client settings and administrator CLI expose the public device-key fingerprint for approval. The CLI waits for the backend pipe between certificate inspection and saving the verified pin.
 
 - Client status refreshes and server selection now finish applying their UI updates before completing.
 

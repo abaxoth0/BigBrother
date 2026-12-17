@@ -352,17 +352,20 @@ public class IpcService : IDisposable
 
             try
             {
-                var (status, data) = await SendCommandAsync("GET_PENDING", "registration-ids");
-                if (status == "OK" && data.FirstOrDefault() == "registration-ids")
+                var (status, data) = await SendCommandAsync("GET_PENDING", "identity-details");
+                if (status == "OK" && data.FirstOrDefault() is ("registration-ids" or "identity-details"))
                 {
-                    if ((data.Count - 1) % 4 != 0) throw new InvalidDataException("Incomplete registration details");
-                    for (int i = 1; i < data.Count; i += 4)
+                    int fields = data[0] == "identity-details" ? 6 : 4;
+                    if ((data.Count - 1) % fields != 0) throw new InvalidDataException("Incomplete registration details");
+                    for (int i = 1; i < data.Count; i += fields)
                     {
                         pending.Add(new PendingRegistration
                         {
                             Name = data[i], Address = data[i + 1],
                             CreatedAt = DateTimeOffset.FromUnixTimeSeconds(long.Parse(data[i + 2])).LocalDateTime,
-                            RegistrationId = data[i + 3]
+                            RegistrationId = data[i + 3],
+                            ObservedAddress = fields == 6 ? data[i + 4] : "",
+                            KeyFingerprint = fields == 6 ? data[i + 5] : ""
                         });
                     }
                     return pending;
@@ -422,6 +425,17 @@ public class IpcService : IDisposable
             _connectionLock.Release();
         }
     }
+
+    public async Task<(string Address, string Fingerprint, string Revision)> GetReplacementTargetAsync(string name)
+    {
+        var fields = await PolicyCommandAsync("GET_REPLACEMENT_TARGET", name);
+        if (fields.Count != 4 || fields[0] != name || fields[3].Length != 64 || !fields[3].All(char.IsAsciiHexDigit))
+            throw new InvalidDataException("Сервер не подтвердил сведения о зарегистрированном устройстве.");
+        return (fields[1], fields[2], fields[3]);
+    }
+
+    public Task ReplaceRegistrationAsync(string name, string registrationId, string revision) =>
+        PolicyCommandAsync("REPLACE_REGISTRATION", name, registrationId, revision);
 
     public async Task<string> GetUserTokenAsync(string name)
     {

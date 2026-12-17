@@ -20,7 +20,7 @@ var (
 )
 
 // newChallenge issues a single-use nonce for a username, used to prove the
-// client holds its registered Ed25519 key when fetching its token.
+// client holds its registered P-256 key when fetching its token.
 func newChallenge(username string) (string, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {

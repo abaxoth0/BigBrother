@@ -112,6 +112,26 @@ python3 app/client/backend/tests/run_tests.py --lifecycle-only
 ```
 
 The Python runner executes the backend, firewall and live TLS suites on Windows
-or Wine. The lifecycle fixture requires an isolated Wine prefix. Run
+or Wine. The lifecycle fixture requires an isolated Wine prefix. Its runner copies only the executables into a fresh temporary directory so an earlier test’s saved preferences cannot affect startup. Run
 `app/notifications/build/tests.exe` separately on Windows or with Wine; native Windows
 is needed to verify actual toast delivery and driver-backed packet interception.
+
+### Firewall address families
+
+`IpAddress` stores a family tag and network-order address bytes. IPv4 keys use four bytes with a zero-filled tail. Rule matching, cached DNS associations, outstanding DNS transactions, application grants and TCP streams compare the complete key. The flow table also checks both ports and the interface. Each A or AAAA record must match the question type and the terminal owner of its CNAME chain. The shortest TTL in the chain limits the grant.
+
+The IPv6 blanket block takes precedence over all grants. A preference transition invalidates the flow epoch and enabling IPv6 filtering warms the exact-name cache. In whitelist mode the worker accepts directly carried TCP, UDP and ICMPv6 for policy checks. It limits automatic link traffic to [host neighbor discovery](https://www.rfc-editor.org/rfc/rfc4861.html#section-7) and [multicast DHCPv6 client requests](https://www.rfc-editor.org/rfc/rfc8415.html#section-7). For local TCP pairs on `127.0.0.1` or `::1`, `NetworkLocalSocketPair` requires the two sockets to have one process owner in the corresponding Windows table. During handshakes the listener must be unique and loopback-specific. The managed proxy and management service exceptions remain IPv4-only.
+
+### Firewall website identity
+
+The parser in `app/firewall/src/web_identity.c` accepts up to 16 KiB of ordered TCP stream data. Its caller supplies the bytes from the start of the handshake or HTTP request on every call. `WEB_IDENTITY_MORE` means the caller should retain the prefix and wait. `WEB_IDENTITY_FOUND` supplies a clear hostname for the normal policy check. `WEB_IDENTITY_OUTER_NAME` supplies a public TLS name for a separate, stricter check.
+
+For TLS, the parser reassembles ClientHello bytes across records and reads the entire extensions vector before returning the clear SNI. A missing SNI leaves the identity unknown. The parser marks a visible SNI accompanied by a well-framed ECH offer as `WEB_IDENTITY_OUTER_NAME`. An outer name requires a literal or suffix wildcard rule, matching port and an unexpired DNS binding for that exact hostname unless strict ECH rejection is enabled, in which case every offer is denied. The parser cannot distinguish GREASE from a genuine encrypted inner name. SNI describes the initial connection. An encrypted request for another origin on the same connection is outside its visibility. [TLS handshake](https://www.rfc-editor.org/rfc/rfc8446#section-4.1.2) · [Server name indication](https://www.rfc-editor.org/rfc/rfc6066#section-3) · [TLS extension registry](https://www.iana.org/assignments/tls-extensiontype-values/tls-extensiontype-values.xhtml)
+
+For HTTP/1, the parser recognizes individual origin-form GET and HEAD requests with one Host header. An explicit Host port must match the TCP destination. Body framing, protocol upgrades, extra bytes after the headers and other request methods have no hostname grant. Each subsequent cleartext request needs another decision. QUIC uses UDP and has no input path in this parser. [HTTP/1.1 request syntax](https://www.rfc-editor.org/rfc/rfc9112#section-3)
+
+In direct mode, `WhitelistAllowsResolution` merges priority-sorted hostname rules, tracking excluded port ranges in a bitmap. DNS is permitted if a matching grant has an available port. The packet worker keeps separate UDP and TCP transaction tables with ten-second deadlines and checks the current rules again on the reply. Direct DNS uses the configured IPv4 and IPv6 resolvers on the selected interface. Each TCP direction has bounded in-order buffering in `WebFlowDns`, shared with the web parser through `accept_flow`. The limit is 16 KiB including length prefixes, with at most 32 held packets per direction. Oversized, incomplete at close, malformed or uncorrelated messages receive no grant. A policy epoch change invalidates pending DNS state.
+
+The opt-in `application_tcp` section pins protected executable files at startup. `NetworkTcpOwner` or `NetworkTcpOwner6` matches the socket tuple and `ApplicationTcpAllowed` holds a live process handle for up to 30 seconds before revalidation. The executable digest is computed at load time. A new outbound SYN evicts the cached owner. The exception covers the entire endpoint for the specified executable, subject to known matching exclusions.
+
+The firewall test-build target produces `web_identity_test.exe`. The backend regression runner includes it alongside the other firewall tests.

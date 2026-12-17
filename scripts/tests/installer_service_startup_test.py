@@ -49,6 +49,19 @@ class InstallerServiceStartupTests(unittest.TestCase):
                             key = rf"HKLM\SYSTEM\CurrentControlSet\Services\{service}"
                             value = run("wine", "reg", "query", key, "/v", "Start", capture=True)
                             self.assertRegex(value, rf"REG_DWORD\s+0x{expected}\b")
+                policy = install / "config" / "config.ini"
+                def offline():
+                    import configparser
+                    settings = configparser.ConfigParser()
+                    settings.read(policy, encoding="utf-8-sig")
+                    return settings.getboolean("filtration", "auto_disable", fallback=True)
+                self.assertTrue(offline())
+                install_with("/OFFLINEFILTERING=enforce")
+                self.assertFalse(offline())
+                install_with("/MERGETASKS=!startclientservice")
+                self.assertFalse(offline())
+                install_with("/OFFLINEFILTERING=pause")
+                self.assertTrue(offline())
                 with self.subTest("failed storage preparation restores prior files and service settings"):
                     version = install / "client-version.txt"
                     version.write_bytes(b"previous-installation")

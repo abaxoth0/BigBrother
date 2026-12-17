@@ -96,6 +96,8 @@ public class PendingRegistration : ISelectableRow
     private bool _isSelected;
 
     public string? RegistrationId { get; init; }
+    public string ObservedAddress { get; init; } = "";
+    public string KeyFingerprint { get; init; } = "";
     public string Name { get; set; } = "";
     public string Address
     {

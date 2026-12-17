@@ -26,89 +26,38 @@
 
 #define DNS_CLASS_IN   1   // Internet class
 
-/**
- * @brief Expand DNS labels and compression pointers into a bounded dotted name.
- * @param payload Borrowed DNS message beginning at its header.
- * @param payload_len Message length in bytes.
- * @param offset Position of the first label or compression pointer.
- * @param out Output name, always NUL-terminated; may contain a partial/truncated name.
- * @param out_len Positive output capacity including NUL.
- * @return Offset after the encoded name, or after its first compression pointer.
- * Malformed labels and excessive pointer traversal stop decoding without a separate
- * error result; callers must validate returned offsets before reading subsequent fields.
- */
-static uint32_t parse_dns_name(const uint8_t* payload, size_t payload_len,
-                               size_t offset, char* out, size_t out_len) {
-    size_t out_pos = 0;
-    size_t original_offset = offset;
-    int jumped = 0;
-    int loops = 0;
-
-    // Handles 1 label per iteration (except if it is a compression pointers)
-    while (offset < payload_len && payload[offset] != 0) {
-        if (loops++ > 100) break;
-
-        uint8_t label_len = payload[offset];
-
-        // Bytes from 0xC0 to 0xFF are compression pointers.
-        // Compression pointer structure (RFC 1035 p4.1.4)
-        //
-        //    0  1  2  3  4  5  6  7  8  9  0  1  2  3  4  5
-        //  +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
-        //  | 1  1|                OFFSET                   |
-        //  +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
-        //
-        if (label_len >= 0xC0) {
-            if (offset + 1 >= payload_len) break;
-
-            // 0x3F mask is 0b00111111, it is used to remove first two MSB (which are 1)
-            // doing so we can get first 6 bits of the offset of the compression pointer.
-            // To get full offset need to shift it by 8 bit to left (to make room for the second byte)
-            // and OR it with the second byte.
-            uint16_t jump_offset = ((label_len & 0x3F) << 8) | payload[offset + 1];
-
-            if (!jumped) {
-                original_offset = offset + 2;
-            }
-
-            offset = jump_offset;
-            jumped = 1;
+/** @brief Decode one complete hostname, rejecting ambiguous encodings and pointer cycles. */
+static size_t read_name(const uint8_t *data, size_t size, size_t offset, char out[DNS_MAX_STR_DOMAIN_LEN]) {
+    size_t written = 0, end = 0;
+    for (unsigned hops = 0; offset < size && hops < 256; ++hops) {
+        size_t label = data[offset++];
+        if (!label) {
+            out[written] = 0;
+            return end ? end : offset;
+        }
+        if (label >= 0xc0) {
+            if (offset >= size) return 0;
+            size_t target = ((label & 0x3f) << 8) | data[offset++];
+            if (target >= offset - 2) return 0;
+            if (!end) end = offset;
+            offset = target;
             continue;
         }
-
-        // Labels are at most 63 octets (RFC 1035). Bytes 0x40..0xBF are reserved
-        // and must not be treated as a label length.
-        if (label_len > 63) break;
-
-        offset++;
-
-        if (out_pos > 0 && out_pos < out_len - 1) {
-            out[out_pos++] = '.';
+        if (label > 63 || label > size - offset || written + label + (written != 0) > 253) return 0;
+        if (written) out[written++] = '.';
+        for (size_t i = 0; i < label; ++i) {
+            unsigned char ch = data[offset++];
+            if (ch <= ' ' || ch >= 127 || ch == '.' || ch == 92) return 0;
+            out[written++] = ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch;
         }
-
-        // Clamp against BOTH the output buffer and the payload boundary to avoid
-        // reading past the packet (remote heap over-read).
-        size_t copy_len = label_len;
-        size_t avail_in = payload_len - offset; // offset < payload_len guaranteed
-        if (copy_len > avail_in) copy_len = avail_in;
-        if (out_pos + copy_len >= out_len) {
-            copy_len = out_len - out_pos - 1;
-        }
-
-        memcpy(out + out_pos, payload + offset, copy_len);
-        out_pos += copy_len;
-        offset += copy_len;
     }
-
-    out[out_pos] = '\0';
-
-    if (!jumped) {
-        return offset + 1;
-    }
-
-    return original_offset;
+    return 0;
 }
 
+/** @brief Read an unaligned network-order word. */
+static uint16_t word(const uint8_t *p) {
+    return (uint16_t)((p[0] << 8) | p[1]);
+}
 bool DnsIsDnsPacket(const uint8_t* payload, size_t payload_len) {
     if (payload == NULL || payload_len < sizeof(DnsHeader)) {
         return false;
@@ -165,100 +114,78 @@ DnsPacket DnsParse(const uint8_t* payload, size_t payload_len) {
         return packet;
     }
 
+    packet.header.transaction_id = word(payload);
+    packet.header.flags = word(payload + 2);
+    packet.header.question_count = word(payload + 4);
+    packet.header.answer_count = word(payload + 6);
+    packet.header.authority_count = word(payload + 8);
+    packet.header.additional_count = word(payload + 10);
+    if (packet.header.question_count != 1) return packet;
+    packet.is_response = (packet.header.flags & 0x8000) != 0;
+
+    size_t offset = read_name(payload, payload_len, sizeof(DnsHeader), packet.question.domain);
+    if (!offset || offset + 4 > payload_len || !packet.question.domain[0]) return packet;
+    packet.question.type = word(payload + offset);
+    packet.question.qclass = word(payload + offset + 2);
+    offset += 4;
     packet.is_valid = true;
+    if (!packet.is_response || (packet.header.flags & 0x020f) ||
+        (packet.question.type != DNS_TYPE_A && packet.question.type != DNS_TYPE_AAAA) ||
+        packet.question.qclass != DNS_CLASS_IN) return packet;
 
-    DnsHeader* hdr = (DnsHeader*)payload;
-
-    packet.header.transaction_id = ntohs(hdr->transaction_id);
-    packet.header.flags = ntohs(hdr->flags);
-    packet.header.question_count = ntohs(hdr->question_count);
-    packet.header.answer_count = ntohs(hdr->answer_count);
-    packet.header.authority_count = ntohs(hdr->authority_count);
-    packet.header.additional_count = ntohs(hdr->additional_count);
-
-    // QR bit is bit 15 (MSB) of flags.
-    packet.is_response = (packet.header.flags >> 15) & 1;
-
-    size_t offset = sizeof(DnsHeader);
-
-    if (packet.header.question_count > 0) {
-        offset = parse_dns_name(payload, payload_len, offset,
-                                 packet.question.domain, DNS_MAX_DOMAIN_LEN);
-
-        // 2 bytes for type and 2 bytes for class
-        if (offset + 4 <= payload_len) {
-            packet.question.type = ntohs(*(uint16_t*)(payload + offset));
-            packet.question.qclass = ntohs(*(uint16_t*)(payload + offset + 2));
-            offset += 4;
-        }
-    }
-
-    ToLowerInplace(packet.question.domain);
-
-    if (!packet.is_response || packet.header.answer_count == 0) {
-        return packet;
-    }
-
-    /*
-     * Parse answer section for DNS responses.
-     * Only responses (is_response = true) contain answer records.
-     *
-     * DNS Answer Record structure:
-     *   Name:     variable (pointer or inline)
-     *   Type:     2 bytes (A, AAAA, CNAME, etc.)
-     *   Class:    2 bytes (usually IN = 1)
-     *   TTL:      4 bytes (time-to-live in seconds)
-     *   RDLength: 2 bytes (length of RData)
-     *   RData:    variable (IP for A, IPv6 for AAAA, etc.)
-     */
-    size_t answer_idx = 0;
-
-    for (uint16_t i = 0; i < packet.header.answer_count && answer_idx < DNS_MAX_IPS; i++) {
-        if (offset >= payload_len) break;
-
-        char name[256] = {0};
-
-        offset = parse_dns_name(payload, payload_len, offset, name, sizeof(name));
-
-        // Need 10 bytes for fixed header (type, class, TTL, RDLength)
-        if (offset + 10 > payload_len) break;
-
-        // For future: offset + 2 is rclass
-        uint16_t rtype = ntohs(*(uint16_t*)(payload + offset));
-        uint32_t ttl   = ntohl(*(uint32_t*)(payload + offset + 4));
-        uint16_t rdlen = ntohs(*(uint16_t*)(payload + offset + 8));
-
-        if (offset >= payload_len) break;
-
+    struct Alias { char owner[256], target[256]; uint32_t ttl; } aliases[DNS_MAX_IPS];
+    size_t num_alias = 0;
+    for (unsigned i = 0; i < packet.header.answer_count; ++i) {
+        char owner[256];
+        offset = read_name(payload, payload_len, offset, owner);
+        if (!offset || offset + 10 > payload_len) goto invalid;
+        unsigned type = word(payload + offset), cls = word(payload + offset + 2);
+        uint32_t ttl = ((uint32_t)word(payload + offset + 4) << 16) | word(payload + offset + 6);
+        unsigned len = word(payload + offset + 8);
         offset += 10;
-        // Verify that there are enough space for rdata
-        if (offset + rdlen > payload_len) break;
-
-        // Skip records we don't use (CNAME, AAAA, etc.) so they don't consume
-        // answer slots: a response with many extra records before the A record
-        // could otherwise exhaust DNS_MAX_IPS and drop the A answer entirely.
-        if (rtype == DNS_TYPE_A && rdlen == IP_V4_SIZE) { // IPv4
-            uint32_t ip = ntohl(*(uint32_t*)(payload + offset));
-            packet.answers[answer_idx].ip_count = 1;
-            packet.answers[answer_idx].ips[0] = ip;
-            packet.answers[answer_idx].ip6_count = 0;
-            strncpy(packet.answers[answer_idx].domain, name, DNS_MAX_STR_DOMAIN_LEN);
-            packet.answers[answer_idx].domain[DNS_MAX_STR_DOMAIN_LEN-1] = '\0';
-            packet.answers[answer_idx].ttl = ttl;
-            answer_idx++;
+        if (len > payload_len - offset) goto invalid;
+        if (cls == DNS_CLASS_IN && type == DNS_TYPE_CNAME) {
+            if (num_alias == DNS_MAX_IPS) goto invalid;
+            struct Alias *alias = &aliases[num_alias++];
+            strcpy(alias->owner, owner);
+            if (read_name(payload, payload_len, offset, alias->target) != offset + len) goto invalid;
+            alias->ttl = ttl;
+        } else if (cls == DNS_CLASS_IN && type == packet.question.type && packet.answer_count < DNS_MAX_IPS) {
+            if (len != (type == DNS_TYPE_A ? IP_V4_SIZE : IP_V6_SIZE)) goto invalid;
+            DnsAnswer *record = &packet.answers[packet.answer_count++];
+            strcpy(record->domain, owner);
+            record->ip.v6 = type == DNS_TYPE_AAAA;
+            memcpy(record->ip.bytes, payload + offset, len);
+            record->ttl = ttl;
         }
-
-        offset += rdlen;
+        offset += len;
     }
-
-    packet.answer_count = answer_idx;
-
+    const char *terminal = packet.question.domain;
+    uint32_t chain_ttl = UINT32_MAX;
+    for (size_t depth = 0;; ++depth) {
+        const struct Alias *next = NULL;
+        for (size_t i = 0; i < num_alias; ++i) {
+            if (strcmp(terminal, aliases[i].owner)) continue;
+            if (next) goto invalid;
+            next = &aliases[i];
+        }
+        if (!next) break;
+        if (depth == num_alias) goto invalid;
+        terminal = next->target;
+        if (chain_ttl > next->ttl) chain_ttl = next->ttl;
+    }
+    unsigned kept = 0;
+    for (unsigned i = 0; i < packet.answer_count; ++i) {
+        if (strcmp(terminal, packet.answers[i].domain)) continue;
+        if (packet.answers[i].ttl > chain_ttl) packet.answers[i].ttl = chain_ttl;
+        packet.answers[kept++] = packet.answers[i];
+    }
+    packet.answer_count = kept;
     return packet;
-}
-
-void DnsFree(DnsPacket* packet) {
-    if (packet == NULL) return;
-    memset(packet, 0, sizeof(DnsPacket));
+invalid:
+    packet.answer_count = 0;
+    packet.is_valid = false;
+    return packet;
 }
 
 // Same matching as DnsCheckDomainLower's caller contract: both inputs are

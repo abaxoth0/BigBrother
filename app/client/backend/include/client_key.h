@@ -19,7 +19,6 @@ extern "C" {
  * Existing unreadable/corrupt keys are never replaced. The caller supplies a
  * context that owns no existing key; this function initializes it on the load/create
  * path. After success the caller releases it with mbedtls_pk_free().
- * Callers must serialize identity creation and shared RNG initialization/use.
  * @return 0 on success, -1 on key, permission or I/O failure.
  */
 int client_key_ensure(const char* path, mbedtls_pk_context* pk);
@@ -29,6 +28,12 @@ int client_key_ensure(const char* path, mbedtls_pk_context* pk);
  * @return 0 on success, -1 if export fails or cap is less than 131.
  */
 int client_key_public_point_hex(const mbedtls_pk_context* pk, char* out, size_t cap);
+
+/**
+ * @brief Read the saved identity's public SHA-256 fingerprint without creating a key.
+ * @return 0 with uppercase hex, or an empty string if no key exists, -1 on failure.
+ */
+int client_key_read_fingerprint(const char* path, char out[65]);
 
 /**
  * @brief Sign msg using ECDSA-P256/SHA-256 and write the DER signature as NUL-terminated hex.

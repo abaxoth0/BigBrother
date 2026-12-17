@@ -1061,15 +1061,19 @@ int UpdateServerFingerprint(const char* address, int port, const char* original_
 }
 
 /**
- * @brief Initialize TLS on a borrowed connected socket and enforce or establish the stored pin.
+ * @brief Initialize TLS on a borrowed connected socket and enforce the independently provisioned pin.
  * Rechecks configuration after the handshake before accepting concurrent pin changes.
- * Only normal connections use this trust-on-first-use path; inspection does not.
+ * An empty pin permits certificate inspection only, never application requests.
  * @return 0 with live TLS state the caller must free, -1 with TLS state cleaned up.
  * The caller retains ownership of sock on either outcome.
  */
 static int tls_connect_socket(SOCKET sock, bb_tls_t* tls) {
     char pinned[65] = {0}, got[65] = {};
     ini_get_string("server", "fingerprint", pinned, sizeof(pinned));
+    if (!pinned[0]) {
+        LOGF("[TLS] Verify the server fingerprint in client settings before enrollment");
+        return -1;
+    }
     if (bb_tls_init(tls) != 0) return -1;
     if (bb_tls_connect(tls, sock, pinned, got, sizeof(got)) != 0) {
         bb_tls_free(tls);
@@ -1079,8 +1083,7 @@ static int tls_connect_socket(SOCKET sock, bb_tls_t* tls) {
     EnterCriticalSection(&g_config_lock);
     char current[65] = {};
     ini_get_string_locked("server", "fingerprint", current, sizeof(current));
-    int accepted = current[0] ? _stricmp(current, got) == 0 :
-        ini_set_string_locked("server", "fingerprint", got) == 0;
+    bool accepted = current[0] && _stricmp(current, got) == 0;
     LeaveCriticalSection(&g_config_lock);
     if (!accepted) { bb_tls_free(tls); return -1; }
     return 0;
@@ -1088,21 +1091,22 @@ static int tls_connect_socket(SOCKET sock, bb_tls_t* tls) {
 
 /**
  * @brief Return a borrowed, lazily initialized path to the persistent identity beside the executable.
- * @pre Callers serialize the first access to this static path buffer.
  */
 static const char* sig_key_path(void) {
-    static char p[MAX_PATH] = {};
-    if (p[0] == '\0') {
-        char exe[MAX_PATH];
+    static const std::string path = [] {
+        char exe[MAX_PATH] = {};
         get_exe_path(exe, sizeof(exe));
-        snprintf(p, sizeof(p), "%s\\client_sigkey.key", exe);
-    }
-    return p;
+        return std::string(exe) + "\\client_sigkey.key";
+    }();
+    return path.c_str();
+}
+
+int ReadDeviceKeyFingerprint(char out[65]) {
+    return client_key_read_fingerprint(sig_key_path(), out);
 }
 
 /**
  * @brief Load/create the identity and export its uncompressed P-256 public point as lowercase hex.
- * @pre Identity creation and shared RNG initialization are serialized by callers.
  * @return 0 on success, -1 on key/export failure or capacity below 131 bytes including NUL.
  */
 static int client_identity_pub_hex(char* out, size_t cap) {
@@ -1241,6 +1245,9 @@ int ServerGetUpdate(char* output, size_t size) {
 
 int ServerRegister(const char* name) {
     if (!name) return -1;
+    char pinned[65] = {}, normalized[65];
+    ini_get_string("server", "fingerprint", pinned, sizeof(pinned));
+    if (bb_normalize_fingerprint(pinned, normalized) != 0) return REGISTRATION_REQUIRES_SERVER_PIN;
 
     char local_ip[64] = {};
     GetLocalIp(GetServerIp(), local_ip, sizeof(local_ip));
@@ -1248,16 +1255,15 @@ int ServerRegister(const char* name) {
     // Client identity public key (ECDSA P-256 point, hex), bound server-side at
     // approval and later used to authorize automatic token delivery.
     char sigpub[160] = {};
-    client_identity_pub_hex(sigpub, sizeof(sigpub));
+    if (client_identity_pub_hex(sigpub, sizeof(sigpub)) != 0) return -1;
 
     const char* args[3] = {name, local_ip, sigpub};
-    size_t arg_count = local_ip[0] ? 3 : (sigpub[0] ? 2 : 1);
     char response[256];
     memset(response, 0, sizeof(response));
 
     DLOGF("ServerRegister: local_ip='%s', pub='%s', sending to server...", local_ip, sigpub);
 
-    int result = send_to_server_tlv("REGISTER", args, arg_count, response, sizeof(response));
+    int result = send_to_server_tlv("REGISTER", args, 3, response, sizeof(response));
 
     DLOGF("ServerRegister: send_to_server done, result=%d", result);
 
@@ -1492,11 +1498,13 @@ static void sync_whitelist_from_server(const char* username) {
             } else {
                 LOGF("[Daemon] Server whitelist sync is disabled, fallback off - blocking all traffic");
                 char ok_buf[16];
-                if (DaemonSetWhitelist("", 0, ok_buf, sizeof(ok_buf)) == 0) {
-                    g_whitelist_revision++;
-                    g_blocked_all_pushed = 1;
-                    NotifyStateChanged();
+                if (DaemonSetWhitelist("", 0, ok_buf, sizeof(ok_buf)) != 0) {
+                    free(response);
+                    return;
                 }
+                g_whitelist_revision++;
+                g_blocked_all_pushed = 1;
+                NotifyStateChanged();
             }
             wl_last_set("SYNC_DISABLED");
         }

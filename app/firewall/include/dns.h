@@ -7,6 +7,7 @@
 #define DNS_H
 
 #include <stdint.h>
+#include "ip_address.h"
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -47,10 +48,7 @@ typedef struct DnsQuestion_s {
 /** @brief DNS answer section containing resolved IPs. */
 typedef struct DnsAnswer_s {
     char domain[DNS_MAX_DOMAIN_LEN + 1]; ///< Domain name for this answer.
-    uint32_t ip_count;                   ///< Number of IPv4 addresses.
-    uint32_t ips[DNS_MAX_IPS];           ///< IPv4 addresses (host byte order).
-    uint32_t ip6_count;                  ///< Number of IPv6 addresses.
-    uint8_t ip6s[DNS_MAX_IPS][16];       ///< IPv6 addresses.
+    IpAddress ip;                        ///< One A or AAAA record in network order.
     uint32_t ttl;                        ///< Answer TTL in seconds.
 } DnsAnswer;
 
@@ -79,12 +77,6 @@ bool DnsIsDnsPacket(const uint8_t* payload, size_t payload_len);
  * @return Parsed DnsPacket structure.
  */
 DnsPacket DnsParse(const uint8_t* payload, size_t payload_len);
-
-/**
- * @brief Clean up a parsed DNS packet.
- * @param[in,out] packet Pointer to DnsPacket to free.
- */
-void DnsFree(DnsPacket* packet);
 
 /**
  * @brief Check if a (lowercased) domain matches a (lowercased) whitelist pattern.

@@ -13,9 +13,9 @@ COMMON_FLAGS = $(BB_VERSION_FLAGS) -Wall -Wno-format-truncation -mconsole \
 DEBUG_FLAGS = -DDEBUG -g3 -O0
 RELEASE_FLAGS = -DNDEBUG -O2
 
-LDFLAGS = -L$(CURDIR)/include/third-party/WinDivert-2.2.2-A/x64 -lWinDivert -lws2_32 -ladvapi32 -static
+LDFLAGS = -L$(CURDIR)/include/third-party/WinDivert-2.2.2-A/x64 -lWinDivert -liphlpapi -ldnsapi -lws2_32 -ladvapi32 -static
 
-t-units = src/firewall.c src/common.c src/dns.c src/allowlist.c src/ipc.c \
+t-units = src/firewall.c src/web_flow.c src/web_identity.c src/network_policy.c src/application_tcp.c src/common.c src/dns.c src/allowlist.c src/ipc.c \
 	$(CURDIR)/../../lib/common/encoding/encoding.c \
 	$(CURDIR)/../../lib/common/log/log.c
 OBJECTS = $(addprefix build/$(BUILD_MODE)/,$(patsubst %.c,%.o,$(patsubst $(CURDIR)/../../lib/%,%,$(t-units))))
@@ -58,6 +58,9 @@ clean:
 # Run build/*_test.exe on Windows (or with Wine on Linux).
 test-build:
 	mkdir -p build
+	$(CC) $(COMMON_FLAGS) $(DEBUG_FLAGS) -o build/application_tcp_test.exe tests/application_tcp_test.c src/network_policy.c $(CURDIR)/../../lib/common/log/log.c -liphlpapi -lws2_32 -ladvapi32 -lcrypt32 -static
+	$(CC) $(COMMON_FLAGS) $(DEBUG_FLAGS) -o build/web_flow_test.exe tests/web_flow_test.c src/web_flow.c src/web_identity.c -lws2_32 -static
+	$(CC) $(COMMON_FLAGS) $(DEBUG_FLAGS) -o build/web_identity_test.exe tests/web_identity_test.c src/web_identity.c -static
 	$(CC) $(COMMON_FLAGS) $(DEBUG_FLAGS) -o build/allowlist_test.exe tests/allowlist_test.c src/allowlist.c src/dns.c src/common.c -lws2_32 -static
 	$(CC) $(COMMON_FLAGS) $(DEBUG_FLAGS) -o build/ipv6_block_test.exe tests/ipv6_block_test.c src/allowlist.c src/dns.c src/common.c $(CURDIR)/../../lib/common/encoding/encoding.c -lws2_32 -ladvapi32 -static
 	$(CC) $(COMMON_FLAGS) $(DEBUG_FLAGS) -o build/whitelist_file_test.exe tests/whitelist_file_test.c $(filter-out src/firewall.c,$(t-units)) $(LDFLAGS)

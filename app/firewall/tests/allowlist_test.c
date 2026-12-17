@@ -10,7 +10,7 @@ static void policy(Whitelist* wl, Whitelist* bl, const char* text) {
 static void ports_test(void) {
     Whitelist wl = {0}, bl = {0};
     IpAllowlist ips = {0}, blocked = {0};
-    uint32_t ip = 0x01010101;
+    IpAddress ip = Ip4(0x01010101);
     time_t now = time(NULL);
     const char* rules[] = {
         "1.1.1.1", "1.1.1.1:443", "1.1.1.1:{0-1023}",
@@ -27,7 +27,7 @@ static void ports_test(void) {
             assert(WhitelistAllows(&wl, &bl, &ips, &blocked, ip, port, now) == expected);
         }
         assert(WhitelistAllows(&wl, &bl, &ips, &blocked, ip, RULE_NO_PORT, now) == (r == 0));
-        assert(!WhitelistAllows(&wl, &bl, &ips, &blocked, 0x02020202, 443, now));
+        assert(!WhitelistAllows(&wl, &bl, &ips, &blocked, Ip4(0x02020202), 443, now));
     }
     policy(&wl, &bl, "1.1.1.1:0|65535");
     assert(WhitelistAllows(&wl, &bl, &ips, &blocked, ip, 65535, now));
@@ -87,7 +87,7 @@ static void ports_test(void) {
 static void priorities_test(void) {
     Whitelist wl = {0}, bl = {0};
     IpAllowlist ips = {0}, blocked = {0};
-    uint32_t ip = 0x01010101;
+    IpAddress ip = Ip4(0x01010101);
     time_t now = time(NULL);
     policy(&wl, &bl, "# priority default\n[10]\n*.github.com:443\n[0]fallback.org\n[20]!gist.github.com\n[0]!\"github\"");
     assert(wl.count == 2 && bl.count == 2);
@@ -128,7 +128,7 @@ static void priorities_test(void) {
 }
 
 static int64_t reference_priority(const Whitelist* rules, const IpAllowlist* learned, const IpAllowlist* blocked,
-                                  uint32_t ip, int port, time_t now) {
+                                  IpAddress ip, int port, time_t now) {
     int64_t priority = -1;
     for (size_t i = 0; i < rules->count; i++) {
         const WhitelistEntry* rule = &rules->entries[i];
@@ -136,11 +136,11 @@ static int64_t reference_priority(const Whitelist* rules, const IpAllowlist* lea
         for (size_t j = 0; j < rule->port_count; j++)
             if (port >= rule->ports[j].first && port <= rule->ports[j].last) port_match = 1;
         if (!port_match) continue;
-        int matches = rule->is_ip && rule->ip == ip;
+        int matches = rule->is_ip && IpEqual(rule->ip, ip);
         const IpAllowlist* caches[] = {learned, blocked};
         for (size_t c = 0; c < 2; c++) {
             AllowedIp* entry = NULL;
-            HASH_FIND_INT(caches[c]->head, &ip, entry);
+            HASH_FIND(hh, caches[c]->head, &ip, sizeof(ip), entry);
             for (const CachedDomain* d = entry ? entry->domains : NULL; d; d = d->next)
                 if (d->expires > now && DnsCheckDomainLower(d->domain, rule->pattern_lower)) matches = 1;
         }
@@ -152,14 +152,14 @@ static int64_t reference_priority(const Whitelist* rules, const IpAllowlist* lea
 static void sorted_matching_test(void) {
     Whitelist wl = {0}, bl = {0};
     IpAllowlist learned = {0}, blocked = {0};
-    assert(IpAllowlistAdd(&learned, 0x01010101, "api.example.com", 300) == 0);
-    assert(IpAllowlistAdd(&learned, 0x01010101, "database.test", 300) == 0);
-    assert(IpAllowlistAdd(&blocked, 0x02020202, "blocked.example.com", 300) == 0);
-    assert(IpAllowlistAdd(&blocked, 0x02020202, "max.example", 300) == 0);
-    assert(IpAllowlistAdd(&learned, 0x03030303, "api.example.com", 300) == 0);
-    assert(IpAllowlistAdd(&blocked, 0x03030303, "max.example", 300) == 0);
+    assert(IpAllowlistAdd(&learned, Ip4(0x01010101), "api.example.com", 300) == 0);
+    assert(IpAllowlistAdd(&learned, Ip4(0x01010101), "database.test", 300) == 0);
+    assert(IpAllowlistAdd(&blocked, Ip4(0x02020202), "blocked.example.com", 300) == 0);
+    assert(IpAllowlistAdd(&blocked, Ip4(0x02020202), "max.example", 300) == 0);
+    assert(IpAllowlistAdd(&learned, Ip4(0x03030303), "api.example.com", 300) == 0);
+    assert(IpAllowlistAdd(&blocked, Ip4(0x03030303), "max.example", 300) == 0);
     time_t now = time(NULL);
-    AllowedIp* expired = IpAllowlistLookup(&blocked, 0x03030303, now);
+    AllowedIp* expired = IpAllowlistLookup(&blocked, Ip4(0x03030303), now);
     assert(expired);
     expired->domains->expires = now - 1;
     const char* rules[] = {
@@ -184,7 +184,8 @@ static void sorted_matching_test(void) {
         for (size_t list = 0; list < 2; list++)
             for (size_t i = 1; i < lists[list]->count; i++)
                 assert(lists[list]->entries[i - 1].priority >= lists[list]->entries[i].priority);
-        for (uint32_t ip = 0x01010101; ip <= 0x04040404; ip += 0x01010101) {
+        for (uint32_t v4 = 0x01010101; v4 <= 0x04040404; v4 += 0x01010101) {
+            IpAddress ip = Ip4(v4);
             for (size_t p = 0; p < sizeof(ports) / sizeof(ports[0]); p++) {
                 for (int after_expiry = 0; after_expiry < 2; after_expiry++) {
                     time_t at = now + after_expiry * 301;
@@ -201,9 +202,9 @@ static void sorted_matching_test(void) {
     assert(WhitelistAdd(&wl, "[100]1.1.1.1:443") == 0);
     assert(WhitelistAdd(&bl, "[50]!1.1.1.1:443") == 0);
     assert(wl.entries[0].priority == 100);
-    assert(WhitelistAllows(&wl, &bl, &learned, &blocked, 0x01010101, 443, now));
+    assert(WhitelistAllows(&wl, &bl, &learned, &blocked, Ip4(0x01010101), 443, now));
     assert(WhitelistAdd(&bl, "[100]!1.1.1.1:443") == 0);
-    assert(!WhitelistAllows(&wl, &bl, &learned, &blocked, 0x01010101, 443, now));
+    assert(!WhitelistAllows(&wl, &bl, &learned, &blocked, Ip4(0x01010101), 443, now));
     WhitelistFree(&wl);
     WhitelistFree(&bl);
     IpAllowlistFree(&learned);
@@ -233,14 +234,77 @@ static void rule_parsing_test(void) {
     assert(rules.count == 1 && rules.entries[0].port_count == 6);
     assert(WhitelistAdd(&rules, "[8]!1.2.3.4:53") == 0);
     assert(rules.count == 2 && rules.entries[0].priority == 8);
-    assert(rules.entries[0].is_ip && rules.entries[0].ip == 0x01020304);
+    assert(rules.entries[0].is_ip && IpEqual(rules.entries[0].ip, Ip4(0x01020304)));
     assert(strcmp(rules.entries[0].text, "[8]!1.2.3.4:53") == 0);
     assert(strcmp(rules.entries[0].domain, "1.2.3.4") == 0);
 
     WhitelistFree(&rules);
 }
 
+static void resolution_test(void) {
+    const char rules[] =
+        "*.example.test:{0-64|443|65472-65535}\n"
+        "!private.example.test:0-64\n!private.example.test:443\n!private.example.test:65472-65535\n"
+        "!split.example.test:{0-63|443|65472-65535}\n"
+        "!priority.example.test\n[1]priority.example.test:443\n"
+        "!blocked.example.test\n192.0.2.1:443\n\"courses\":80\n";
+    Whitelist wl = {0}, bl = {0};
+    assert(!WhitelistLoadFromData(&wl, &bl, rules, sizeof(rules) - 1));
+    assert(WhitelistAllowsResolution(&wl, &bl, "sub.example.test"));
+    assert(WhitelistAllowsResolution(&wl, &bl, "split.example.test"));
+    assert(WhitelistAllowsResolution(&wl, &bl, "priority.example.test"));
+    assert(WhitelistAllowsResolution(&wl, &bl, "courses.test"));
+    assert(!WhitelistAllowsResolution(&wl, &bl, "private.example.test"));
+    assert(!WhitelistAllowsResolution(&wl, &bl, "blocked.example.test"));
+    assert(!WhitelistAllowsResolution(&wl, &bl, "notexample.test"));
+    assert(!WhitelistAllowsResolution(&wl, &bl, "192.0.2.1"));
+    assert(!WhitelistAllowsResolution(&wl, &bl, NULL));
+    WhitelistFree(&wl);
+    WhitelistFree(&bl);
+}
+
+static void ipv6_rules_test(void) {
+    Whitelist wl = {0}, bl = {0};
+    IpAllowlist ips = {0}, blocked = {0};
+    IpAddress ip = Ip6((uint8_t[16]){0x20, 1, 0x0d, 0xb8, [15] = 1});
+    IpAddress sibling = ip;
+    sibling.bytes[8] = 1;
+    time_t now = time(NULL);
+    policy(&wl, &bl, "[20]\n[2001:db8::1]:{80|443|8000-8010}\n![2001:0DB8:0:0:0:0:0:1]:443\n"
+                     "[21][2001:db8:0:0:100::1]:443");
+    assert(wl.count == 2 && wl.entries[1].priority == 20 && bl.count == 1);
+    assert(WhitelistAllows(&wl, &bl, &ips, &blocked, ip, 80, now));
+    assert(WhitelistAllows(&wl, &bl, &ips, &blocked, ip, 8001, now));
+    assert(!WhitelistAllows(&wl, &bl, &ips, &blocked, ip, RULE_NO_PORT, now));
+    assert(!WhitelistAllows(&wl, &bl, &ips, &blocked, ip, 443, now));
+    assert(WhitelistAllowsRequest(&wl, &bl, NULL, sibling, 443));
+    assert(!WhitelistAllowsRequest(&wl, &bl, NULL, ip, 443));
+    const char* invalid[] = {"2001:db8::1", "[2001:db8::1", "[2001:db8::1]x", "[::1]:65536",
+                             "[fe80::1%2]", "[::ffff:192.0.2.1]", "[::ffff:c000:201]", "[1::2::3]",
+                             "[192.0.2.1]", "[5]![::1]:"};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+        assert(WhitelistLoadFromData(&wl, &bl, invalid[i], strlen(invalid[i])) == -1);
+        assert(wl.count == 2 && bl.count == 1);
+    }
+    policy(&wl, &bl, "*.test:443\n![2001:db8::1]:443");
+    assert(!IpAllowlistAdd(&ips, ip, "x.test", 60));
+    assert(!IpAllowlistAdd(&ips, sibling, "y.test", 60));
+    assert(!IpAllowlistAdd(&ips, Ip4(0x20010db8), "z.test", 60));
+    assert(ips.count == 3);
+    assert(!WhitelistAllows(&wl, &bl, &ips, &blocked, ip, 443, now));
+    assert(!WhitelistAllowsOuterName(&wl, &bl, "x.test", ip, 443));
+    assert(WhitelistAllows(&wl, &bl, &ips, &blocked, sibling, 443, now));
+    assert(!WhitelistAllows(&wl, &bl, &ips, &blocked, sibling, 443, now + 65));
+    assert(IpAllowlistRemove(&ips, ip) && IpAllowlistContains(&ips, sibling));
+    assert(IpAllowlistContains(&ips, Ip4(0x20010db8)));
+    WhitelistFree(&wl);
+    WhitelistFree(&bl);
+    IpAllowlistFree(&ips);
+}
+
 int main(void) {
+    ipv6_rules_test();
+    resolution_test();
     rule_parsing_test();
     ports_test();
     priorities_test();
@@ -250,8 +314,8 @@ int main(void) {
     const char initial[] = "8.8.8.8\nexample.com\n!blocked.example.com\n";
     assert(WhitelistLoadFromData(&wl, &bl, initial, sizeof(initial) - 1) == 0);
     assert(wl.count == 2 && bl.count == 1);
-    assert(IpAllowlistAdd(&ips, 0x08080808, "8.8.8.8", 300) == 0);
-    assert(IpAllowlistAdd(&ips, 0x01010101, "example.com", 300) == 0);
+    assert(IpAllowlistAdd(&ips, Ip4(0x08080808), "8.8.8.8", 300) == 0);
+    assert(IpAllowlistAdd(&ips, Ip4(0x01010101), "example.com", 300) == 0);
 
     // Keeping a literal IP rule preserves its cache entry.
     IpAllowlistPurgeUnowned(&ips, &wl, NULL);
@@ -261,8 +325,8 @@ int main(void) {
     const char replacement[] = "example.com\n";
     assert(WhitelistLoadFromData(&wl, &bl, replacement, sizeof(replacement) - 1) == 0);
     IpAllowlistPurgeUnowned(&ips, &wl, NULL);
-    assert(!IpAllowlistContains(&ips, 0x08080808));
-    assert(IpAllowlistContains(&ips, 0x01010101));
+    assert(!IpAllowlistContains(&ips, Ip4(0x08080808)));
+    assert(IpAllowlistContains(&ips, Ip4(0x01010101)));
     assert(bl.count == 0);
 
     // Rejected input leaves the installed policy intact.
@@ -272,7 +336,7 @@ int main(void) {
     // Repeated cleanup/reload must release the previous hash table.
     IpAllowlistClear(&ips);
     assert(ips.head == NULL && ips.count == 0);
-    assert(IpAllowlistAdd(&ips, 0x08080808, "8.8.8.8", 300) == 0);
+    assert(IpAllowlistAdd(&ips, Ip4(0x08080808), "8.8.8.8", 300) == 0);
     IpAllowlistClear(&ips);
     WhitelistFree(&wl);
     WhitelistFree(&bl);

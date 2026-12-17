@@ -1,4 +1,5 @@
 using Microsoft.Win32;
+using BigBrother.Security;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -15,6 +16,7 @@ public sealed class UpdateTransaction
     public string Phase { get; set; } = "downloaded";
     public bool WasRunning { get; set; }
     public bool FirewallWasRunning { get; set; }
+    public bool WebProxyWasRunning { get; set; }
     public int ParentPid { get; set; }
     public ClientUpdate Update { get; set; } = null!;
     public UpdateSnapshot? Snapshot { get; set; }
@@ -136,7 +138,16 @@ public static class ClientUpdates
         if (string.IsNullOrEmpty(json)) return null;
         var update = JsonSerializer.Deserialize<ClientUpdate>(json) ?? throw new IOException("Отсутствуют сведения об обновлении.");
         update.Validate();
+        VerifyRelease(update);
         return update;
+    }
+
+    private static void VerifyRelease(ClientUpdate update)
+    {
+        if (update.File != $"BigBrother-{update.Version}-Client-Update.exe")
+            throw new IOException("Expected a signed client update payload.");
+        using var key = ReleaseSignature.OpenTrustedKey();
+        ReleaseSignature.Verify(key, update.Version, update.File, update.Size, update.Sha256, update.Signature);
     }
 
     private static string Journal(string work) => Path.Combine(work, "transaction.json");
@@ -320,6 +331,8 @@ public static class ClientUpdates
         var backup = Path.Combine(work, "backup");
         using var service = new ServiceController("BigBrother Client");
         using var firewall = new ServiceController("BigBrother Firewall");
+        using var proxyKey = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\BigBrother Web Proxy");
+        using var webProxy = proxyKey == null ? null : new ServiceController("BigBrother Web Proxy");
         AssertPrivate(Journal(work), false);
         void Save() => UpdateSnapshot.WriteJson(Journal(work), transaction, CreatePrivateFile);
         async Task WaitForBackend()
@@ -365,6 +378,7 @@ public static class ClientUpdates
                         (transaction.WasRunning ? ServiceControllerStatus.Running : ServiceControllerStatus.Stopped,
                         transaction.WasRunning && transaction.FirewallWasRunning ? ServiceControllerStatus.Running : ServiceControllerStatus.Stopped);
                 });
+            if (webProxy != null) RestoreServiceState(webProxy, transaction.WebProxyWasRunning);
         }
 
         async Task Restore()
@@ -373,6 +387,7 @@ public static class ClientUpdates
             progress("Восстановление предыдущей версии…");
             transaction.Phase = "restoring";
             Save();
+            if (webProxy != null) StopService(webProxy);
             StopService(service);
             StopService(firewall);
             CloseInstalledProcesses(transaction.Install);
@@ -392,14 +407,16 @@ public static class ClientUpdates
         if (transaction.Phase != "downloaded") throw new IOException("This update transaction has already finished.");
         var package = Path.Combine(work, "package.exe");
         RequireLocal(package);
-        if (new FileInfo(package).Length != transaction.Update.Size || UpdateSnapshot.Hash(package) != transaction.Update.Sha256)
+        VerifyRelease(transaction.Update);
+        using var verifiedPackage = new FileStream(package, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (verifiedPackage.Length != transaction.Update.Size ||
+            Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(verifiedPackage)) != transaction.Update.Sha256)
             throw new IOException("Update package verification failed.");
         var payload = Path.Combine(work, "payload");
         PrivateDirectory(payload);
         var temporary = Path.Combine(work, "temp");
         PrivateDirectory(temporary);
         progress("Подготовка обновления…");
-        using (var packageLock = new FileStream(package, FileMode.Open, FileAccess.Read, FileShare.Read))
         using (var extraction = Process.Start(new ProcessStartInfo(package) {
             UseShellExecute = false, WorkingDirectory = work,
             Environment = { ["TEMP"] = temporary, ["TMP"] = temporary },
@@ -433,6 +450,7 @@ public static class ClientUpdates
             catch (ArgumentException) { }
         }
         service.Refresh();
+        transaction.WebProxyWasRunning = webProxy != null && webProxy.Status != ServiceControllerStatus.Stopped;
         transaction.WasRunning = service.Status != ServiceControllerStatus.Stopped;
         firewall.Refresh();
         transaction.FirewallWasRunning = firewall.Status != ServiceControllerStatus.Stopped;
@@ -441,6 +459,7 @@ public static class ClientUpdates
             progress("Создание резервной копии…");
             transaction.Phase = "backing-up";
             Save();
+            if (webProxy != null) StopService(webProxy);
             StopService(service);
             StopService(firewall);
             CloseInstalledProcesses(transaction.Install);

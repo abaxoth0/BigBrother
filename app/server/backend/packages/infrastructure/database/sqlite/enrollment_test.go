@@ -2,8 +2,7 @@ package sqlite
 
 import (
 	"context"
-	"database/sql"
-	"errors"
+
 	"testing"
 
 	"bigbrother_server_backend/packages/domain/entity"
@@ -31,51 +30,44 @@ func TestEveryConnectionGetsPragmas(t *testing.T) {
 	}
 }
 
-func TestEnrollmentRebindAndRollback(t *testing.T) {
+func TestEnrollmentCollisionAndExplicitReplacement(t *testing.T) {
 	db := newTestDatabase(t)
 	original := entity.PendingUser{Name: "original", Addr: "first", SignPublic: "old-key"}
 	if err := db.EnrollUser(original, "old-token"); err != nil {
 		t.Fatal(err)
 	}
-	before, err := db.GetUserByName("original")
+	before, err := db.GetUserByName(original.Name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	next := entity.PendingUser{Name: "renamed", Addr: "first", SignPublic: "new-key"}
-
-	for _, setup := range []string{
-		"CREATE TRIGGER fail BEFORE UPDATE OF name ON user BEGIN SELECT RAISE(ABORT,'name'); END",
-		"CREATE TRIGGER fail BEFORE UPDATE OF token ON user BEGIN SELECT RAISE(ABORT,'token'); END",
-		`CREATE TABLE deferred_failure(user_id TEXT REFERENCES user(id) DEFERRABLE INITIALLY DEFERRED);
-          CREATE TRIGGER fail AFTER UPDATE OF token ON user BEGIN INSERT INTO deferred_failure VALUES('missing'); END`,
+	for _, request := range []entity.PendingUser{
+		{Name: original.Name, Addr: "second", SignPublic: "new-key"},
+		{Name: "renamed", Addr: original.Addr, SignPublic: "new-key"},
 	} {
-		if _, err := db.conn.Exec(setup); err != nil {
-			t.Fatal(err)
-		}
-		if err := db.EnrollUser(next, "new-token"); err == nil {
-			t.Fatal("failed enrollment reported success")
-		}
-		after, err := db.GetUserByName("original")
-		if err != nil || *after != *before {
-			t.Fatalf("original identity changed: %v, %v", after, err)
-		}
-		if _, err := db.GetUserByName("renamed"); !errors.Is(err, sql.ErrNoRows) {
-			t.Fatalf("partial enrollment: %v", err)
-		}
-		if _, err := db.conn.Exec("DROP TRIGGER fail"); err != nil {
-			t.Fatal(err)
+		if err := db.EnrollUser(request, "new-token"); err == nil {
+			t.Fatal("ordinary enrollment rebound an identity")
 		}
 	}
-	if err := db.EnrollUser(next, "new-token"); err != nil {
+	request := entity.PendingUser{Name: original.Name, Addr: "second", SignPublic: "new-key"}
+	if err := db.ReplaceEnrollment(request, "replacement", *before); err != nil {
 		t.Fatal(err)
 	}
-	next.Addr = "second"
-	next.SignPublic = ""
-	if err := db.EnrollUser(next, "again"); err != nil {
+	if err := db.ReplaceEnrollment(original, "stale", *before); err == nil {
+		t.Fatal("stale replacement succeeded")
+	}
+	after, err := db.GetUserByName(original.Name)
+	if err != nil || after.Id != before.Id || after.SignPublic != request.SignPublic || after.Token != "replacement" || after.Addr != "second" {
+		t.Fatalf("replacement lost identity or credentials: %v", err)
+	}
+	if _, err := db.CreateUser("other", "third"); err != nil {
 		t.Fatal(err)
 	}
-	got, err := db.GetUserByName("renamed")
-	if err != nil || got.Id != before.Id || got.Addr != "second" || got.SignPublic != "new-key" || got.Token != "again" {
-		t.Fatalf("rebind: %+v %v", got, err)
+	request.Addr = "third"
+	if err := db.ReplaceEnrollment(request, "conflict", *after); err == nil {
+		t.Fatal("replaced another device by address")
+	}
+	got, err := db.GetUserByName(original.Name)
+	if err != nil || *got != *after {
+		t.Fatal("failed replacement changed the existing device")
 	}
 }

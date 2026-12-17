@@ -3,6 +3,7 @@
  * @brief Service, foreground daemon, command-line and maintenance entry points.
  */
 
+#include "certificate_pin.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -110,6 +111,8 @@ static void print_usage(const char* prog) {
     printf("Usage: %s <command>\n", prog);
     printf("       %s -d <server-ip>\n", prog);
     printf("\nLocal Commands:\n");
+    printf("  verify-server <sha256> - Verify the configured server against its independently obtained fingerprint\n");
+    printf("  device-fingerprint - Show the registered device key SHA-256 fingerprint\n");
     printf("  status        - Get daemon status\n");
     printf("  whitelist     - Get current whitelist\n");
     printf("  reload        - Reload whitelist from file\n");
@@ -132,10 +135,25 @@ static void print_usage(const char* prog) {
  */
 static int run_command(int argc, char** argv) {
     std::string command;
+    client::Reply inspection;
+    char verified[65] = {};
     std::vector<std::string_view> args;
     std::string data;
     std::string_view name(argv[1]);
-    if (name == "status") command = "GET_STATUS";
+    if (name == "verify-server" && argc == 3) {
+        if (bb_normalize_fingerprint(argv[2], verified) != 0) {
+            fprintf(stderr, "Expected the server certificate SHA-256 fingerprint.\n");
+            return 1;
+        }
+        inspection = client::SendBackendCommand("INSPECT_SERVER_CERTIFICATE", {});
+        if (!inspection.ok || inspection.values.size() != 4 || inspection.values[3] != verified) {
+            fprintf(stderr, "Could not verify the configured server against the supplied fingerprint.\n");
+            return 1;
+        }
+        command = "UPDATE_SERVER_FINGERPRINT";
+        args = {inspection.values[0], inspection.values[1], inspection.values[2], verified};
+    } else if (name == "status") command = "GET_STATUS";
+    else if (name == "device-fingerprint" && argc == 2) command = "GET_DEVICE_KEY_FINGERPRINT";
     else if (name == "whitelist") command = "GET_WHITELIST";
     else if (name == "reload") command = "RELOAD_WHITELIST";
     else if (name == "connect") command = "CONNECT";
@@ -184,6 +202,11 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    if (argc == 3 && strcmp(argv[1], "--offline-filtering") == 0) {
+        if (strcmp(argv[2], "pause") && strcmp(argv[2], "enforce")) return 1;
+        if (PrepareClientSecretPermissions() != 0) return 1;
+        return ini_set_string("filtration", "auto_disable", strcmp(argv[2], "pause") == 0 ? "1" : "0") != 0;
+    }
     bool daemon_mode = argc == 1 || strcmp(argv[1], "-d") == 0;
     bool secure_storage = argc == 2 && strcmp(argv[1], "--secure-storage") == 0;
     if (!daemon_mode && !secure_storage) return run_command(argc, argv);

@@ -10,6 +10,7 @@ type QueryHandler interface {
 
 type CommandHandler interface {
 	EnrollUser(user entity.PendingUser, token string) error
+	ReplaceEnrollment(user entity.PendingUser, token string, previous entity.User) error
 	CreateUser(name, addr string) (string, error)
 	ChangeUserAddr(username string, newAddr string) error
 	ChangeUserName(username string, newUsername string) error
