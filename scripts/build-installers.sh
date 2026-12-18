@@ -52,6 +52,7 @@ for frontend in client-frontend server-frontend; do
     done
 done
 python3 "$SCRIPT_DIR/update_bundle.py" "$BUILD_CONFIGURATION" "$PAYLOAD_DIR"
+cp "$REPO_ROOT/installer/client-components.json" "$PAYLOAD_DIR/client-components.json"
 if [[ "$BUILD_CONFIGURATION" == Release ]]; then
     python3 "$SCRIPT_DIR/release.py" verify-frontends "$PAYLOAD_DIR"
     release_destination="$(realpath -m "$INSTALLER_OUTPUT_DIR")"

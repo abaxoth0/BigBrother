@@ -13,6 +13,7 @@ namespace frontend
         public MainWindow()
         {
             InitializeComponent();
+            RefreshManagedUpdates();
             LogSelectionCopy.Enable<LogEntry>(LogsListBox, LogEntryFormatter.Format);
 
             if (DataContext is MainViewModel vm)
@@ -29,6 +30,38 @@ namespace frontend
             }
 
             _ = InitializeAsync();
+        }
+
+        private void RefreshManagedUpdates()
+        {
+            ManagedFolder.Text = ManagedUpdates.Folder ?? "";
+            ManagedStatus.Text = ManagedUpdates.Folder == null ? "Отключено" : "Включено. " + ManagedUpdates.Status;
+            if (DriverUpdate.Pending) ManagedStatus.Text += " " + ClientUpdates.RestartMessage;
+        }
+
+        private void EnableManagedUpdates(object sender, RoutedEventArgs args)
+        {
+            try
+            {
+                var folder = PublicationFolder.Validate(ManagedFolder.Text.Trim());
+                if (System.Windows.MessageBox.Show(this,
+                    $"Устанавливать подписанные обновления из {folder} без подтверждения администратора?",
+                    "Автоматическая установка", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)
+                    != MessageBoxResult.Yes) return;
+                ManagedUpdates.Configure(folder);
+                RefreshManagedUpdates();
+            }
+            catch (Exception ex) { ManagedStatus.Text = ex.Message; }
+        }
+
+        private void DisableManagedUpdates(object sender, RoutedEventArgs args)
+        {
+            try
+            {
+                ManagedUpdates.Configure(null);
+                RefreshManagedUpdates();
+            }
+            catch (Exception ex) { ManagedStatus.Text = ex.Message; }
         }
 
         private async System.Threading.Tasks.Task InitializeAsync()

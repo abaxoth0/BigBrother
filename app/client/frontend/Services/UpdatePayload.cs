@@ -28,6 +28,30 @@ internal sealed class UpdatePayload
         this.files = files;
     }
 
+    internal UpdatePlan Plan => UpdatePlan.Read(root, files);
+    internal IEnumerable<string> NamesInPackage => files.Keys;
+
+    internal static Dictionary<string, string> InstalledFiles(string destination)
+    {
+        var path = UpdateSnapshot.SafePath(destination, InventoryName);
+        return File.Exists(path) ? ReadInventory(path) : LegacyFiles.ToDictionary(name => name, _ => "", Names);
+    }
+
+    internal static string[] Executables(IEnumerable<string> previous, IEnumerable<string> incoming) =>
+        previous.Union(incoming, Names)
+            .Where(path => path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)).ToArray();
+
+    internal const string Driver = "WinDivert64.sys";
+
+    internal string? ReplacementDriver(UpdateSnapshot snapshot)
+    {
+        var old = snapshot.Files.SingleOrDefault(f => Names.Equals(f.Name, Driver));
+        if (old == null) return null;
+        if (!files.TryGetValue(Driver, out var hash))
+            throw new IOException("The update cannot retire the active WinDivert driver.");
+        return Names.Equals(old.Hash, hash) ? null : hash;
+    }
+
     private static readonly HashSet<string> ReservedRoots = new(Names) {
         "config", "data", "logs", "config.ini", "client_sigkey.key", "whitelist.txt",
         "backup", "temp", "runner", "payload", "transaction.json", "transaction.json.new",
@@ -140,13 +164,12 @@ internal sealed class UpdatePayload
     }
 
     internal void Install(string destination, UpdateSnapshot snapshot, Func<string, FileStream>? createFile = null,
-        Action<string, UpdateFile?>? prepare = null)
+        Action<string, UpdateFile?>? prepare = null, string? deferredDriver = null)
     {
         ValidateDestination(destination);
         var previous = snapshot.Files.Where(file => !file.Directory).ToDictionary(
             file => file.Name.Replace(Path.DirectorySeparatorChar, '/'), Names);
-        var inventory = UpdateSnapshot.SafePath(destination, InventoryName);
-        var owned = File.Exists(inventory) ? ReadInventory(inventory) : LegacyFiles.ToDictionary(name => name, _ => "", Names);
+        var owned = InstalledFiles(destination);
         foreach (string name in files.Keys)
             if (previous.ContainsKey(name) && !owned.ContainsKey(name))
                 throw new IOException("An existing unmanaged file occupies the update destination: " + name);
@@ -163,7 +186,8 @@ internal sealed class UpdatePayload
         {
             previous.TryGetValue(name, out var old);
             if (old != null && files.TryGetValue(name, out var hash) && Names.Equals(old.Hash, hash)) continue;
-            UpdateSnapshot.Replace(UpdateSnapshot.SafePath(root, name), UpdateSnapshot.SafePath(destination, name), createFile,
+            UpdateSnapshot.Replace(UpdateSnapshot.SafePath(root, name),
+                deferredDriver != null && Names.Equals(name, Driver) ? deferredDriver : UpdateSnapshot.SafePath(destination, name), createFile,
                 path => prepare?.Invoke(path, old));
         }
     }

@@ -280,6 +280,8 @@ begin
     else if GetIniString('BigBrother Web Proxy', 'running', '', StateFile) = '1' then
       StartAndWait('BigBrother Web Proxy');
     if WizardIsTaskSelected('startclientservice') then StartAndWait('{#ServiceName}');
+    if DirExists(ExpandConstant('{app}\Components')) then
+      RunRequired(ExpandConstant('{app}\GUI\BigBrother Client.exe'), '--install-components', 'Cannot register client components.');
 #else
     InstallService('{#ServiceName}', ExpandConstant('{app}\{#ServiceExe}'), 'serviceautomatic',
       'Manages whitelists, clients, and serves discovery.');
@@ -331,6 +333,12 @@ var
 begin
   if CurUninstallStep = usUninstall then
   begin
+#if Product == "Client"
+    if RegKeyExists(HKLM64, 'Software\BigBrother\Updates\Managed') then
+      RunRequired(ExpandConstant('{app}\GUI\BigBrother Client.exe'), '--disable-managed-updates', 'Cannot unregister automatic updates.');
+    if DirExists(ExpandConstant('{app}\Components')) then
+      RunRequired(ExpandConstant('{app}\GUI\BigBrother Client.exe'), '--remove-components', 'Cannot remove client components.');
+#endif
     StopService('{#ServiceName}', True);
 #if Product == "Client"
     StopService('BigBrother Web Proxy', False);

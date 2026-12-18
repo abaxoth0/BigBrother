@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Administrators can opt in to automatic signed client updates from an approved network folder. The server warns that publication can trigger unattended installation.
+- Client updates manage companion services, close inventory-owned applications, migrate INI settings and queue changed WinDivert drivers for verification after restart.
+
 - A reversible [Windows administration script](docs/BROWSER-NAME-POLICY.md) can disable ECH for Chrome, Edge and Firefox. It can also disable browser DNS over HTTPS on those browsers and Yandex Browser for organizations.
 - The [Windows 10 browser tests](docs/qualification/direct-web-firewall.md) compare firewall decisions with independent DNS and web server logs. All 22 shared-IP cases passed across Edge, Chrome, Firefox, Opera, Yandex and standalone curl. Separate tests verify genuine ECH negotiation before and after browser management.
 

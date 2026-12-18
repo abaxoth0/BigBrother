@@ -3,7 +3,7 @@ using System.Text.Json;
 
 if (args is ["--verify-payload", var payload, var version])
 {
-    UpdatePayload.Read(payload, version);
+    _ = UpdatePayload.Read(payload, version).Plan;
     Console.WriteLine("PASS: extracted package matches its owned file inventory.");
     return;
 }
@@ -28,6 +28,7 @@ Directory.CreateDirectory(root);
 try
 {
     ReleaseKeyTests.Run(root);
+    UpdatePlanTests.Run(root);
     UpdatePayloadTests.Run(Path.Combine(root, "payload-tests"));
     var install = Path.Combine(root, "installed");
     var backup = Path.Combine(root, "backup");

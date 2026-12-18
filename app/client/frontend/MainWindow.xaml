@@ -500,6 +500,19 @@
                             <ProgressBar IsIndeterminate="True" Height="6" Margin="0,0,0,12"
                                          Visibility="{Binding Busy, Converter={StaticResource BoolToVisibility}}"/>
                             <TextBlock Text="{Binding Status}" TextWrapping="Wrap" Margin="0,0,0,18"/>
+                            <GroupBox Header="⚠ Опасно — автоматическая установка" Margin="0,0,0,18">
+                                <StackPanel Margin="10">
+                                    <TextBlock Text="Клиент проверяет подписанные обновления каждые 30 минут и после запуска Windows. Установка без запроса закроет приложения BigBrother и временно остановит службы. Компьютеру нужен доступ на чтение к указанной папке."
+                                               TextWrapping="Wrap"/>
+                                    <TextBlock Text="Общая папка с файлами .bbupdate (\\сервер\папка)" Margin="0,8,0,4"/>
+                                    <TextBox x:Name="ManagedFolder"/>
+                                    <WrapPanel Margin="0,8,0,6">
+                                        <Button Content="Включить" Click="EnableManagedUpdates" Margin="0,0,10,0"/>
+                                        <Button Content="Отключить" Click="DisableManagedUpdates"/>
+                                    </WrapPanel>
+                                    <TextBlock x:Name="ManagedStatus" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </GroupBox>
                             <TextBlock Text="{Binding NotesTitle}" FontSize="{DynamicResource FontSize17}" FontWeight="SemiBold" Margin="0,0,0,8"/>
                             <TextBlock Text="{Binding NotesHint}" TextWrapping="Wrap" Foreground="{StaticResource TextDim}"/>
                             <ItemsControl ItemsSource="{Binding Sections}">

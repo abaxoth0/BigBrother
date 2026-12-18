@@ -17,6 +17,11 @@ public sealed class UpdateTransaction
     public bool WasRunning { get; set; }
     public bool FirewallWasRunning { get; set; }
     public bool WebProxyWasRunning { get; set; }
+    public ServiceChanges? Companions { get; set; }
+    public string[]? Executables { get; set; }
+    public string? DriverHash { get; set; }
+    public string? SourceVersion { get; set; }
+    public bool Managed { get; set; }
     public int ParentPid { get; set; }
     public ClientUpdate Update { get; set; } = null!;
     public UpdateSnapshot? Snapshot { get; set; }
@@ -129,7 +134,7 @@ public static class ClientUpdates
         }
     }
 
-    private static string InstallDirectory => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."));
+    internal static string InstallDirectory => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."));
     public static string InstalledVersion => BuildVersion.Current;
 
     public static async Task<ClientUpdate?> CheckAsync(IpcService ipc)
@@ -152,7 +157,9 @@ public static class ClientUpdates
 
     private static string Journal(string work) => Path.Combine(work, "transaction.json");
 
-    public static string? PendingRecovery()
+    public static string? PendingRecovery() => PendingRecovery(false);
+
+    private static string? PendingRecovery(bool preparing)
     {
         RequireAdmin();
         PrivateDirectory(Root);
@@ -175,14 +182,19 @@ public static class ClientUpdates
             if (ClientStartup.SupersededBySetup(Path.GetFileName(directory), contents, completed)) continue;
             using var stream = new MemoryStream(contents);
             var transaction = JsonSerializer.Deserialize<UpdateTransaction>(stream);
-            if (transaction?.Phase is ("backing-up" or "applying" or "restoring" or "legacy-backup" or "legacy-setup") &&
+            if (transaction?.Phase == "awaiting-reboot" && DriverUpdate.Waiting(directory))
+            {
+                if (preparing) throw new IOException(RestartMessage);
+                continue;
+            }
+            if (transaction?.Phase is ("backing-up" or "applying" or "restoring" or "awaiting-reboot" or "legacy-backup" or "legacy-setup") &&
                 string.Equals(Path.TrimEndingDirectorySeparator(transaction.Install), install, StringComparison.OrdinalIgnoreCase))
                 return directory;
         }
         return null;
     }
 
-    public static async Task<string> PrepareAsync(IpcService ipc, ClientUpdate approved, Action<string> progress, Func<string, Task> authenticate)
+    public static async Task<string> PrepareAsync(IpcService ipc, ClientUpdate approved, Action<string> progress, Func<string, Task> authenticate, bool managed = false)
     {
         RequireAdmin();
         RequireLocal(InstallDirectory);
@@ -191,7 +203,8 @@ public static class ClientUpdates
         if (update == null || !approved.SamePackage(update))
             throw new IOException("Обновление на сервере изменилось. Проверьте обновления ещё раз.");
         if (!update.IsNewerThan(InstalledVersion)) throw new IOException("Установлена актуальная версия.");
-        if (PendingRecovery() != null) throw new IOException("Сначала необходимо восстановить прерванное обновление. Перезапустите клиент.");
+        if (managed) ManagedUpdates.RequireApprovedLocation(update);
+        if (PendingRecovery(true) != null) throw new IOException("Сначала необходимо восстановить прерванное обновление. Перезапустите клиент.");
         PrivateDirectory(Root);
         var work = Path.Combine(Root, Guid.NewGuid().ToString("N"));
         PrivateDirectory(work);
@@ -228,7 +241,8 @@ public static class ClientUpdates
                 PrivateFile(Path.Combine(runner, Path.GetFileName(file)));
             }
             UpdateSnapshot.WriteJson(Journal(work), new UpdateTransaction {
-                Install = InstallDirectory, Update = update, ParentPid = Environment.ProcessId
+                Install = InstallDirectory, Update = update, ParentPid = Environment.ProcessId,
+                SourceVersion = InstalledVersion, Managed = managed
             }, CreatePrivateFile);
             return work;
         }
@@ -239,7 +253,9 @@ public static class ClientUpdates
         }
     }
 
-    public static void Launch(string work)
+    public static void Launch(string work) => Launch(work, false);
+
+    internal static void Launch(string work, bool managed)
     {
         RequireAdmin();
         RequireLocal(work);
@@ -247,7 +263,7 @@ public static class ClientUpdates
         RequireLocal(executable);
         AssertPrivate(executable, false);
         _ = Process.Start(new ProcessStartInfo(executable) {
-            UseShellExecute = true, Verb = "runas", Arguments = $"--apply-update \"{work}\"", WorkingDirectory = work
+            UseShellExecute = !managed, Verb = managed ? "" : "runas", Arguments = $"--{(managed ? "apply-managed-update" : "apply-update")} \"{work}\"", WorkingDirectory = work
         }) ?? throw new IOException("Could not start the elevated updater.");
     }
 
@@ -270,9 +286,15 @@ public static class ClientUpdates
         if (running) { service.Start(); WaitForService(service, ServiceControllerStatus.Running); }
     }
 
-    private static void CloseInstalledProcesses(string install)
+    internal const string RestartMessage = "Для завершения замены драйвера перезагрузите компьютер.";
+
+    private static void CloseInstalledProcesses(UpdateTransaction transaction)
     {
-        foreach (var name in new[] { "BigBrother Client", "BigBrother Client Daemon", "BigBrother Firewall", "BigBrother Notifications" })
+        var executables = transaction.Executables ?? UpdatePayload.Executables(
+            UpdatePayload.InstalledFiles(transaction.Install).Keys, []);
+        var paths = executables.Select(name => UpdateSnapshot.SafePath(transaction.Install, name))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in paths.Select(Path.GetFileNameWithoutExtension).Distinct(StringComparer.OrdinalIgnoreCase))
         foreach (var process in Process.GetProcessesByName(name))
         {
             using (process)
@@ -280,15 +302,20 @@ public static class ClientUpdates
                 if (process.Id == Environment.ProcessId) continue;
                 try
                 {
-                    var path = process.MainModule?.FileName;
-                    if (path == null || !Path.GetFullPath(path).StartsWith(install.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) continue;
+                    string? path;
+                    try { path = process.MainModule?.FileName; }
+                    catch (System.ComponentModel.Win32Exception) { continue; }
+                    if (path == null || !paths.Contains(Path.GetFullPath(path))) continue;
                     process.CloseMainWindow();
-                    if (!process.WaitForExit(30000)) throw new IOException("An installed client process is still running.");
+                    if (!process.WaitForExit(30000)) throw new IOException($"Close {name} before updating.");
                 }
                 catch (InvalidOperationException) { }
             }
         }
     }
+
+    internal static bool NeedsRestart(string work) => DriverUpdate.Waiting(work) &&
+        JsonSerializer.Deserialize<UpdateTransaction>(File.ReadAllBytes(Journal(work)))?.Phase == "awaiting-reboot";
 
     public static async Task ApplyAsync(string work, Action<string> progress)
     {
@@ -329,6 +356,7 @@ public static class ClientUpdates
         if (transaction.Phase == "downloaded" && !System.IO.File.Exists(Path.Combine(transaction.Install, "BigBrother Firewall.exe")))
             throw new IOException("The client installation is missing.");
         var backup = Path.Combine(work, "backup");
+        var companions = new CompanionManager(transaction.Install);
         using var service = new ServiceController("BigBrother Client");
         using var firewall = new ServiceController("BigBrother Firewall");
         using var proxyKey = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\BigBrother Web Proxy");
@@ -390,21 +418,46 @@ public static class ClientUpdates
             if (webProxy != null) StopService(webProxy);
             StopService(service);
             StopService(firewall);
-            CloseInstalledProcesses(transaction.Install);
+            transaction.Companions?.Stop(companions, true);
+            CloseInstalledProcesses(transaction);
             transaction.Snapshot.Restore(transaction.Install, backup, RestoreSecurity, CreatePrivateFile);
             await RestoreServices();
+            transaction.Companions?.Reconcile(companions, true);
             transaction.Phase = "restored";
             Save();
+        }
+        if (transaction.Phase == "awaiting-reboot")
+        {
+            if (DriverUpdate.Waiting(work)) return;
+            var driver = UpdateSnapshot.SafePath(transaction.Install, UpdatePayload.Driver);
+            if (!File.Exists(driver) || UpdateSnapshot.Hash(driver) != transaction.DriverHash)
+            {
+                await Restore();
+                throw new IOException("Windows did not replace the driver. The previous installation was restored.");
+            }
+            await RestoreServices();
+            transaction.Companions?.Reconcile(companions, false);
+            transaction.Phase = "complete";
+            Save();
+            return;
         }
         if (transaction.Phase == "backing-up")
         {
             await RestoreServices();
+            transaction.Companions?.Reconcile(companions, true);
             transaction.Phase = "restored";
             Save();
             return;
         }
         if (transaction.Phase is "applying" or "restoring") { await Restore(); return; }
         if (transaction.Phase != "downloaded") throw new IOException("This update transaction has already finished.");
+        if (DriverUpdate.Pending) throw new IOException(RestartMessage);
+        var versionFile = UpdateSnapshot.SafePath(transaction.Install, "client-version.txt");
+        var sourceVersion = File.ReadAllText(versionFile).Trim();
+        if (transaction.Managed) ManagedUpdates.RequireApprovedLocation(transaction.Update);
+        if ((transaction.SourceVersion != null && sourceVersion != transaction.SourceVersion) ||
+            !transaction.Update.IsNewerThan(sourceVersion))
+            throw new IOException("The installation changed after this update was prepared.");
         var package = Path.Combine(work, "package.exe");
         RequireLocal(package);
         VerifyRelease(transaction.Update, transaction.Install);
@@ -440,6 +493,10 @@ public static class ClientUpdates
             else PrivateFile(path);
         });
         updatePayload.ValidateDestination(transaction.Install);
+        var installed = UpdatePayload.InstalledFiles(transaction.Install);
+        var plan = updatePayload.Plan;
+        transaction.Companions = ServiceChanges.Capture(companions, UpdatePlan.Read(transaction.Install, installed), plan);
+        transaction.Executables = UpdatePayload.Executables(installed.Keys, updatePayload.NamesInPackage);
         if (transaction.ParentPid != 0)
         {
             try
@@ -462,12 +519,16 @@ public static class ClientUpdates
             if (webProxy != null) StopService(webProxy);
             StopService(service);
             StopService(firewall);
-            CloseInstalledProcesses(transaction.Install);
+            transaction.Companions.Stop(companions, false);
+            CloseInstalledProcesses(transaction);
             PrivateDirectory(backup);
             transaction.Snapshot = UpdateSnapshot.Capture(transaction.Install, backup, ReadSecurity, PrivateDirectory, CreatePrivateFile);
             transaction.Snapshot.Verify(transaction.Install, backup);
             updatePayload.ValidateDestination(transaction.Install);
             updatePayload.RecordAddedPaths(transaction.Snapshot);
+            transaction.DriverHash = updatePayload.ReplacementDriver(transaction.Snapshot);
+            var staged = transaction.DriverHash == null ? null : DriverUpdate.StagedPath(transaction.Install, work);
+            if (staged != null && File.Exists(staged)) throw new IOException("Driver staging path already exists.");
             transaction.Phase = "applying";
             Save();
             progress("Установка обновления…");
@@ -480,24 +541,45 @@ public static class ClientUpdates
                     security.SetSecurityDescriptorSddlForm("O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;BU)");
                     new FileInfo(path).SetAccessControl(security);
                 }
+            }, staged);
+            plan.Migrate(transaction.Install, sourceVersion, transaction.Update.Version, (path, text) =>
+            {
+                var previous = ReadSecurity(path, false);
+                var input = Path.Combine(work, "config.new");
+                using (var stream = CreatePrivateFile(input))
+                {
+                    stream.Write(System.Text.Encoding.Latin1.GetBytes(text));
+                    stream.Flush(true);
+                }
+                UpdateSnapshot.Replace(input, path, CreatePrivateFile, tmp => RestoreSecurity(tmp, false, previous));
+                File.Delete(input);
             });
             progress("Проверка запуска…");
             service.Start();
             WaitForService(service, ServiceControllerStatus.Running);
             if (!transaction.WasRunning) await WaitForBackend();
             await RestoreServices(justStarted: true);
+            transaction.Companions.Reconcile(companions, false);
+            if (transaction.DriverHash != null)
+            {
+                transaction.Phase = "awaiting-reboot";
+                Save();
+                DriverUpdate.Schedule(transaction.Install, work, transaction.DriverHash);
+                return;
+            }
             transaction.Phase = "complete";
             Save();
         }
         catch (Exception failure)
         {
-            if (transaction.Phase is "applying" or "restoring" or "complete")
+            if (transaction.Phase is "applying" or "restoring" or "complete" or "awaiting-reboot")
             {
                 try { await Restore(); }
                 catch (Exception restoreFailure) { throw new IOException($"Update failed: {failure.Message}\nRecovery remains pending: {restoreFailure.Message}\nBackup: {backup}"); }
                 throw new IOException("Update failed; the previous installation was restored.\n" + failure.Message);
             }
             await RestoreServices();
+            transaction.Companions?.Reconcile(companions, true);
             transaction.Phase = "restored";
             Save();
             throw;

@@ -79,6 +79,8 @@
                                 <Button Content="Убрать обновление" Command="{Binding ClearClientUpdateCommand}" Margin="0,0,8,0"/>
                                 <Button Content="Опубликовать" Command="{Binding PublishClientUpdateCommand}" Style="{StaticResource PrimaryButton}"/>
                             </StackPanel>
+                            <TextBlock Text="⚠ Опасно — клиенты с включённой автоматической установкой обновятся без дополнительного подтверждения. Обеспечьте учётным записям компьютеров доступ на чтение к общей папке."
+                                       TextWrapping="Wrap" Margin="0,8,0,0"/>
                             <TextBlock Text="{Binding ClientUpdateStatus}" TextWrapping="Wrap" Margin="0,8,0,0"/>
                         </StackPanel>
                     </GroupBox>

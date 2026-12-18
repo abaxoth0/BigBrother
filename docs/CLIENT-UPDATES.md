@@ -1,6 +1,6 @@
 # Client updates from a shared directory
 
-The client frontend submits approved metadata to INSTALL_CLIENT_UPDATE. The
+For a manual installation the client frontend submits approved metadata to INSTALL_CLIENT_UPDATE. The
 backend launches a preparation worker in that user's session. The worker gets
 its approval through GET_APPROVED_UPDATE and rechecks the server publication
 before downloading. It exits if its original backend stops. The separately
@@ -115,6 +115,40 @@ error 1219 indicates a conflicting account connection that must be resolved by
 the administrator. Network reachability and share/file permissions still apply;
 offline shares and missing files are reported without authentication loops.
 
+## Automatic installation (opt-in from 3.0.5)
+
+The first upgrade to 3.0.5 uses the usual update flow. An older updater only copies the new files. Deploy 3.0.5 before introducing service or configuration changes in later releases. Clients that skip this prerequisite need an intermediate release.
+
+In the installed client's **Обновления** tab, approve the UNC **directory** that contains the published bundles and click **Включить**. An administrator can also use existing device management to invoke the installed application once per PC with these arguments.
+
+```text
+"BigBrother Client.exe" --enable-managed-updates "\\fileserver\updates"
+"BigBrother Client.exe" --disable-managed-updates
+```
+
+Use a protected installation under Program Files. Grant the machine accounts read access at both the SMB and NTFS layers. A mapped drive or a user's saved password cannot be used by the scheduled task. Workgroup PCs without machine access can continue using interactive installation. Publish the usual single file on the server. Every opted-in PC with access to that directory can install that release without further confirmation. Test in a separate directory before publishing to the whole group.
+
+The visible **BigBrother Client Updates** scheduled task runs under SYSTEM every 30 minutes and two minutes after boot. It contacts the existing local backend, verifies the installed release key and only reads an exact `BB-<24 lowercase hex digits>\BigBrother-<version>-Client-Update.exe` path under the approved directory. No credentials or commands are taken from the update plan. A stopped backend or inaccessible share delays installation. The client records its latest automatic status under the Updates tab. Once an installation attempt starts, the task will not repeatedly apply the same failed package. After investigating, retry manually or re-enable automation. Disable automatic installation before uninstalling with an older uninstaller.
+
+## Component changes
+
+Both Setup and update package `installer/client-components.json` with the client. Keep `format` at 1. Declare each new binary in `installer/client-payload-files.iss` and stage it in the build payload. For example, an optional companion named `Reports` uses `Components/Reports.exe`, service name `BigBrother Component Reports`, a dedicated process and the LocalService account. The EXE must implement that Windows service. Example for a future release:
+
+```json
+{
+  "format": 1,
+  "services": ["Reports"],
+  "migrations": [
+    {"version": "3.1.0", "operation": "rename", "section": "reports", "key": "days", "target": "retention_days"},
+    {"version": "3.1.0", "operation": "default", "section": "reports", "key": "retention_days", "value": "7"}
+  ]
+}
+```
+
+Removing a companion from the plan retires its service. Remove its EXE from the file inventory as well to retire the file. The updater verifies ownership before changing services. It rejects conflicting names, modified service binaries and unexpected registrations. It restores recorded companion registrations and running states during rollback. Core client, firewall and optional proxy retain their own startup rules. The updater requests graceful closure for EXEs from both inventories by full path. Background applications should exit when their supervising service stops. A process that refuses to exit blocks replacement.
+
+Keep migrations in increasing release order, including earlier steps needed for skipped versions. The updater applies operations newer than the installed release through the incoming version once during installation. In `config/config.ini`, use `set` to assign, `default` to add missing values, `rename` with `target` or `remove`. Names are restricted to simple identifiers and new values to printable ASCII. Ambiguous sections, conflicting renames, unsupported operations and edits to protected keys fail the update. This is a data format without script execution. Other formats and new transformations require reviewed application code. The journal covers the original configuration.
+
 ## Installation and recovery
 
 Open the client's **Обновления** tab and click **Проверить обновления**. This
@@ -122,12 +156,11 @@ loads metadata and release notes without copying or executing the shared package
 The tab shows installed/available versions and the selected changelog sections.
 Click **Установить обновление** to copy and install the reviewed package. The
 client rechecks its version, hash, size and location before copying; if the server
-changed the package, check again to review the current release. Background update
-polling, automatic installation and backend update announcements are disabled.
+changed the package, check again to review the current release. Automatic installation is off by default.
 Recovery of an already interrupted installation runs before the normal frontend
 opens and does not require a running backend, so a damaged backend cannot prevent rollback.
 
-The update runs with required administrator rights and an explicit `runas`
+A manual update runs with required administrator rights and an explicit `runas`
 launch. Windows may reuse elevation when the launching GUI is already elevated.
 No SYSTEM service launches an installer to bypass user elevation.
 
@@ -213,8 +246,7 @@ RPC tests also cover publication permissions, authentication, invalid metadata,
 write failure and withdrawal. The installer can be compiled and extraction tested
 under Wine. Real Windows validation is still needed for UAC, DACL enforcement,
 mapped drives, locked files, service restart/rollback, interruption and WinDivert
-driver replacement. An in-use driver that cannot be replaced causes rollback;
-the updater never schedules untracked replacements for reboot.
+driver replacement. A changed WinDivert64.sys is staged on the installation volume. After service checks, the updater records `awaiting-reboot` and queues the replacement with Windows. It never forces a restart. The next launch or scheduled check after a full restart compares the installed driver against the expected SHA-256 and checks services before completing the journal. A failed rename triggers restoration. Until then, do not remove the staged file or run Setup. Driver packages still need native Windows testing with the actual driver loaded.
 
 ## Package file inventory
 

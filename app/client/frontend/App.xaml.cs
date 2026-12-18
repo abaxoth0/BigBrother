@@ -10,10 +10,41 @@ public partial class App : System.Windows.Application
 
     protected override async void OnStartup(StartupEventArgs e)
     {
+        if (e.Args is ["--managed-update"] or ["--apply-managed-update", _])
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            int result = await Task.Run(() => ManagedUpdates.RunAsync(e.Args.Length == 2 ? e.Args[1] : null));
+            Shutdown(result);
+            return;
+        }
+
         if (!ElevationHelper.IsAdmin())
         {
             ElevationHelper.TryElevate();
             Shutdown(1);
+            return;
+        }
+
+        if (e.Args is ["--install-components"] or ["--remove-components"] or
+            ["--enable-managed-updates", _] or ["--disable-managed-updates"])
+        {
+            try
+            {
+                switch (e.Args[0])
+                {
+                    case "--enable-managed-updates": ManagedUpdates.Configure(e.Args[1]); break;
+                    case "--disable-managed-updates": ManagedUpdates.Configure(null); break;
+                    default:
+                        new CompanionManager(ClientUpdates.InstallDirectory).Setup(e.Args[0] == "--remove-components");
+                        break;
+                }
+                Shutdown(0);
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(error.Message);
+                Shutdown(1);
+            }
             return;
         }
 
@@ -67,7 +98,7 @@ public partial class App : System.Windows.Application
         try
         {
             await Task.Run(() => ClientUpdates.ApplyAsync(work, progress.Report));
-            progress.Finish("Обновление завершено. Клиент можно открыть снова.");
+            progress.Finish(ClientUpdates.NeedsRestart(work) ? ClientUpdates.RestartMessage : "Обновление завершено. Клиент можно открыть снова.");
         }
         catch (Exception ex)
         {
