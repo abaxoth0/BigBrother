@@ -133,3 +133,27 @@ func TestSinglePublicationRoutesAndSetupGuard(t *testing.T) {
 		}
 	}
 }
+
+func TestBundleSourceOnlyBelongsToAdminPublication(t *testing.T) {
+	p := releasePublication("3.0.4")
+	p.BundleSource = `\\school\updates\release.bbupdate`
+	for _, pkg := range []*Package{&p.Package, p.LegacyBridge, p.LegacySetup, p.InventoryBridge} {
+		pkg.Location = `\\school\updates\BB-0123456789abcdef01234567\` + pkg.File
+	}
+	data, _ := json.Marshal(p)
+	got, err := ParsePublication(string(data))
+	if err != nil || got.BundleSource != p.BundleSource {
+		t.Fatalf("missing bundle source: %v", err)
+	}
+	client, _ := json.Marshal(got.Select("GET_CLIENT_UPDATE_V2", true))
+	if strings.Contains(string(client), "bundle_source") || !strings.Contains(string(client), p.File) {
+		t.Fatal("client should receive the selected executable only")
+	}
+	for _, source := range []string{`\\other\updates\release.bbupdate`, `\\school\updates\..\file.bbupdate`, `C:\local.bbupdate`, `\\school\updates\file.exe`, "\\\\school\n.bbupdate", `\\?\C:\file.bbupdate`} {
+		p.BundleSource = source
+		data, _ := json.Marshal(p)
+		if _, err := ParsePublication(string(data)); err == nil {
+			t.Errorf("accepted invalid source %q", source)
+		}
+	}
+}

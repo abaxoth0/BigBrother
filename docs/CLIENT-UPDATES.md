@@ -14,10 +14,9 @@ component path or deliver the change with full Client Setup. Release packaging
 checks the shipped 3.0.1 layout, and the executor checks the local installation
 before stopping the services. A pending rollback retries from its saved journal.
 
-The server publishes a package location; it does not configure a Windows share,
-copy the package, or serve the executable. The source can be a UNC path or a
-mapped drive, for example `Z:\shared\tmp\BigBrother Updater.exe`. The same path
-must resolve on every target client. Clients only execute their verified local
+The server frontend prepares the executable files on an existing shared folder.
+The server service advertises their locations to clients. The source can be a UNC path or a
+mapped drive, for example `Z:\shared\BigBrother-3.0.4-Client-Update.bbupdate`. The UNC path must resolve on every target client. Clients only execute their verified local
 copies. UNC paths, mapped network drives, junctions and symbolic links are
 rejected for the installation and local staging locations.
 
@@ -70,73 +69,34 @@ preserved; common inline Markdown is converted to plain text. The server retains
 these notes when publishing, and the client displays translated section headings.
 Older manifests without notes still work and show that no description was supplied.
 
+## Publish one file
+
+1. Upgrade the server using **Server Setup** from the same release as the client package. For future updates, keep using the same signing identity on the build machine.
+2. Copy only `BigBrother-3.0.4-Client-Update.bbupdate` (or the corresponding newer file) to the shared updates folder. Allow the publisher to create a directory and files there. Give client accounts read access only.
+3. In **Настройки → Обновления → Обновления клиентов**, click **Обзор…**, select the `.bbupdate` file and click **Опубликовать**. Existing signed sets of EXEs, manifests and signatures are available through the legacy file filter.
+
+The build includes the current update, Client Setup, both transition updates, release notes and signatures in one file. The server frontend checks the signed index and every executable, then publishes the four verified executables in a `BB-<hash>` directory beside the selected file. Allow space for both the bundle and the extracted executables. Keep this directory readable while clients use the release. Reusing an intact directory requires only read access. If its contents are damaged, publish the original bundle in a fresh shared directory. A failed import leaves the previous server publication in effect.
+
+The frontend converts mapped drives to UNC paths. For example, a file under `Y:\release` may resolve to `\\fileserver\updates\release`. Even on the file server, use the shared path. The server service stores the publication and checks its signatures without opening the share. Each client receives the reference for its own updater over pinned TLS and downloads only that executable. The administrator can withdraw all routes with **Убрать обновление**. This leaves shared files intact so an administrator can clean up older directories after outstanding downloads finish.
+
 ## Release signatures
 
-Keep the RSA private signing key on a release workstation separate from the publishing server. Provision its public SubjectPublicKeyInfo PEM in the 64-bit machine registry on the server and each updated client. For a new signing identity, generate the key on the release workstation and deliver only the public key to the machines through your trusted administrative channel.
+The installer build creates a private 3072-bit RSA signing key on first use and reuses it on later builds. Only the public key, `release-public.pem`, ships in Client Setup, Server Setup and the client update inventory. No registry editing or additional certificate installation is required for new deployments. The updater checks the signature using its existing installation before executing the package.
 
-```sh
-openssl genpkey -algorithm RSA -aes-256-cbc -pkeyopt rsa_keygen_bits:3072 -out release-private.pem
-openssl pkey -in release-private.pem -pubout -out release-public.pem
-```
+**Build maintainers** should securely back up `${XDG_DATA_HOME:-$HOME/.local/share}/bigbrother/release-signing/private.pem`. It is an unencrypted private file accessible to the build account. Keep it off the share and publishing server. Restore this identity when moving builds to another machine. Debug builds have a separate identity. To reuse a pre-existing release identity, set `BB_RELEASE_KEY` to the path of its private PEM file before running the Release build. The file must be private to the build account. An encrypted key may prompt for its passphrase. Losing the signing identity requires trusted Setup installs to change the publisher on existing machines.
 
-On each target, run 64-bit PowerShell as administrator with your verified public key.
+**Upgrades from previous builds.** Existing administrator overrides at `HKLM\SOFTWARE\BigBrother\Updates\ReleasePublicKey` (64-bit view) retain precedence. Use the matching signing identity. An invalid override blocks verification. A client that already requires a signature but has no trusted key cannot authenticate its first update. Run the new Client Setup over that installation once. Clients predating signature verification can follow the normal upgrade paths above. Republish unsigned releases as signed bundles. Use a higher version than the installed client.
 
-```powershell
-$key = New-Item 'HKLM:\SOFTWARE\BigBrother\Updates' -Force
-New-ItemProperty $key.PSPath -Name ReleasePublicKey -PropertyType String -Value (Get-Content .\release-public.pem -Raw) -Force
-```
+The builder checks both historical packages against the verified archive before signing. The bundle contains a signed `release.json` index and a separate signature for each executable binding its version, name, size and SHA-256. The server frontend verifies the index, all signatures and the file contents. The server backend verifies each executable reference when publishing and when advertising an update. The qualification directory retains its original executables and manifests for compatibility tests and historical archives. Only the `.bbupdate` file needs to be copied for publication.
 
-After verifying the candidate and the hash index for the historical bridges, sign the exact update and setup artifacts on the release workstation. The command writes a detached `.exe.sig` beside each package, leaving the frozen executables and manifests intact.
-
-```sh
-python3 scripts/sign-client-release.py --key release-private.pem /path/to/qualified/BigBrother-*-Client-{Update,Setup}.exe
-```
-
-The signature binds the package version, file name, size and SHA-256. Copy each signature alongside its manifest and package. The server verifies all routes before publication and rechecks stored publications before distribution. The client verifies the publisher with its own configured key before executing an update. Existing unsigned publications require signing and republication. Older client binaries receive the server's verification until they have been upgraded. To rotate the publisher key, use the same trusted administrative channel on both sides, sign the artifacts again and republish.
-
-Copy the following files from the installer output directory to the **same
-shared folder**. Keep the filenames and the companion `.manifest.json` for each
-executable. An administrator can reuse the two transition packages across
-future releases.
-
-- `BigBrother-<target>-Client-Update.exe` and its manifest
-- `BigBrother-<target>-Client-Setup.exe` and its manifest
-- `BigBrother-2.2.1-Client-Update.exe` and its manifest
-- `BigBrother-3.0.1-Client-Update.exe` and its manifest (also the target update for 3.0.1)
-
-The build script stages the transition packages alongside the current release.
-Release builds extract those packages, run the historical validators, test a
-service migration, and compile a package with one extra component. The full
-test matrix and the Windows VM procedure are in the
-[compatibility test guide](../scripts/tests/update-compatibility/README.md).
-Keep the original 2.2.1 and 3.0.1 executables and manifests in the immutable release archive with their SHA-256 index. The checked-in compatibility tests retrieve the pinned validator source from Git. Reuse those exact historical inputs for later releases.
-
-The target update contains the current executables, native DLLs, version marker
-and a package-generated file inventory. An inventory-capable updater requests
-it during extraction and verifies its contents before stopping services. The
-inventory also records which shipped files can be retired on subsequent updates.
-
-In the server frontend,
-open **Настройки → Обновления**, click **Обзор…** under
-**Обновления клиентов**, select the target **Client-Update** EXE, then click
-**Опубликовать**. The path can still be edited when needed. The frontend converts
-mapped drives to UNC paths before publication: `Y:\release\update.exe` becomes,
-for example, `\\fileserver\updates\release\update.exe`. Clients use that UNC
-path directly, regardless of whether they map the share as `Z:`, another letter,
-or do not map it at all. Local disk paths cannot be published; select the file
-through its shared UNC path even when the share is hosted on the server itself.
-The server frontend checks the size and SHA-256 of each artifact before submitting the release. All routes are published or withdrawn together. The server
-service never needs access to the mapped drive. Metadata is saved through the
-administrator frontend pipe and delivered to authenticated clients over pinned
-TLS. Remote clients cannot publish an update. **Убрать обновление** stops
-advertising the package without deleting shared files.
+## Network access
 
 Both frontends run elevated, so a drive mapped in Explorer may be invisible to
 them. The server can resolve active mappings and the current account's saved
 drive mappings without changing UAC policies or remapping drive letters. Saved
 UNC locations also appear in the file picker's shortcuts. Use **Сетевая папка…**
 if the file picker cannot access the share: select a saved UNC location or enter
-`\\fileserver\updates`, then open the folder and select the EXE. Nonpersistent
+`\\fileserver\updates`, then open the folder and select the `.bbupdate` file. Nonpersistent
 mappings from another logon session, and mappings belonging to another user,
 must be entered as UNC paths manually. Republish existing drive-letter update
 references to convert them to UNC.

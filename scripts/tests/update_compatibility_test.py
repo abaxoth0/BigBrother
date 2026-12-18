@@ -313,6 +313,9 @@ class UpdateCompatibilityTests(unittest.TestCase):
         return hashes
 
     def check_inventory(self, payload, installed=False):
+        if os.environ.get("BB_TEST_PUBLIC_KEY"):
+            self.assertEqual((payload / "release-public.pem").read_bytes(),
+                             Path(os.environ["BB_TEST_PUBLIC_KEY"]).read_bytes())
         inventory = payload / "client-payload-v2.txt"
         hashes = self.read_inventory(inventory)
         self.assertTrue({"GUI/BigBrother Client.exe", "BigBrother Client Daemon.exe", "client-version.txt"} <= hashes.keys())

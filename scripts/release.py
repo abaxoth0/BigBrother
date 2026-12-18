@@ -42,6 +42,7 @@ MANUAL = (
     "interrupted-recovery",
 )
 NATIVE = (
+    "release-public.pem",
     "BigBrother Web Proxy.exe",
     "BigBrother Firewall.exe",
     "BigBrother Notifications.exe",
@@ -167,7 +168,7 @@ def snapshot(payload, destination):
 
 
 def packages(version):
-    names = {f"BigBrother-{version}-Server-Setup.exe"}
+    names = {f"BigBrother-{version}-Server-Setup.exe", f"BigBrother-{version}-Client-Update.bbupdate"}
     for stem in {
         *(f"BigBrother-{v}-Client-Update" for v in (*HISTORICAL, version)),
         f"BigBrother-{version}-Client-Setup",
@@ -320,6 +321,8 @@ def package_suite(candidate, payload, old):
         BB_COMPAT_FIXED_UPDATE=str(candidate / "BigBrother-3.0.1-Client-Update.exe"),
         BB_COMPAT_MODERN_UPDATE=str(candidate / f"BigBrother-{version}-Client-Update.exe"),
         BB_CLIENT_SETUP=str(candidate / f"BigBrother-{version}-Client-Setup.exe"),
+        BB_TEST_BUNDLE=str(candidate / f"BigBrother-{version}-Client-Update.bbupdate"),
+        BB_TEST_PUBLIC_KEY=str(payload / "release-public.pem"),
     )
     results = portable(release=True)
     if files != check_packages(candidate, version):
@@ -447,7 +450,7 @@ def exchange_candidate(candidate, output):
         or p.is_symlink()
         or not (
             p.name.startswith("BigBrother-")
-            and p.suffix in {".exe", ".json"}
+            and p.suffix in {".exe", ".json", ".bbupdate"}
             or p.name in {"candidate.json", "windows.json"}
         )
         for p in output.iterdir()

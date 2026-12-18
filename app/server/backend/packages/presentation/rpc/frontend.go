@@ -206,7 +206,9 @@ func (h *FrontendHandler) handle(conn net.Conn) {
 				writeErrorTLV(conn, err.Error())
 				continue
 			}
-			metadata, _ := json.Marshal(publication.Package)
+			metadata, _ := json.Marshal(updates.Publication{
+				Package: publication.Package, BundleSource: publication.BundleSource,
+			})
 			writeTLVResponse(conn, string(metadata))
 
 		case "GET_COMPOSED_WHITELIST_DETAILS":

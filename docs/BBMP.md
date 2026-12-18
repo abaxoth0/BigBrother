@@ -299,7 +299,7 @@ report. The frontend waits up to twelve seconds for the reported preference to
 match before logging success, otherwise reports an error. Disconnected clients
 and clients without `canSetIpv6Block` are rejected.
 
-Update metadata contains `version`, `file`, `location`, `size`, `sha256` and
+Signed update metadata contains `version`, `file`, `location`, `size`, `sha256`, `signature` and
 optional `release_notes`. Notes contain a selected changelog `version` and
 `sections`, each with a `kind` and string `items` array. Complete metadata is
 limited to 128 KiB; the legacy response remains below 8 KiB and omits notes.
@@ -309,7 +309,12 @@ reply it tries `GET_CLIENT_UPDATE_DETAILS`, then `GET_CLIENT_UPDATE` if needed.
 A format-2 publication adds `publication_format: 2`, `legacy_bridge` (2.2.1 Update),
 `legacy_setup` (the target version's full Client Setup), and `inventory_bridge`
 (3.0.1 Update) to the current Update metadata. Each companion has its own complete
-metadata. Only the administrator pipe accepts a bundle. Each authenticated client
+metadata. Only the administrator pipe accepts a bundle. For a single-file
+publication the optional administrator field `bundle_source` holds the original
+UNC path to the `.bbupdate` file. All four executable locations must share the
+same adjacent `BB-<24 hex digits>` directory. The administrator's
+`GET_CLIENT_UPDATE` returns the source path with the primary package.
+Clients only receive executable metadata. Each authenticated client
 request receives a single reference, with the selected artifact's size and SHA-256.
 Older clients do not report their version. The server initially offers them the
 2.2.1 bridge. A process blacklist request from the same authenticated, subscribed

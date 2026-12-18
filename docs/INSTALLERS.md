@@ -1,6 +1,6 @@
 # Building Windows installers on Linux
 
-Install Wine with 64-bit Windows support, Python 3, curl, and coreutils. For a headless
+Install Wine with 64-bit Windows support, Python 3.11+, OpenSSL 3+, curl and coreutils. For a headless
 machine, also install Xvfb (`xvfb-run`). Then install the pinned Inno Setup 7.1.0
 compiler:
 
@@ -91,7 +91,7 @@ To use an external archive, create it once with `python3 scripts/release.py arch
 
 Release builds publish both self-contained WPF applications from the checked-out revision. The frontend build record includes the .NET SDK, configuration and SHA-256 of every application and required native DLL. To supply Windows-built frontends, run `py -3 scripts/release.py frontends <payload>` from the same revision on Windows and copy both frontend directories and `frontend-build.json` together. Build the native payload with `scripts/build.sh Release <payload>`, then run `scripts/build-installers.sh Release <payload> <output>`. Debug accepts the existing Visual Studio folder-publish outputs.
 
-The builder stages private payload files and compiles a fresh candidate beside the requested installer output directory. Its path is printed. The package and portable tests run against these exact bytes. `candidate.json` records hashes, tool versions, revision and results. The candidate contains both Setup executables, the current Client Update, the historical Client Updates, and the corresponding client manifests. A failed build leaves the previously promoted directory usable. A candidate with passing Linux and Wine tests can be copied immediately to a test VM.
+The builder stages private payload files and compiles a fresh candidate beside the requested installer output directory. Its path is printed. The package and portable tests run against these exact bytes. `candidate.json` records hashes, tool versions, revision and results. The candidate contains the signed `BigBrother-<version>-Client-Update.bbupdate` publication, both Setup executables, the current and historical Client Updates and their manifests. Copy only the `.bbupdate` to the updates share. The builder automatically creates a signing identity and installs the public key with both products. [Back up the private key](CLIENT-UPDATES.md#release-signatures) to keep future releases compatible. A failed build leaves the previously promoted directory usable. A candidate with passing Linux and Wine tests can be copied immediately to a test VM.
 
 ### Native Windows acceptance
 

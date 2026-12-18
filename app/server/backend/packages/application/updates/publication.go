@@ -3,6 +3,7 @@ package updates
 import (
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,9 +23,40 @@ type Package struct {
 // Publication is stored as one setting so every request observes one release.
 type Publication struct {
 	Package
+	BundleSource    string   `json:"bundle_source,omitempty"`
 	LegacyBridge    *Package `json:"legacy_bridge,omitempty"`
 	LegacySetup     *Package `json:"legacy_setup,omitempty"`
 	InventoryBridge *Package `json:"inventory_bridge,omitempty"`
+}
+
+var bundleDirectory = regexp.MustCompile(`^BB-[0-9a-f]{24}$`)
+
+func (p *Publication) validBundleSource() bool {
+	source := p.BundleSource
+	if p.PublicationFormat != 2 || !strings.HasPrefix(source, `\\`) || len(source) > 2048 ||
+		strings.ContainsAny(source, "\r\n\x00\":/*?<>|") || !strings.HasSuffix(strings.ToLower(source), ".bbupdate") {
+		return false
+	}
+	parts := strings.Split(source[2:], `\`)
+	if len(parts) < 3 {
+		return false
+	}
+	for _, part := range parts {
+		if part == "" || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
+			return false
+		}
+	}
+	parent := source[:strings.LastIndexByte(source, '\\')+1]
+	cache, _, ok := strings.Cut(strings.TrimPrefix(p.Location, parent), `\`)
+	if !ok || !bundleDirectory.MatchString(cache) {
+		return false
+	}
+	for _, pkg := range []*Package{&p.Package, p.LegacyBridge, p.LegacySetup, p.InventoryBridge} {
+		if pkg == nil || pkg.Location != parent+cache+`\`+pkg.File {
+			return false
+		}
+	}
+	return true
 }
 
 func ParsePublication(data string) (*Publication, error) {
@@ -39,6 +71,9 @@ func ParsePublication(data string) (*Publication, error) {
 	}
 	if err := p.Manifest.Validate(); err != nil {
 		return nil, err
+	}
+	if p.BundleSource != "" && !p.validBundleSource() {
+		return nil, errors.New("invalid update bundle source or staging directory")
 	}
 	switch p.PublicationFormat {
 	case 0:

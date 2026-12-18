@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Direct inspection filters DNS queries on configured IPv4 and IPv6 resolvers using the active site rules and port priorities. This mitigates cross-host HTTP/2 connection reuse on fresh lookups. Reused encrypted requests remain outside the firewall’s visibility.
 
 - Client Setup can pause or continue network filtering offline and can install a managed HTTPS proxy for per-site enforcement. The proxy verifies upstream TLS certificates, and Setup removes its local trust and browser settings on disable or uninstall.
-- First enrollment requires an independently verified server certificate. Client update publication and execution verify a release signature using a separately provisioned machine public key.
+- First enrollment requires an independently verified server certificate. Client update publication and execution verify a release signature using the public key installed by Setup or an existing administrator override.
 - Direct filtering supports administrator-managed IPv4 and IPv6 TCP endpoint exceptions scoped to an installed executable path and SHA-256 digest.
 - Windows applications such as curl can use a private loopback socket pair while filtering is active. The firewall checks both endpoint owners.
 - The client retries an unacknowledged empty firewall policy. Full Client Setup cleans up matching orphaned legacy uninstall entries.
@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The control panels above the logs show status indicators for each control. The server can toggle network filtration and application blocking independently. Each client can pause application blocking locally and see when the server has disabled it. Pausing blocking preserves the saved rules.
 
 ### Changed
+
+- Publish a single signed `.bbupdate` file from the shared folder. The server prepares the matching files for current and older clients automatically. Installer builds reuse a private signing key on the build machine.
 
 - The roadmap prioritizes accurate website allowlisting on shared IP addresses. Windows 10 qualification covers Edge and Chrome with HTTP/2, HTTP/3, ECH and connection reuse, alongside per-application network access.
 

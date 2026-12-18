@@ -1,3 +1,4 @@
+#emit PayloadFile("", "release-public.pem")
 #emit PayloadFile("", "BigBrother Notifications.exe")
 #emit PayloadFile("", "BigBrother Server Daemon.exe")
 #emit PayloadFile("GUI", "BigBrother Server.exe")

@@ -25,7 +25,7 @@ class ReleaseQualificationTests(unittest.TestCase):
         self.addCleanup(patch.stopall)
         patch.object(release, "revision", return_value="verified-revision").start()
         for name in release.packages(self.version):
-            if name.endswith(".exe"):
+            if name.endswith((".exe", ".bbupdate")):
                 (self.candidate / name).write_bytes(name.encode())
         for name in release.packages(self.version):
             if name.endswith(".manifest.json"):
@@ -91,6 +91,14 @@ class ReleaseQualificationTests(unittest.TestCase):
             {p.name for p in self.output.iterdir()},
             release.packages(self.version) | {"candidate.json", "windows.json"},
         )
+
+    def test_changed_update_bundle_blocks_promotion(self):
+        self.windows()
+        bundle = self.candidate / f"BigBrother-{self.version}-Client-Update.bbupdate"
+        bundle.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            release.promote(self.candidate, self.output)
+        self.assertTrue(self.previous.is_file())
 
     def test_changed_candidate_or_failed_windows_check_blocks_promotion(self):
         self.windows()

@@ -90,12 +90,13 @@ func TestMixedRoomUpdateRouting(t *testing.T) {
 
 	pkg := func(version, kind, digest string) *updates.Package {
 		file := "BigBrother-" + version + "-Client-" + kind + ".exe"
-		return &updates.Package{Manifest: updates.Manifest{Version: version, File: file, Location: `Z:\room\` + file,
+		return &updates.Package{Manifest: updates.Manifest{Version: version, File: file, Location: `\\school\release\BB-0123456789abcdef01234567\` + file,
 			SHA256: strings.Repeat(digest, 64), Size: 8192,
 			ReleaseNotes: &updates.ReleaseNotes{Version: version, Sections: []updates.ReleaseSection{{Kind: "fixed", Items: []string{"test"}}}}}}
 	}
 	p := updates.Publication{
 		Package:         *pkg("3.10.2", "Update", "a"),
+		BundleSource:    `\\school\release\test.bbupdate`,
 		LegacyBridge:    pkg("2.2.1", "Update", "b"),
 		LegacySetup:     pkg("3.10.2", "Setup", "c"),
 		InventoryBridge: pkg("3.0.1", "Update", "d"),
@@ -110,7 +111,7 @@ func TestMixedRoomUpdateRouting(t *testing.T) {
 	if got := handlerResponse(t, admin, publish); got != "OK\n\n" || changes != 1 {
 		t.Fatalf("publish: %q, %d changes", got, changes)
 	}
-	primary, _ := json.Marshal(p.Package)
+	primary, _ := json.Marshal(updates.Publication{Package: p.Package, BundleSource: p.BundleSource})
 	if got := handlerResponse(t, admin, request("GET_CLIENT_UPDATE")); got != fmt.Sprintf("OK\n%d\n%s\n\n", len(primary), primary) {
 		t.Fatalf("unexpected admin release reference: %q", got)
 	}
