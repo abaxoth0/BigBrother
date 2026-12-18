@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -9,23 +10,59 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"bigbrother_server_backend/packages/application/updates"
 	"golang.org/x/sys/windows/registry"
 )
 
 func machineReleaseKey() (*rsa.PublicKey, error) {
-	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\BigBrother\Updates`, registry.QUERY_VALUE|registry.WOW64_64KEY)
-	if err != nil {
-		return nil, errors.New("provision the machine release public key before publishing updates")
-	}
-	defer k.Close()
-	raw, _, err := k.GetStringValue("ReleasePublicKey")
+	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
-	block, _ := pem.Decode([]byte(raw))
-	if block == nil {
+	return releaseKeyFrom(registry.LOCAL_MACHINE, "SOFTWARE\\BigBrother\\Updates", filepath.Dir(exe))
+}
+
+func releaseKeyFrom(hive registry.Key, path, install string) (*rsa.PublicKey, error) {
+	k, err := registry.OpenKey(hive, path, registry.QUERY_VALUE|registry.WOW64_64KEY)
+	if err == nil {
+		defer k.Close()
+		var raw string
+		var kind uint32
+		raw, kind, err = k.GetStringValue("ReleasePublicKey")
+		if err == nil {
+			if kind != registry.SZ {
+				return nil, errors.New("expected a string release public key")
+			}
+			return parseReleaseKey([]byte(raw))
+		}
+	}
+	if !errors.Is(err, registry.ErrNotExist) {
+		return nil, fmt.Errorf("read machine release key: %w", err)
+	}
+
+	file := filepath.Join(install, "release-public.pem")
+	info, err := os.Lstat(file)
+	if err != nil {
+		return nil, fmt.Errorf("read installed release key: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Size() > 8192 {
+		return nil, errors.New("invalid installed release key file")
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	return parseReleaseKey(data)
+}
+
+func parseReleaseKey(data []byte) (*rsa.PublicKey, error) {
+	data = bytes.TrimSpace(data)
+	block, rest := pem.Decode(data)
+	if block == nil || block.Type != "PUBLIC KEY" || len(block.Headers) != 0 || len(rest) != 0 ||
+		!bytes.HasPrefix(data, []byte("-----BEGIN PUBLIC KEY-----")) || bytes.Count(data, []byte("-----BEGIN ")) != 1 {
 		return nil, errors.New("invalid release public key PEM")
 	}
 	parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
@@ -33,8 +70,8 @@ func machineReleaseKey() (*rsa.PublicKey, error) {
 		return nil, err
 	}
 	key, ok := parsed.(*rsa.PublicKey)
-	if !ok || key.N.BitLen() < 3072 {
-		return nil, errors.New("expected an RSA release key of at least 3072 bits")
+	if !ok || key.N.BitLen() < 3072 || key.N.BitLen() > 8192 {
+		return nil, errors.New("expected a 3072- to 8192-bit RSA release key")
 	}
 	return key, nil
 }

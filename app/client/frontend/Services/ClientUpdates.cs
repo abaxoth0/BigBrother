@@ -138,15 +138,15 @@ public static class ClientUpdates
         if (string.IsNullOrEmpty(json)) return null;
         var update = JsonSerializer.Deserialize<ClientUpdate>(json) ?? throw new IOException("Отсутствуют сведения об обновлении.");
         update.Validate();
-        VerifyRelease(update);
+        VerifyRelease(update, InstallDirectory);
         return update;
     }
 
-    private static void VerifyRelease(ClientUpdate update)
+    private static void VerifyRelease(ClientUpdate update, string installDirectory)
     {
         if (update.File != $"BigBrother-{update.Version}-Client-Update.exe")
             throw new IOException("Expected a signed client update payload.");
-        using var key = ReleaseSignature.OpenTrustedKey();
+        using var key = ReleaseSignature.OpenTrustedKey(installDirectory);
         ReleaseSignature.Verify(key, update.Version, update.File, update.Size, update.Sha256, update.Signature);
     }
 
@@ -407,7 +407,7 @@ public static class ClientUpdates
         if (transaction.Phase != "downloaded") throw new IOException("This update transaction has already finished.");
         var package = Path.Combine(work, "package.exe");
         RequireLocal(package);
-        VerifyRelease(transaction.Update);
+        VerifyRelease(transaction.Update, transaction.Install);
         using var verifiedPackage = new FileStream(package, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (verifiedPackage.Length != transaction.Update.Size ||
             Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(verifiedPackage)) != transaction.Update.Sha256)
