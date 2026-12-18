@@ -27,6 +27,7 @@ var root = Path.Combine(Path.GetTempPath(), "bigbrother-update-tests-" + Guid.Ne
 Directory.CreateDirectory(root);
 try
 {
+    ReleaseKeyTests.Run(root);
     UpdatePayloadTests.Run(Path.Combine(root, "payload-tests"));
     var install = Path.Combine(root, "installed");
     var backup = Path.Combine(root, "backup");
