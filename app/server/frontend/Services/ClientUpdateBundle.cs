@@ -184,12 +184,12 @@ internal static class ClientUpdateBundle
                     VerifyContents(package, output);
                     output.Flush(true);
                 }
-                File.Move(partial, path);
+                MoveWithRetry(() => File.Move(partial, path));
                 created[^1] = path;
             }
             try
             {
-                Directory.Move(temp, directory);
+                MoveWithRetry(() => Directory.Move(temp, directory));
                 moved = true;
             }
             catch (IOException) when (Directory.Exists(directory))
@@ -203,6 +203,24 @@ internal static class ClientUpdateBundle
             {
                 foreach (string path in created) File.Delete(path);
                 Directory.Delete(temp);
+            }
+        }
+    }
+
+    internal static void MoveWithRetry(Action move)
+    {
+        // Windows can briefly deny a rename while newly written executables are open.
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                move();
+                return;
+            }
+            catch (Exception ex) when (attempt < 4 && ex is IOException or UnauthorizedAccessException &&
+                                       (ex.HResult & 0xffff) is 5 or 32 or 33)
+            {
+                System.Threading.Thread.Sleep(100 << attempt);
             }
         }
     }

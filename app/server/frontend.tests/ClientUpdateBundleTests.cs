@@ -11,10 +11,35 @@ internal static class ClientUpdateBundleTests
         var root = Directory.CreateTempSubdirectory();
         try
         {
+            TestRenameRetry();
             RunFixture(root.FullName);
             RunBuiltRelease(root.FullName);
         }
         finally { root.Delete(true); }
+    }
+
+    private static void TestRenameRetry()
+    {
+        int attempts = 0;
+        ClientUpdateBundle.MoveWithRetry(() =>
+        {
+            attempts++;
+            if (attempts == 1) throw new IOException("Access denied", unchecked((int)0x80070005));
+            if (attempts == 2) throw new IOException("Sharing violation", unchecked((int)0x80070020));
+        });
+        if (attempts != 3) throw new Exception("Temporary rename failure was not retried.");
+
+        attempts = 0;
+        try
+        {
+            ClientUpdateBundle.MoveWithRetry(() =>
+            {
+                attempts++;
+                throw new UnauthorizedAccessException();
+            });
+            throw new Exception("Permanent rename failure was lost.");
+        }
+        catch (UnauthorizedAccessException) when (attempts == 5) { }
     }
 
     private static void RunFixture(string folder)
