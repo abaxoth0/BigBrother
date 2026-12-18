@@ -167,6 +167,9 @@ def snapshot(payload, destination):
     (destination / "client-version.txt").write_text((ROOT / "VERSION").read_text().strip() + "\n")
 
 
+CHECKSUMS = "SHA256SUMS"
+
+
 def packages(version):
     names = {f"BigBrother-{version}-Server-Setup.exe", f"BigBrother-{version}-Client-Update.bbupdate"}
     for stem in {
@@ -174,11 +177,26 @@ def packages(version):
         f"BigBrother-{version}-Client-Setup",
     }:
         names.update((stem + ".exe", stem + ".manifest.json"))
-    return names
+    return names | {CHECKSUMS}
+
+
+def checksum_text(sums):
+    return "".join(f"{sums[name]}  {name}\n" for name in sorted(sums)
+                   if name.endswith((".exe", ".bbupdate")))
+
+
+def checksums(directory):
+    version = (ROOT / "VERSION").read_text().strip()
+    data = checksum_text(hashes(directory, packages(version) - {CHECKSUMS}))
+    (directory / CHECKSUMS).write_bytes(data.encode("ascii"))
+    print(f"Publish {directory / CHECKSUMS} as a release asset for v{version}")
+    print(data, end="")
 
 
 def check_packages(directory, version):
     sums = hashes(directory, packages(version))
+    if (directory / CHECKSUMS).read_bytes() != checksum_text(sums).encode("ascii"):
+        raise ValueError("SHA256SUMS does not match the release artifacts")
     for name in sums:
         if name.endswith(".manifest.json"):
             manifest = json.loads((directory / name).read_text(encoding="utf-8-sig"))
@@ -451,7 +469,7 @@ def exchange_candidate(candidate, output):
         or not (
             p.name.startswith("BigBrother-")
             and p.suffix in {".exe", ".json", ".bbupdate"}
-            or p.name in {"candidate.json", "windows.json"}
+            or p.name in {"candidate.json", "windows.json", CHECKSUMS}
         )
         for p in output.iterdir()
     ):
@@ -476,6 +494,7 @@ def main():
         "verify-frontends": (verify_frontends, ["payload"]),
         "snapshot": (snapshot, ["payload", "destination"]),
         "archive": (archive, ["source", "destination"]),
+        "checksums": (checksums, ["directory"]),
         "packages": (package_suite, ["candidate", "payload", "archive"]),
         "portable": (portable, []),
         "windows-template": (windows_template, ["candidate", "output"]),

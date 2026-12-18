@@ -83,6 +83,7 @@ python3 "$SCRIPT_DIR/update-manifest.py" --changelog "$CHANGELOG_FILE" \
     --package "$INSTALLER_OUTPUT_DIR/BigBrother-$VERSION-Client-Setup.exe"
 python3 "$SCRIPT_DIR/stage-update-bridges.py" "$INSTALLER_OUTPUT_DIR"
 python3 "$SCRIPT_DIR/update_bundle.py" "$BUILD_CONFIGURATION" "$PAYLOAD_DIR" --bundle "$INSTALLER_OUTPUT_DIR"
+python3 "$SCRIPT_DIR/release.py" checksums "$INSTALLER_OUTPUT_DIR"
 if [[ "$BUILD_CONFIGURATION" == Release ]]; then
     test_runner=(python3)
     if [[ -z "${DISPLAY:-}" ]]; then test_runner=(xvfb-run -a python3); fi

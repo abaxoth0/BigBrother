@@ -465,6 +465,12 @@ public static class ClientUpdates
         if (verifiedPackage.Length != transaction.Update.Size ||
             Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(verifiedPackage)) != transaction.Update.Sha256)
             throw new IOException("Update package verification failed.");
+        if (ReleaseChecksums.Enabled(server: false))
+        {
+            progress("Проверка SHA-256 по релизу GitHub…");
+            var checksums = await ReleaseChecksums.FetchAsync(transaction.Update.Version);
+            checksums.Verify(transaction.Update.File, transaction.Update.Sha256);
+        }
         var payload = Path.Combine(work, "payload");
         PrivateDirectory(payload);
         var temporary = Path.Combine(work, "temp");

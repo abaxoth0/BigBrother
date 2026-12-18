@@ -79,6 +79,18 @@ The build includes the current update, Client Setup, both transition updates, re
 
 The frontend converts mapped drives to UNC paths. For example, a file under `Y:\release` may resolve to `\\fileserver\updates\release`. Even on the file server, use the shared path. The server service stores the publication and checks its signatures without opening the share. Each client receives the reference for its own updater over pinned TLS and downloads only that executable. The administrator can withdraw all routes with **Убрать обновление**. This leaves shared files intact so an administrator can clean up older directories after outstanding downloads finish.
 
+## Optional GitHub verification
+
+Publish `SHA256SUMS` from the same installer output directory as a separate public release asset on `abaxoth0/BigBrother`. Use the exact tag `v<version>` or `v<version>-beta`. Publish the file unchanged. It contains one lowercase SHA-256 digest, two spaces and the canonical filename per line, including the update EXEs distributed inside the bundle. The shared folder still needs only the single `.bbupdate` file.
+
+Three independent options are off by default.
+
+* In either Setup wizard, **Verify this installer against GitHub SHA256SUMS** checks the running installer before modifying the installation. Silent deployments can select `/MERGETASKS="verifygithub"`. This choice does not enable future checks.
+* In **Server → Settings → Updates**, enable SHA-256 verification to check the signed bundle and its four packages before staging them. The legacy EXE picker checks each published executable.
+* In **Client → Updates**, enable verification for both manual and automatic installations. The client verifies the downloaded EXE against the exact version's published checksum before launching it. The scheduled worker needs HTTPS access as the machine account.
+
+The two app preferences take effect immediately and are stored separately per machine. All checks use the package version, even if GitHub has a newer release. Only a 404 for the stable tag's asset allows trying the beta tag. Missing or conflicting entries, an unexpected hash and inaccessible GitHub stop the operation. Keep verification off for local builds or private releases without public assets. The normal release signatures remain mandatory. Setup's self-check runs after launching Setup. Independently verify the executable before running it when its origin is uncertain.
+
 ## Release signatures
 
 The installer build creates a private 3072-bit RSA signing key on first use and reuses it on later builds. Only the public key, `release-public.pem`, ships in Client Setup, Server Setup and the client update inventory. No registry editing or additional certificate installation is required for new deployments. The updater checks the signature using its existing installation before executing the package.

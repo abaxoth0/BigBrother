@@ -18,14 +18,15 @@ internal sealed record ClientUpdatePublication(string Metadata, bool IsBundle)
     public static ClientUpdatePublication Read(string location)
     {
         using var key = ReleaseSignature.OpenTrustedKey();
-        return Read(location, key);
+        return Read(location, key, ReleaseChecksums.Enabled(server: true)
+            ? version => ReleaseChecksums.FetchAsync(version).GetAwaiter().GetResult() : null);
     }
 
-    internal static ClientUpdatePublication Read(string location, RSA key)
+    internal static ClientUpdatePublication Read(string location, RSA key, Func<string, ReleaseChecksums>? fetch = null)
     {
         var options = new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
         if (location.EndsWith(".bbupdate", StringComparison.OrdinalIgnoreCase))
-            return new(ClientUpdateBundle.Import(location, key).ToJsonString(options), true);
+            return new(ClientUpdateBundle.Import(location, key, fetch).ToJsonString(options), true);
 
         var primary = ReadVerified(location, key);
         bool bundle = primary.ContainsKey("publication_format");
@@ -50,6 +51,12 @@ internal sealed record ClientUpdatePublication(string Metadata, bool IsBundle)
             throw new IOException("Выберите Client-Update. Установщик Client-Setup будет проверен вместе с ним.");
         }
 
+        if (fetch != null)
+        {
+            var sums = fetch(primary["version"]!.GetValue<string>());
+            foreach (var data in new[] { primary, primary["legacy_bridge"], primary["inventory_bridge"], primary["legacy_setup"] })
+                if (data != null) sums.Verify(data["file"]!.GetValue<string>(), data["sha256"]!.GetValue<string>());
+        }
         return new(primary.ToJsonString(options), bundle);
     }
 

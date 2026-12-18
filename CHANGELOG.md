@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Installer builds emit SHA256SUMS for GitHub Releases. Both Setup programs, server publication and client installation can optionally check the exact release's SHA-256 hashes.
+
 - Administrators can opt in to automatic signed client updates from an approved network folder. The server warns that publication can trigger unattended installation.
 - Client updates manage companion services, close inventory-owned applications, migrate INI settings and queue changed WinDivert drivers for verification after restart.
 

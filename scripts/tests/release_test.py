@@ -40,6 +40,7 @@ class ReleaseQualificationTests(unittest.TestCase):
                         }
                     )
                 )
+        release.checksums(self.candidate)
         self.record()
 
     def record(self):
@@ -91,6 +92,19 @@ class ReleaseQualificationTests(unittest.TestCase):
             {p.name for p in self.output.iterdir()},
             release.packages(self.version) | {"candidate.json", "windows.json"},
         )
+
+    def test_checksums_match_exact_release_files(self):
+        asset = self.candidate / release.CHECKSUMS
+        lines = asset.read_text().splitlines()
+        names = [line.split("  ")[1] for line in lines]
+        self.assertEqual(names, sorted(name for name in release.packages(self.version)
+                                      if name.endswith((".exe", ".bbupdate"))))
+        for line in lines:
+            checksum, name = line.split("  ")
+            self.assertEqual(checksum, release.digest(self.candidate / name))
+        asset.write_text(lines[0] + "\n")
+        with self.assertRaisesRegex(ValueError, "SHA256SUMS"):
+            release.check_packages(self.candidate, self.version)
 
     def test_changed_update_bundle_blocks_promotion(self):
         self.windows()

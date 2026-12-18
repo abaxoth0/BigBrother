@@ -19,7 +19,7 @@ internal static class ClientUpdateBundle
         public string Name => Entry.FullName;
     }
 
-    public static JsonObject Import(string location, RSA key)
+    public static JsonObject Import(string location, RSA key, Func<string, ReleaseChecksums>? fetch = null)
     {
         try
         {
@@ -68,6 +68,13 @@ internal static class ClientUpdateBundle
             ];
             if (packages.Select(p => p.Digest).Distinct().Count() != packages.Length)
                 throw new IOException(InvalidBundle);
+            if (fetch != null)
+            {
+                var sums = fetch(version.ToString());
+                input.Position = 0;
+                sums.Verify($"BigBrother-{version}-Client-Update.bbupdate", Convert.ToHexStringLower(SHA256.HashData(input)));
+                foreach (var package in packages) sums.Verify(package.Name, package.Digest);
+            }
             Stage(directory, packages);
             release["bundle_source"] = location;
             return release;

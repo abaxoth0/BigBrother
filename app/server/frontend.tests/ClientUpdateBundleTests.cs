@@ -1,3 +1,4 @@
+using BigBrother.Security;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
@@ -128,6 +129,20 @@ internal static class ClientUpdateBundleTests
             throw new Exception("An invalid bundle left a partial publication");
 
         Pack();
+        var sha = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
+        var sums = sha + "  BigBrother-4.1.0-Client-Update.bbupdate\n" +
+            string.Concat(files.Select(entry => Convert.ToHexStringLower(SHA256.HashData(entry.Value)) + "  " + entry.Key + "\n"));
+        foreach (var bad in new[] { sums.Replace(sha, new string('0', 64)), sums.Replace("2.2.1", "2.2.0") })
+        {
+            try
+            {
+                ClientUpdatePublication.Read(path, key, _ => new ReleaseChecksums(bad));
+                throw new Exception("Published a release with invalid GitHub checksums.");
+            }
+            catch (IOException) { }
+            if (Directory.EnumerateDirectories(folder).Any()) throw new Exception("Staged before checksum validation.");
+        }
+        ClientUpdatePublication.Read(path, key, v => v == "4.1.0" ? new ReleaseChecksums(sums) : throw new Exception(v));
         string published = VerifyPublication(path, key, files);
         var primary = new FileInfo(published);
         var before = primary.LastWriteTimeUtc;
@@ -188,6 +203,8 @@ internal static class ClientUpdateBundleTests
         key.ImportFromPem(File.ReadAllText(pem));
         string path = Path.Combine(Directory.CreateDirectory(Path.Combine(folder, "built")).FullName, "test.bbupdate");
         File.Copy(bundle, path);
+        string sums = File.ReadAllText(Path.Combine(Path.GetDirectoryName(bundle)!, "SHA256SUMS"));
+        ClientUpdatePublication.Read(path, key, _ => new ReleaseChecksums(sums));
         VerifyPublication(path, key);
         Console.WriteLine("PASS: build-generated bundle and release key verified.");
     }

@@ -500,6 +500,10 @@
                             <ProgressBar IsIndeterminate="True" Height="6" Margin="0,0,0,12"
                                          Visibility="{Binding Busy, Converter={StaticResource BoolToVisibility}}"/>
                             <TextBlock Text="{Binding Status}" TextWrapping="Wrap" Margin="0,0,0,18"/>
+                            <local:ReleaseVerificationBox Content="Сверять SHA-256 обновлений с GitHub перед установкой"
+                                                          Margin="0,0,0,4"/>
+                            <TextBlock Text="Для ручной и автоматической установки потребуется доступ к GitHub. Настройка применяется сразу."
+                                       TextWrapping="Wrap" Foreground="{StaticResource TextDim}" Margin="0,0,0,14"/>
                             <GroupBox Header="⚠ Опасно — автоматическая установка" Margin="0,0,0,18">
                                 <StackPanel Margin="10">
                                     <TextBlock Text="Клиент проверяет подписанные обновления каждые 30 минут и после запуска Windows. Установка без запроса закроет приложения BigBrother и временно остановит службы. Компьютеру нужен доступ на чтение к указанной папке."

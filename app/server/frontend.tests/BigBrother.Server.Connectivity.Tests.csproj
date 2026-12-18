@@ -10,6 +10,7 @@
     <Compile Include="../frontend/Services/WhitelistDocuments.cs" Link="WhitelistDocuments.cs" />
     <Compile Include="../../../lib/cs/BigBrother.Frontend.Shared/Services/IWhitelistDialogService.cs" Link="IWhitelistDialogService.cs" />
     <Compile Include="../../../lib/cs/BigBrother.Frontend.Shared/Lib/ReleaseSignature.cs" Link="ReleaseSignature.cs" />
+    <Compile Include="../../../lib/cs/BigBrother.Frontend.Shared/Lib/ReleaseChecksums.cs" Link="ReleaseChecksums.cs" />
     <Compile Include="../frontend/Services/ClientUpdatePublication.cs" Link="ClientUpdatePublication.cs" />
     <Compile Include="../frontend/Services/ClientUpdateBundle.cs" Link="ClientUpdateBundle.cs" />
     <Compile Include="../frontend/Models/WhitelistPreset.cs" Link="WhitelistPreset.cs" />

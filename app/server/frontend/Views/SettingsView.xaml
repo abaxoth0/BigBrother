@@ -79,6 +79,10 @@
                                 <Button Content="Убрать обновление" Command="{Binding ClearClientUpdateCommand}" Margin="0,0,8,0"/>
                                 <Button Content="Опубликовать" Command="{Binding PublishClientUpdateCommand}" Style="{StaticResource PrimaryButton}"/>
                             </StackPanel>
+                            <local:ReleaseVerificationBox Server="True" Margin="0,12,0,4"
+                                                          Content="Сверять SHA-256 с GitHub перед публикацией"/>
+                            <TextBlock Text="Потребуется доступ к GitHub. Настройка применяется сразу и действует только на этом сервере."
+                                       TextWrapping="Wrap" Foreground="{StaticResource TextDim}"/>
                             <TextBlock Text="⚠ Опасно — клиенты с включённой автоматической установкой обновятся без дополнительного подтверждения. Обеспечьте учётным записям компьютеров доступ на чтение к общей папке."
                                        TextWrapping="Wrap" Margin="0,8,0,0"/>
                             <TextBlock Text="{Binding ClientUpdateStatus}" TextWrapping="Wrap" Margin="0,8,0,0"/>

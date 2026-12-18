@@ -8,6 +8,9 @@ Name: startclientservice; Description: "Start the client backend service now"; G
 Name: servicemanual; Description: "Manual (on demand)"; GroupDescription: "Service startup:"; Flags: exclusive
 Name: serviceautomatic; Description: "Automatic (when Windows starts)"; GroupDescription: "Service startup:"; Flags: exclusive unchecked
 #endif
+Name: verifygithub; Description: "Verify this installer against GitHub SHA256SUMS (requires Internet access)"; GroupDescription: "Release verification:"; Flags: unchecked
+
+#include "release-checksums.iss"
 
 [Code]
 type
@@ -195,6 +198,13 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
+  if WizardIsTaskSelected('verifygithub') then
+    try
+      CheckSetupChecksum;
+    except
+      Result := 'GitHub release verification failed: ' + GetExceptionMessage;
+      Exit;
+    end;
   try
     BackupDir := ExpandConstant('{commonpf64}\BigBrother Setup Recovery\{#Product}');
     if (Pos(Uppercase(AddBackslash(BackupDir)), Uppercase(AddBackslash(ExpandConstant('{app}')))) = 1) or

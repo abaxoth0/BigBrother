@@ -8,6 +8,7 @@ if (args is ["--verify-payload", var payload, var version])
     return;
 }
 
+await ReleaseChecksumsTests.Run();
 await ManualUpdateTests.RunAsync();
 await NetworkShareTests.RunAsync();
 await StartupRecoveryTests.RunAsync();
