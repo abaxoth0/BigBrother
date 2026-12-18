@@ -4,6 +4,7 @@ using System.Text;
 using frontend.Services;
 
 ClientUpdatePublicationTests.Run();
+ClientUpdateBundleTests.Run();
 
 static void Check(bool condition, string message)
 {

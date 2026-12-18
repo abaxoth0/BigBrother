@@ -26,7 +26,7 @@ public sealed class NetworkShareWindow : DialogWindow
         try
         {
             var path = NetworkShareAccess.ToUnc(current);
-            _path.Text = path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? Path.GetDirectoryName(path) : path;
+            _path.Text = ClientUpdatePublication.Supports(path) ? Path.GetDirectoryName(path) : path;
         }
         catch (IOException) { }
         var panel = new StackPanel { Margin = new Thickness(20) };
@@ -55,7 +55,7 @@ public sealed class NetworkShareWindow : DialogWindow
             }, NetworkShareDialog.ConnectAsync);
             _status.Text = "";
             var dialog = new Microsoft.Win32.OpenFileDialog {
-                Title = "Выберите пакет обновления клиента", Filter = "Пакет обновления (*.exe)|*.exe",
+                Title = "Выберите пакет обновления клиента", Filter = ClientUpdatePublication.FileFilter,
                 InitialDirectory = folder, CheckFileExists = true, Multiselect = false
             };
             if (dialog.ShowDialog(this) != true) return;

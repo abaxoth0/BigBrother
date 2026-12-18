@@ -36,6 +36,12 @@ internal static class ClientUpdatePublicationTests
         {
             string legacy = Package("2.2.1", "Update");
             if (ClientUpdatePublication.Read(legacy, key).IsBundle) throw new Exception("Incorrect legacy format");
+            string legacyMetadata = Path.ChangeExtension(legacy, ".manifest.json");
+            var redirected = JsonNode.Parse(File.ReadAllText(legacyMetadata))!;
+            redirected["bundle_source"] = @"\\unexpected\share\package.bbupdate";
+            File.WriteAllText(legacyMetadata, redirected.ToJsonString());
+            ExpectFailure(legacy);
+            Package("2.2.1", "Update");
             string first = Package("3.0.1", "Update", true);
             string setup = Package("3.0.1", "Setup");
             string later = Package("4.1.0", "Update", true);

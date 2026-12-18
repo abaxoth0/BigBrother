@@ -582,7 +582,7 @@ public class MainViewModel : ViewModelBase
         {
             var dialog = new Microsoft.Win32.OpenFileDialog {
                 Title = "Выберите пакет обновления клиента",
-                Filter = "Пакет обновления (*.exe)|*.exe",
+                Filter = ClientUpdatePublication.FileFilter,
                 CheckFileExists = true,
                 Multiselect = false
             };
@@ -620,7 +620,7 @@ public class MainViewModel : ViewModelBase
         {
             var data = await _ipcService.ClientUpdateAsync();
             var manifest = string.IsNullOrEmpty(data) ? null : JsonNode.Parse(data);
-            ClientUpdateLocation = manifest?["location"]?.GetValue<string>() ?? "";
+            ClientUpdateLocation = (manifest?["bundle_source"] ?? manifest?["location"])?.GetValue<string>() ?? "";
             ClientUpdateStatus = manifest == null ? "Обновление не опубликовано" : "Опубликована версия " + manifest["version"]?.GetValue<string>();
         }
         catch (Exception ex) { ClientUpdateStatus = ex.Message; }
@@ -632,14 +632,15 @@ public class MainViewModel : ViewModelBase
         {
             var location = NetworkShareAccess.ToUnc(ClientUpdateLocation);
             ClientUpdateLocation = location;
-            if (!location.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-                throw new IOException("Укажите сетевой путь к файлу обновления.");
-            ClientUpdateStatus = "Проверка пакета…";
+            if (!ClientUpdatePublication.Supports(location))
+                throw new IOException("Выберите файл .bbupdate из общей папки.");
+            ClientUpdateStatus = "Проверка и подготовка обновления…";
             var publication = await NetworkShareAccess.ReadAsync(location,
                 () => ClientUpdatePublication.Read(location), NetworkShareDialog.ConnectAsync);
             await _ipcService.ClientUpdateAsync(publication.Metadata, publication.IsBundle);
             await LoadClientUpdateAsync();
         }
+        catch (UnauthorizedAccessException) { ClientUpdateStatus = "Нет доступа к пакету. Для публикации нужны права на чтение и запись в общей папке."; }
         catch (Exception ex) { ClientUpdateStatus = "Ошибка публикации: " + ex.Message; }
     }
 
