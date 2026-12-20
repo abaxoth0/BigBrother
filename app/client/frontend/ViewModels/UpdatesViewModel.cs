@@ -59,6 +59,7 @@ public sealed class UpdatesViewModel : ViewModelBase
         Busy = true;
         Status = "Подготовка обновления…";
         try { await _install(update); }
+        catch (OperationCanceledException) { Status = "Обновление отменено. Можно повторить установку."; }
         catch (Exception ex)
         {
             _available = null;

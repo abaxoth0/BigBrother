@@ -502,7 +502,7 @@
                             <TextBlock Text="{Binding Status}" TextWrapping="Wrap" Margin="0,0,0,18"/>
                             <local:ReleaseVerificationBox Content="Сверять SHA-256 обновлений с GitHub перед установкой"
                                                           Margin="0,0,0,4"/>
-                            <TextBlock Text="Для ручной и автоматической установки потребуется доступ к GitHub. Настройка применяется сразу."
+                            <TextBlock Text="Если GitHub недоступен, при ручной установке можно один раз пропустить сверку. Автоматическая установка будет отложена. Несовпадение SHA-256 всегда останавливает обновление."
                                        TextWrapping="Wrap" Foreground="{StaticResource TextDim}" Margin="0,0,0,14"/>
                             <GroupBox Header="⚠ Опасно — автоматическая установка" Margin="0,0,0,18">
                                 <StackPanel Margin="10">

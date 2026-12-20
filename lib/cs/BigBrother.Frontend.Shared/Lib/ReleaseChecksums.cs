@@ -6,6 +6,9 @@ using System.Text.RegularExpressions;
 
 namespace BigBrother.Security;
 
+public sealed class ReleaseUnavailableException(string version, Exception cause)
+    : IOException($"Нет доступа к SHA256SUMS версии {version} на GitHub.", cause);
+
 public sealed class ReleaseChecksums
 {
     private const string Releases = "https://github.com/abaxoth0/BigBrother/releases/download/";
@@ -71,7 +74,17 @@ public sealed class ReleaseChecksums
                 return new ReleaseChecksums(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
             }
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        catch (TaskCanceledException ex)
+        {
+            throw new ReleaseUnavailableException(version, ex);
+        }
+        catch (HttpRequestException ex) when (ex.HttpRequestError is HttpRequestError.NameResolutionError
+            or HttpRequestError.ConnectionError or HttpRequestError.ProxyTunnelError or HttpRequestError.ResponseEnded ||
+            (int?)ex.StatusCode is 403 or 407 or 408 or 429 or 451 or >= 500 and <= 599)
+        {
+            throw new ReleaseUnavailableException(version, ex);
+        }
+        catch (HttpRequestException ex)
         {
             throw new IOException($"Не удалось получить SHA256SUMS для версии {version} с GitHub: {ex.Message}", ex);
         }

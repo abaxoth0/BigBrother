@@ -22,6 +22,7 @@ public sealed class UpdateTransaction
     public string? DriverHash { get; set; }
     public string? SourceVersion { get; set; }
     public bool Managed { get; set; }
+    public GitHubReview? GitHub { get; set; }
     public int ParentPid { get; set; }
     public ClientUpdate Update { get; set; } = null!;
     public UpdateSnapshot? Snapshot { get; set; }
@@ -194,15 +195,17 @@ public static class ClientUpdates
         return null;
     }
 
-    public static async Task<string> PrepareAsync(IpcService ipc, ClientUpdate approved, Action<string> progress, Func<string, Task> authenticate, bool managed = false)
+    internal static async Task<string> PrepareAsync(IpcService ipc, UpdateApproval approval, Action<string> progress, Func<string, Task> authenticate, bool managed = false)
     {
         RequireAdmin();
         RequireLocal(InstallDirectory);
+        var approved = approval.Package ?? throw new IOException("Нет подтверждённого пакета.");
         approved.Validate();
         var update = await CheckAsync(ipc);
         if (update == null || !approved.SamePackage(update))
             throw new IOException("Обновление на сервере изменилось. Проверьте обновления ещё раз.");
         if (!update.IsNewerThan(InstalledVersion)) throw new IOException("Установлена актуальная версия.");
+        GitHubReview.RequireMatch(approval.GitHub, update, ReleaseChecksums.Enabled(server: false), managed);
         if (managed) ManagedUpdates.RequireApprovedLocation(update);
         if (PendingRecovery(true) != null) throw new IOException("Сначала необходимо восстановить прерванное обновление. Перезапустите клиент.");
         PrivateDirectory(Root);
@@ -242,7 +245,7 @@ public static class ClientUpdates
             }
             UpdateSnapshot.WriteJson(Journal(work), new UpdateTransaction {
                 Install = InstallDirectory, Update = update, ParentPid = Environment.ProcessId,
-                SourceVersion = InstalledVersion, Managed = managed
+                SourceVersion = InstalledVersion, Managed = managed, GitHub = approval.GitHub
             }, CreatePrivateFile);
             return work;
         }
@@ -465,12 +468,8 @@ public static class ClientUpdates
         if (verifiedPackage.Length != transaction.Update.Size ||
             Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(verifiedPackage)) != transaction.Update.Sha256)
             throw new IOException("Update package verification failed.");
-        if (ReleaseChecksums.Enabled(server: false))
-        {
-            progress("Проверка SHA-256 по релизу GitHub…");
-            var checksums = await ReleaseChecksums.FetchAsync(transaction.Update.Version);
-            checksums.Verify(transaction.Update.File, transaction.Update.Sha256);
-        }
+        GitHubReview.RequireMatch(transaction.GitHub, transaction.Update,
+            ReleaseChecksums.Enabled(server: false), transaction.Managed);
         var payload = Path.Combine(work, "payload");
         PrivateDirectory(payload);
         var temporary = Path.Combine(work, "temp");

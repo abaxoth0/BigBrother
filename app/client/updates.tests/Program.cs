@@ -9,6 +9,7 @@ if (args is ["--verify-payload", var payload, var version])
 }
 
 await ReleaseChecksumsTests.Run();
+await UpdateApprovalTests.Run();
 await ManualUpdateTests.RunAsync();
 await NetworkShareTests.RunAsync();
 await StartupRecoveryTests.RunAsync();

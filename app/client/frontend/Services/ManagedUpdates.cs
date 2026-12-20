@@ -1,3 +1,4 @@
+using BigBrother.Security;
 using Microsoft.Win32;
 using System.IO;
 using System.Security.Principal;
@@ -90,7 +91,9 @@ internal static class ManagedUpdates
             RequireApprovedLocation(update);
             using var settings = Registry.LocalMachine.OpenSubKey(Settings, true)!;
             if (settings.GetValue("LastAttempt") as string == update.Sha256) return 1;
-            var staged = await ClientUpdates.PrepareAsync(ipc, update, Report,
+            var approval = await UpdateApproval.ReviewAsync(update, ReleaseChecksums.Enabled(server: false),
+                ReleaseChecksums.FetchAsync);
+            var staged = await ClientUpdates.PrepareAsync(ipc, approval, Report,
                 _ => throw new IOException("Нет доступа к общей папке от имени компьютера."), true);
             settings.SetValue("LastAttempt", update.Sha256);
             ClientUpdates.Launch(staged, true);
