@@ -1,4 +1,4 @@
-#emit PayloadFile("Maintenance", "BigBrother Maintenance.exe")
+#emit PayloadFile("Installer", "BigBrother Installer.exe")
 #emit PayloadFile("", "client-components.json")
 #emit PayloadFile("", "release-public.pem")
 #emit PayloadFile("", "client-version.txt")

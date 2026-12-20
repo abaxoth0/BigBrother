@@ -45,6 +45,7 @@ class InstallerServiceStartupTests(unittest.TestCase):
                 for tasks, backend, firewall in cases:
                     with self.subTest(tasks=tasks, backend=backend, firewall=firewall):
                         install_with(tasks)
+                        self.assertTrue((install / "Installer" / "BigBrother Installer.exe").is_file())
                         for service, expected in [("BigBrother Client", backend), ("BigBrother Firewall", firewall)]:
                             key = rf"HKLM\SYSTEM\CurrentControlSet\Services\{service}"
                             value = run("wine", "reg", "query", key, "/v", "Start", capture=True)

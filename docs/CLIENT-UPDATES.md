@@ -1,24 +1,24 @@
-# Client updates and maintenance
+# Client updates and BigBrother Installer
 
 ## Stable deployment
 
-3.0.7 is the first candidate with the independent maintenance application. Deploy the chosen stable server and client with full Setup once. Earlier beta installations are outside this update contract. Archive the actual first stable installers, checksums and a Windows VM snapshot with a registered client. Every subsequent release must upgrade that installation directly, including migrations from skipped releases.
+3.0.7 is the first candidate with the standalone BigBrother Installer. Deploy the chosen stable server and client with full Setup once. Earlier beta installations are outside this update contract. Archive the actual first stable installers, checksums and a Windows VM snapshot with a registered client. Every subsequent release must upgrade that installation directly, including migrations from skipped releases.
 
-Administrators can use the client's **Обновления** tab, opt in to automatic installation, or open **BigBrother Maintenance** from Start and select a local signed `.bbupdate`. The local option works without the GUI, discovery, SMB publication or a running backend. It still needs a working maintenance installation, a trusted release key and local elevation. The current release checks backend health before committing an upgrade.
+Administrators can use the client's **Обновления** tab, opt in to automatic installation, or open **BigBrother Installer** from Start and select a local signed `.bbupdate`. The local option works without the GUI, discovery, SMB publication or a running backend. It still needs a working copy of BigBrother Installer, a trusted release key and local elevation. The current release checks backend health before committing an upgrade.
 
 ## Update handoff
 
-The installed copy of Maintenance runs from a private transaction folder. It checks the local signing key, metadata, version, administrator approval and package bytes. The currently installed updater never needs to parse a future component plan. A signed release contains executable code that runs with administrator or SYSTEM privileges. Keep signing keys separate from the publication server. No script, executable path or command from the server is accepted as installation logic.
+The installed copy of BigBrother Installer runs from a private transaction folder. It checks the local signing key, metadata, version, administrator approval and package bytes. The currently installed updater never needs to parse a future component plan. A signed release contains executable code that runs with administrator or SYSTEM privileges. Keep signing keys separate from the publication server. No script, executable path or command from the server is accepted as installation logic.
 
 Keep the following interfaces compatible with the baseline.
 
 * Use a single format-3 bundle and the authenticated `GET_CLIENT_UPDATE_V2` response. The versioned EXE currently has a 1 GiB transfer limit. Keep update metadata below 128 KiB and its reference without notes below 8 KiB.
-* Support `/EXTRACTONLY=1 /PAYLOADFORMAT=2 /DIR="<private payload>"`. Include the self-contained `Maintenance/BigBrother Maintenance.exe` there. The old bootstrapper checks the private ACL and records the engine hash before dispatch.
+* Support `/EXTRACTONLY=1 /PAYLOADFORMAT=2 /DIR="<private payload>"`. Include the self-contained `Installer/BigBrother Installer.exe` there. The old bootstrapper checks the private ACL and records the engine hash before dispatch.
 * Accept `--execute-v1 <work-directory>` from the private copy. Keep the initial transaction fields in `UpdateTransaction` readable, including the install path, package, source version, parent PID, approval and engine hash. Keep the recovery phases and journal discoverable by the previous version. Report progress on standard output as UTF-8 lines. Exit with 0 on success, 3010 when a restart is needed, or another code on failure.
 * The incoming engine owns plan parsing, migrations, service operations, health checks and recovery. Retain readers for previously installed inventories. Record reversible changes before mutating state. Expand the backup and recovery code when adding state outside the installation directory. A future change to core service names, layout, driver handling or backend protocol needs a matching migration in the incoming engine.
-* Keep the maintenance entry point, installed version marker and release trust usable after every upgrade. Preserve the original enrollment, preferences and automatic update policy. A new engine can add operations without requiring a prior update to teach the old installer those operations.
+* Keep the installer entry point, installed version marker and release trust usable after every upgrade. Preserve the original enrollment, preferences and automatic update policy. A new engine can add operations without requiring a prior update to teach the old installer those operations.
 
-The normal GUI submits approved metadata through `INSTALL_CLIENT_UPDATE`. Its preparation worker gets authorization through `GET_APPROVED_UPDATE` and rechecks the publication. The worker exits if its original backend stops. Maintenance takes over before services stop. Use local fixed disks for the installation and staging areas. Junctions and symbolic links are rejected.
+The normal GUI submits approved metadata through `INSTALL_CLIENT_UPDATE`. Its preparation worker gets authorization through `GET_APPROVED_UPDATE` and rechecks the publication. The worker exits if its original backend stops. BigBrother Installer takes over before services stop. Use local fixed disks for the installation and staging areas. Junctions and symbolic links are rejected.
 
 ## Build and publish
 
@@ -117,11 +117,11 @@ In the installed client's **Обновления** tab, approve the UNC **direct
 
 Use a protected installation under Program Files. Grant the machine accounts read access at both the SMB and NTFS layers. A mapped drive or a user's saved password cannot be used by the scheduled task. Workgroup PCs without machine access can continue using interactive installation. Publish the usual single file on the server. Every opted-in PC with access to that directory can install that release without further confirmation. Test in a separate directory before publishing to the whole group.
 
-The visible **BigBrother Client Updates** scheduled task runs Maintenance under SYSTEM every 30 minutes and two minutes after boot. It contacts the existing local backend, verifies the installed release key and only reads an exact `BB-<24 lowercase hex digits>\BigBrother-<version>-Client-Update.exe` path under the approved directory. No credentials or commands are taken from the update plan. A stopped backend or inaccessible share delays installation. The client records its latest automatic status under the Updates tab. Once an installation attempt starts, the task will not repeatedly apply the same failed package. After investigating, retry manually or re-enable automation.
+The visible **BigBrother Client Updates** scheduled task runs BigBrother Installer under SYSTEM every 30 minutes and two minutes after boot. It contacts the existing local backend, verifies the installed release key and only reads an exact `BB-<24 lowercase hex digits>\BigBrother-<version>-Client-Update.exe` path under the approved directory. No credentials or commands are taken from the update plan. A stopped backend or inaccessible share delays installation. The client records its latest automatic status under the Updates tab. Once an installation attempt starts, the task will not repeatedly apply the same failed package. After investigating, retry manually or re-enable automation.
 
 ## Component changes
 
-**BigBrother Maintenance** applies each selected change locally. The offline filtering and notification controls use the running backend. Companion service choices come from the installed plan and only appear when that plan declares services. This release ships no extra companion services. The firewall and backend are required in this version.
+**BigBrother Installer** applies each selected change locally. The offline filtering and notification controls use the running backend. Companion service choices come from the installed plan and only appear when that plan declares services. This release ships no extra companion services. The firewall and backend are required in this version.
 
 Declare optional service IDs in both `services` and `optionalServices`. An optional service starts unregistered. Automatic mode installs and starts it. Manual mode installs it stopped. Removing it unregisters the service and retains the signed binary for local reinstallation. Updates preserve absence, startup mode and running state. Services outside the optional subset are required. A failed change attempts to restore the previous registration and state.
 
@@ -160,7 +160,7 @@ No SYSTEM service launches an installer to bypass user elevation.
 
 The client copies the package into a unique directory below
 `%ProgramData%\BigBrotherClientUpdates`, verifies its size and SHA-256, and runs
-a private copy of BigBrother Maintenance. Protected DACLs and
+a private copy of BigBrother Installer. Protected DACLs and
 Administrators ownership restrict staged packages, runners, journals and backups
 to SYSTEM/Administrators. Insecure pre-existing staging paths are rejected.
 The package runs with a protected local temporary directory and cannot reboot
@@ -185,13 +185,13 @@ the background.
 
 ### Recovering an interrupted inventory update
 
-Journals survive termination/reboot. The next client or Maintenance launch starts the retained
+Journals survive termination/reboot. The next launch of the client or BigBrother Installer starts the retained
 runner to finish recovery. If the installed GUI cannot start, run the retained
 copy from an elevated PowerShell session, substituting the transaction ID:
 
 ```powershell
 $work = "$env:ProgramData\BigBrotherClientUpdates\<transaction-id>"
-& "$work\runner\BigBrother Maintenance.exe" --apply-update $work
+& "$work\runner\BigBrother Installer.exe" --apply-update $work
 ```
 
 Backups and journals are retained after success or failure. Administrators may

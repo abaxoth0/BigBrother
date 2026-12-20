@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- BigBrother Maintenance accepts a signed local update even when the client GUI or management connection is down. Administrators can change offline filtering and notification settings and install, configure or remove declared companion services.
+- BigBrother Installer accepts a signed local update even when the client GUI or management connection is down. Administrators can change offline filtering and notification settings and install, configure or remove declared companion services.
 - Each update carries its own installer and recovery code. Release builds support multiple signatures for planned key rotation.
 
 - Installer builds emit SHA256SUMS for GitHub Releases. Both Setup programs, server publication and client installation can optionally check the exact release's SHA-256 hashes. The client checks before downloading. If GitHub is unreachable, a local administrator can skip that check once during manual installation. Automatic updates wait for access to return.

@@ -7,7 +7,7 @@ namespace frontend.Services;
 
 public static partial class ClientUpdates
 {
-    private static string EnginePath(string work) => UpdateSnapshot.SafePath(work, "payload/" + MaintenancePath);
+    private static string EnginePath(string work) => UpdateSnapshot.SafePath(work, "payload/" + InstallerPath);
 
     private static FileStream CheckPackage(UpdateTransaction transaction, string work)
     {

@@ -19,9 +19,9 @@ internal static partial class ManagedUpdates
         using var key = Registry.LocalMachine.OpenSubKey(Installer);
         if (key?.GetValue("InstallLocation") is not string path)
             throw new IOException("Не найден каталог установленного клиента.");
-        var exe = UpdateSnapshot.SafePath(path, ClientUpdates.MaintenancePath);
+        var exe = UpdateSnapshot.SafePath(path, ClientUpdates.InstallerPath);
         ClientUpdates.RequireLocal(exe);
-        if (!UpdatePlan.Names.Equals(exe, UpdateSnapshot.SafePath(ClientUpdates.InstallDirectory, ClientUpdates.MaintenancePath)) ||
+        if (!UpdatePlan.Names.Equals(exe, UpdateSnapshot.SafePath(ClientUpdates.InstallDirectory, ClientUpdates.InstallerPath)) ||
             !File.Exists(exe) || exe.Contains('%') ||
             !exe.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles) + "\\",
                 StringComparison.OrdinalIgnoreCase))

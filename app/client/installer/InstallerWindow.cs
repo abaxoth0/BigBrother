@@ -3,7 +3,7 @@ using frontend.Services;
 
 namespace frontend;
 
-internal sealed class MaintenanceWindow : Form
+internal sealed class InstallerWindow : Form
 {
     private readonly FlowLayoutPanel rows = new() {
         Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true
@@ -12,9 +12,9 @@ internal sealed class MaintenanceWindow : Form
     private readonly string install = ClientUpdates.InstallDirectory;
     private bool busy;
 
-    internal MaintenanceWindow()
+    internal InstallerWindow()
     {
-        Text = "BigBrother Maintenance";
+        Text = "BigBrother Installer";
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(680, 450);
         FormBorderStyle = FormBorderStyle.FixedDialog;

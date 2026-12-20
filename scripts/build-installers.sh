@@ -49,8 +49,8 @@ for frontend in client-frontend server-frontend; do
 done
 python3 "$SCRIPT_DIR/update_bundle.py" "$BUILD_CONFIGURATION" "$PAYLOAD_DIR"
 if [[ "$BUILD_CONFIGURATION" == Debug ]]; then
-    dotnet publish "$REPO_ROOT/app/client/maintenance" -c Debug -r win-x64 --self-contained true \
-        -p:PublishSingleFile=true -o "$PAYLOAD_DIR/Maintenance"
+    dotnet publish "$REPO_ROOT/app/client/installer" -c Debug -r win-x64 --self-contained true \
+        -p:PublishSingleFile=true -o "$PAYLOAD_DIR/Installer"
 fi
 cp "$REPO_ROOT/installer/client-components.json" "$PAYLOAD_DIR/client-components.json"
 if [[ "$BUILD_CONFIGURATION" == Release ]]; then

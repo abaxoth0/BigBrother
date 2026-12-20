@@ -61,7 +61,7 @@ or rollback. Starting the updated backend also starts its firewall.
 Normal frontend startup checks for an interrupted update before opening the main
 window, so recovery also works when the backend cannot start.
 
-[BigBrother Maintenance](CLIENT-UPDATES.md) can also stage a local signed update without contacting the backend. The incoming release supplies the installation and recovery engine.
+[BigBrother Installer](CLIENT-UPDATES.md) can also stage a local signed update without contacting the backend. The incoming release supplies the installation and recovery engine.
 
 ## Application process blacklist
 

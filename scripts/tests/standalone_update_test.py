@@ -1,4 +1,4 @@
-"""Exercise the frozen extraction command and the incoming maintenance inventory."""
+"""Exercise the frozen extraction command and the incoming installer inventory."""
 import os
 import subprocess
 import unittest
@@ -12,6 +12,6 @@ class StandaloneUpdateTests(PackageChecks, unittest.TestCase):
         self.check_packages([("BB_STANDALONE_UPDATE", "current", None, None)])
 
     def check_first_inventory_reader(self, payload, version):
-        self.assertTrue((payload / "Maintenance/BigBrother Maintenance.exe").is_file())
+        self.assertTrue((payload / "Installer/BigBrother Installer.exe").is_file())
         subprocess.run(["dotnet", "run", "--project", str(ROOT / "app/client/updates.tests"),
                         "-c", "Release", "--", "--verify-payload", str(payload), version], check=True)

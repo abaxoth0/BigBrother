@@ -80,7 +80,7 @@ def hashes(directory, names):
 
 
 def frontfiles():
-    yield "Maintenance/BigBrother Maintenance.exe"
+    yield "Installer/BigBrother Installer.exe"
     for product in ("Client", "Server"):
         for filename in (f"BigBrother {product}.exe", *DLLS):
             yield f"{product.lower()}-frontend/{filename}"
@@ -114,9 +114,9 @@ def frontends(payload):
                 cwd=ROOT,
             )
         subprocess.run([
-            "dotnet", "publish", ROOT / "app/client/maintenance", "-c", CONFIG,
+            "dotnet", "publish", ROOT / "app/client/installer", "-c", CONFIG,
             "-r", "win-x64", "--self-contained", "true", "-p:PublishSingleFile=true",
-            "--artifacts-path", Path(work) / "engine", "-o", Path(work) / "Maintenance",
+            "--artifacts-path", Path(work) / "engine", "-o", Path(work) / "Installer",
         ], check=True, cwd=ROOT)
         for name in frontfiles():
             (payload / name).parent.mkdir(exist_ok=True)

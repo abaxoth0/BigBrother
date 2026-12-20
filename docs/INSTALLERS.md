@@ -85,7 +85,7 @@ Use a clean checkout with Python 3.11+, Go, MinGW, .NET 10, Wine, Xvfb and Inno 
 scripts/publish.sh Release
 ```
 
-Release builds publish both self-contained WPF applications and the standalone Windows Maintenance application from the checked-out revision. The frontend build record includes the .NET SDK, configuration and SHA-256 of every application and required native DLL. To supply Windows-built frontends, run `py -3 scripts/release.py frontends <payload>` from the same revision on Windows and copy both frontend directories, `Maintenance` and `frontend-build.json` together. Build the native payload with `scripts/build.sh Release <payload>`, then run `scripts/build-installers.sh Release <payload> <output>`. Debug accepts the existing Visual Studio folder-publish outputs.
+Release builds publish both self-contained WPF applications and the standalone BigBrother Installer application from the checked-out revision. The frontend build record includes the .NET SDK, configuration and SHA-256 of every application and required native DLL. To supply Windows-built frontends, run `py -3 scripts/release.py frontends <payload>` from the same revision on Windows and copy both frontend directories, `Installer` and `frontend-build.json` together. Build the native payload with `scripts/build.sh Release <payload>`, then run `scripts/build-installers.sh Release <payload> <output>`. Debug accepts the existing Visual Studio folder-publish outputs.
 
 The build writes `SHA256SUMS` beside the installers. Publish that file as a separate asset on the corresponding GitHub release to enable [optional verification](CLIENT-UPDATES.md#optional-github-verification). Publish the exact qualified bytes. Rebuilding the same version produces different hashes.
 

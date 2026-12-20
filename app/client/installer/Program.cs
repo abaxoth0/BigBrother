@@ -38,7 +38,7 @@ internal static class Program
             if (ClientUpdates.PendingRecovery() is string recovery)
                 ClientUpdates.Launch(recovery);
             else
-                Application.Run(new MaintenanceWindow());
+                Application.Run(new InstallerWindow());
             return 0;
         }
         catch (Exception error)

@@ -199,8 +199,8 @@ public static partial class ClientUpdates
             else PrivateFile(path);
         });
         updatePayload.ValidateDestination(transaction.Install);
-        if (!updatePayload.NamesInPackage.Contains(MaintenancePath, UpdatePlan.Names))
-            throw new IOException("The release is missing the maintenance application.");
+        if (!updatePayload.NamesInPackage.Contains(InstallerPath, UpdatePlan.Names))
+            throw new IOException("The release is missing BigBrother Installer.");
         using (var nextKey = ReleaseSignature.LoadTrustedKey(null, payload))
         {
             var update = transaction.Update;
@@ -268,8 +268,8 @@ public static partial class ClientUpdates
                 File.Delete(input);
             });
             progress("Проверка запуска…");
-            if (UpdateSnapshot.Hash(UpdateSnapshot.SafePath(transaction.Install, MaintenancePath)) != transaction.EngineHash)
-                throw new IOException("The installed maintenance application failed verification.");
+            if (UpdateSnapshot.Hash(UpdateSnapshot.SafePath(transaction.Install, InstallerPath)) != transaction.EngineHash)
+                throw new IOException("The installed copy of BigBrother Installer failed verification.");
             service.Start();
             WaitForService(service, ServiceControllerStatus.Running);
             if (!transaction.WasRunning) await WaitForBackend();

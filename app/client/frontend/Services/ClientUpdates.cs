@@ -30,7 +30,7 @@ public sealed class UpdateTransaction
 
 public static partial class ClientUpdates
 {
-    internal const string MaintenancePath = "Maintenance/BigBrother Maintenance.exe";
+    internal const string InstallerPath = "Installer/BigBrother Installer.exe";
     private const string PrivateAcl = "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
     public static string Root => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "BigBrotherClientUpdates");
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
@@ -227,7 +227,7 @@ public static partial class ClientUpdates
             PrivateFile(package);
             var runner = Path.Combine(work, "runner");
             PrivateDirectory(runner);
-            var source = UpdateSnapshot.SafePath(InstallDirectory, MaintenancePath);
+            var source = UpdateSnapshot.SafePath(InstallDirectory, InstallerPath);
             var target = Path.Combine(runner, Path.GetFileName(source));
             using (var input = File.OpenRead(source))
             using (var output = CreatePrivateFile(target))
@@ -256,7 +256,7 @@ public static partial class ClientUpdates
         RequireAdmin();
         RequireLocal(work);
         ReadTransaction(work);
-        var executable = Path.Combine(work, "runner", Path.GetFileName(MaintenancePath));
+        var executable = Path.Combine(work, "runner", Path.GetFileName(InstallerPath));
         RequireLocal(executable);
         AssertPrivate(executable, false);
         _ = Process.Start(new ProcessStartInfo(executable) {
