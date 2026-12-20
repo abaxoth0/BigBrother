@@ -423,8 +423,11 @@ The client<->server TCP channel (:1984) is **TLS 1.2+**:
 
 Local pipes (`BigBrother.Client.Backend`, `BigBrother.Firewall`,
 `BigBrother.Server.Frontend`) are DACL-restricted to SYSTEM/Administrators/Owner,
-and the client backend additionally verifies the peer executable is the client GUI
-or backend command-line executable. The firewall additionally verifies that the
+and the client backend additionally checks the peer executable name against the
+client GUI, backend command-line executable and BigBrother Installer. The installer
+can query updates and status, control the firewall, and read or write offline
+filtering, web inspection and notification preferences. The name check alone
+does not authenticate a binary. The firewall additionally verifies that the
 peer PID belongs to the running BigBrother Client service. Both local pipes
 reject remote clients. New requests are rejected during backend shutdown.
 

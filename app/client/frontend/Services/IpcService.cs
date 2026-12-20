@@ -989,26 +989,17 @@ public class IpcService : IDisposable
 
     public async Task<bool> GetFiltrationAutoDisableAsync() => await ReadOfflinePauseAsync() ?? false;
 
-    internal async Task<bool?> ReadOfflinePauseAsync()
+    internal Task<bool?> ReadOfflinePauseAsync() => ReadFlagAsync("GET_FILTRATION_AUTO_DISABLE");
+
+    internal Task<bool?> ReadWebInspectionAsync() => ReadFlagAsync("GET_WEB_INSPECTION");
+
+    internal async Task<bool> SetWebInspectionAsync(bool enabled)
+        => (await CertificateCommandAsync("SET_WEB_INSPECTION", enabled ? "1" : "0")).status == "OK";
+
+    private async Task<bool?> ReadFlagAsync(string command)
     {
-        await _connectionLock.WaitAsync();
-        try
-        {
-            if (!await ConnectAsync()) return null;
-            try
-            {
-                var (status, data) = await SendCommandWithTimeoutAsync("GET_FILTRATION_AUTO_DISABLE", ReadTimeoutMs);
-                return status == "OK" && data.Count > 0 && data[0] is "0" or "1" ? data[0] == "1" : null;
-            }
-            finally
-            {
-                Disconnect();
-            }
-        }
-        finally
-        {
-            _connectionLock.Release();
-        }
+        var (status, data, _) = await CertificateCommandAsync(command);
+        return status == "OK" && data.Count > 0 && data[0] is "0" or "1" ? data[0] == "1" : null;
     }
 
     public async Task<bool> SetFiltrationAutoDisableAsync(bool enabled)
@@ -1078,28 +1069,7 @@ public class IpcService : IDisposable
         }
     }
 
-    public async Task<bool?> GetWindowsNotificationsAsync()
-    {
-        await _connectionLock.WaitAsync();
-        try
-        {
-            if (!await ConnectAsync()) return null;
-            try
-            {
-                var (status, data) = await SendCommandWithTimeoutAsync("GET_WINDOWS_NOTIFICATIONS", ReadTimeoutMs);
-                return status == "OK" && data.Count > 0 && (data[0] == "0" || data[0] == "1")
-                    ? data[0] == "1" : null;
-            }
-            finally
-            {
-                Disconnect();
-            }
-        }
-        finally
-        {
-            _connectionLock.Release();
-        }
-    }
+    public Task<bool?> GetWindowsNotificationsAsync() => ReadFlagAsync("GET_WINDOWS_NOTIFICATIONS");
 
     public async Task<bool> SetWindowsNotificationsAsync(bool enabled)
     {

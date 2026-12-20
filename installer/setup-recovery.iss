@@ -224,6 +224,14 @@ begin
     else RunRequired(ExpandConstant('{app}\BigBrother Web Proxy.exe'), '--disable', 'Cannot remove managed HTTPS settings.');
     SaveField('policy', 'changingWeb', '0');
   end;
+  Relative := GetIniString('policy', 'inspection', '', StateFile);
+  if Relative <> '' then
+  begin
+    RequirePlainPath(ExpandConstant('{app}\config\config.ini'));
+    if Relative = 'missing' then DeleteIniEntry('filtration', 'inspect_web_names', ExpandConstant('{app}\config\config.ini'))
+    else if not SetIniString('filtration', 'inspect_web_names', Relative, ExpandConstant('{app}\config\config.ini')) then
+      RaiseException('Cannot restore website filtering mode.');
+  end;
   Relative := GetIniString('policy', 'offline', '', StateFile);
   if Relative <> '' then
   begin

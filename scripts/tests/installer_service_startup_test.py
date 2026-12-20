@@ -22,10 +22,10 @@ class InstallerServiceStartupTests(unittest.TestCase):
             install = Path(directory) / "drive_c" / "Program Files" / "BigBrother"
             log = Path(directory) / "drive_c" / "setup-test.log"
 
-            def install_with(tasks, *, expect_success=True):
+            def install_with(tasks, *options, expect_success=True):
                 result = subprocess.run(
                     ["wine", str(setup), "/SP-", "/VERYSILENT", "/SUPPRESSMSGBOXES",
-                     "/NORESTART", r"/LOG=C:\setup-test.log", tasks],
+                     "/NORESTART", r"/LOG=C:\setup-test.log", tasks, *options],
                     env=env, stdout=subprocess.DEVNULL, timeout=120,
                 )
                 report = log.read_text(encoding="utf-8-sig", errors="replace")
@@ -51,18 +51,22 @@ class InstallerServiceStartupTests(unittest.TestCase):
                             value = run("wine", "reg", "query", key, "/v", "Start", capture=True)
                             self.assertRegex(value, rf"REG_DWORD\s+0x{expected}\b")
                 policy = install / "config" / "config.ini"
-                def offline():
+                def policy_flag(key="auto_disable"):
                     import configparser
                     settings = configparser.ConfigParser()
                     settings.read(policy, encoding="utf-8-sig")
-                    return settings.getboolean("filtration", "auto_disable", fallback=True)
-                self.assertTrue(offline())
-                install_with("/OFFLINEFILTERING=enforce")
-                self.assertFalse(offline())
+                    return settings.getboolean("filtration", key, fallback=True if key == "auto_disable" else None)
+                self.assertTrue(policy_flag())
+                self.assertIs(policy_flag("inspect_web_names"), True)
+                install_with("/OFFLINEFILTERING=enforce", "/WEBFILTERING=ip")
+                self.assertIs(policy_flag("inspect_web_names"), False)
+                self.assertFalse(policy_flag())
                 install_with("/MERGETASKS=!startclientservice")
-                self.assertFalse(offline())
-                install_with("/OFFLINEFILTERING=pause")
-                self.assertTrue(offline())
+                self.assertFalse(policy_flag())
+                self.assertIs(policy_flag("inspect_web_names"), False)
+                install_with("/OFFLINEFILTERING=pause", "/WEBFILTERING=direct")
+                self.assertIs(policy_flag("inspect_web_names"), True)
+                self.assertTrue(policy_flag())
                 with self.subTest("failed storage preparation restores prior files and service settings"):
                     version = install / "client-version.txt"
                     version.write_bytes(b"previous-installation")
@@ -84,6 +88,7 @@ class InstallerServiceStartupTests(unittest.TestCase):
                     (files / version.name).write_bytes(saved)
                     state = [
                         "[installation]", r"path=C:\Program Files\BigBrother", "count=1",
+                        "[policy]", "inspection=0",
                         "[names]", "0=" + version.name, "[files]",
                         version.name + "=" + hashlib.sha256(saved).hexdigest(),
                     ]
@@ -96,6 +101,7 @@ class InstallerServiceStartupTests(unittest.TestCase):
                     version.write_bytes(b"interrupted-replacement")
                     install_with("/TASKS=serviceautomatic", expect_success=False)
                     self.assertEqual(version.read_bytes(), saved)
+                    self.assertIs(policy_flag("inspect_web_names"), False)
                     self.assertFalse((journal / "pending").exists())
 
                     oversized.unlink()

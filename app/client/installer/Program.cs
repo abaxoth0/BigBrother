@@ -56,6 +56,7 @@ internal static class Program
             ClientSize = new Size(520, 118), Padding = new Padding(20), ControlBox = false,
             FormBorderStyle = FormBorderStyle.FixedDialog, AutoScaleMode = AutoScaleMode.Dpi
         };
+        InstallerTheme.Apply(window);
         var status = new Label { Dock = DockStyle.Fill, Text = "Проверка обновления…" };
         window.Controls.Add(status);
         window.Controls.Add(new ProgressBar { Dock = DockStyle.Bottom, Style = ProgressBarStyle.Marquee });

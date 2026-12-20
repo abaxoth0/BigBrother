@@ -12,10 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Disabling the blanket IPv6 block now applies the whitelist to IPv6 traffic. The firewall restores the saved setting before its first DNS lookup. The block remains on by default and in managed proxy mode. Upgrade older clients before disabling it or distributing IPv6 rules.
 - The firewall, server and editors support bracketed IPv6 rules with ports, priorities and exclusions. DNS learning, direct web inspection and pinned application exceptions now support IPv6.
 
-- Experimental direct filtering checks visible TLS SNI and plaintext HTTP Host against the destination’s DNS answers and current site rules. For ECH or GREASE, exact and suffix wildcard rules require a live DNS answer for the specific visible name. Administrators can reject all such offers with `reject_ech=1`. A genuinely encrypted inner name stays hidden.
+- Fresh client installations default to direct filtering. Existing installations retain their mode. Direct filtering checks visible TLS SNI and plaintext HTTP Host against the destination’s DNS answers and current site rules. For ECH or GREASE, exact and suffix wildcard rules require a live DNS answer for the specific visible name. Administrators can reject all such offers with `reject_ech=1`. A genuinely encrypted inner name stays hidden.
 - Direct inspection filters DNS queries on configured IPv4 and IPv6 resolvers using the active site rules and port priorities. This mitigates cross-host HTTP/2 connection reuse on fresh lookups. Reused encrypted requests remain outside the firewall’s visibility.
 
-- Client Setup can pause or continue network filtering offline and can install a managed HTTPS proxy for per-site enforcement. The proxy verifies upstream TLS certificates, and Setup removes its local trust and browser settings on disable or uninstall.
+- Client Setup offers direct filtering, IP-only filtering and an optional managed HTTPS proxy for per-site enforcement. It can also pause or continue network filtering offline. The proxy verifies upstream TLS certificates, and Setup removes its local trust and browser settings on disable or uninstall.
 - First enrollment requires an independently verified server certificate. Client update publication and execution verify a release signature using the public key installed by Setup or an existing administrator override.
 - Direct filtering supports administrator-managed IPv4 and IPv6 TCP endpoint exceptions scoped to an installed executable path and SHA-256 digest.
 - Windows applications such as curl can use a private loopback socket pair while filtering is active. The firewall checks both endpoint owners.
@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- BigBrother Installer accepts a signed local update even when the client GUI or management connection is down. Administrators can change offline filtering and notification settings and install, configure or remove declared companion services.
+- BigBrother Installer accepts a signed local update even when the client GUI or management connection is down. Its dark theme matches the client. Administrators can change website filtering, offline filtering and notifications, reload unavailable settings and install, configure or remove declared companion services.
 - Each update carries its own installer and recovery code. Release builds support multiple signatures for planned key rotation.
 
 - Installer builds emit SHA256SUMS for GitHub Releases. Both Setup programs, server publication and client installation can optionally check the exact release's SHA-256 hashes. The client checks before downloading. If GitHub is unreachable, a local administrator can skip that check once during manual installation. Automatic updates wait for access to return.

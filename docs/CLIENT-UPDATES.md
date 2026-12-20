@@ -121,7 +121,7 @@ The visible **BigBrother Client Updates** scheduled task runs BigBrother Install
 
 ## Component changes
 
-**BigBrother Installer** applies each selected change locally. The offline filtering and notification controls use the running backend. Companion service choices come from the installed plan and only appear when that plan declares services. This release ships no extra companion services. The firewall and backend are required in this version.
+**BigBrother Installer** applies each selected change locally. The website filtering, offline filtering and notification controls use the running backend. If settings are unavailable, start the backend and click **Обновить** to reload them. Local update selection remains available. Choosing **По имени и IP** or **Только по IP** prompts to restart a running firewall. A stopped firewall reads the choice on its next start. Use [full Client Setup](INSTALLERS.md) to enable or remove the managed HTTPS proxy and its certificate trust. Companion service choices come from the installed plan and only appear when that plan declares services. This release ships no extra companion services. The firewall and backend are required in this version.
 
 Declare optional service IDs in both `services` and `optionalServices`. An optional service starts unregistered. Automatic mode installs and starts it. Manual mode installs it stopped. Removing it unregisters the service and retains the signed binary for local reinstallation. Updates preserve absence, startup mode and running state. Services outside the optional subset are required. A failed change attempts to restore the previous registration and state.
 

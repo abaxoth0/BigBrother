@@ -12,6 +12,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.0" />
+    <EmbeddedResource Include="$(Shared)/ThemeDark.xaml" LogicalName="BigBrother.Installer.Theme" />
     <EmbeddedResource Include="../../../installer/client-payload-v1.txt" LogicalName="BigBrother.Update.LegacyFiles" />
     <Compile Include="../frontend/Services/ClientUpdates.cs;../frontend/Services/Update*.cs;../frontend/Services/ManagedUpdates.cs;../frontend/Services/CompanionManager.cs;../frontend/Services/DriverUpdate.cs" />
     <Compile Include="../frontend/Services/ClientStartup.cs;../frontend/Services/IpcService.cs;../frontend/Services/CertificateInspection.cs" />
