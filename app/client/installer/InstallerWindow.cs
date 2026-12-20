@@ -53,7 +53,8 @@ internal sealed class InstallerWindow : Form
         else
         {
             Setting("Фильтрация сайтов", "Проверка видимых имён без расшифровки HTTPS",
-                ["По имени и IP", "Только по IP"], ipc => ipc.ReadWebInspectionAsync(), SetInspectionAsync);
+                ["По имени и IP", "Только по IP"], ipc => ipc.ReadWebInspectionAsync(), SetInspectionAsync,
+                "Другие сайты на том же IP могут быть доступны");
         }
         Setting("Без связи с сервером", "Фильтрация при потере соединения",
             ["Приостановить", "Продолжать"], ipc => ipc.ReadOfflinePauseAsync(),
@@ -136,14 +137,14 @@ internal sealed class InstallerWindow : Form
     }
 
     private void Setting(string title, string hint, string[] options,
-        Func<IpcService, Task<bool?>> read, Func<IpcService, bool, Task<bool>> set)
+        Func<IpcService, Task<bool?>> read, Func<IpcService, bool, Task<bool>> set, string? alternateHint = null)
     {
         var select = Choice(title, hint, options, async choice =>
         {
             using var updateLock = ClientUpdates.LockUpdates();
             using var ipc = new IpcService();
             if (!await set(ipc, choice == 0)) throw new IOException("Не удалось изменить настройку. Проверьте службу клиента.");
-        });
+        }, alternateHint);
         readers.Add(async () =>
         {
             using var ipc = new IpcService();
@@ -155,7 +156,8 @@ internal sealed class InstallerWindow : Form
         });
     }
 
-    private Action<int?> Choice(string title, string hint, string[] options, Func<int, Task> change)
+    private Action<int?> Choice(string title, string hint, string[] options, Func<int, Task> change,
+        string? alternateHint = null)
     {
         var row = Row(76, true);
         var description = Caption(hint, 16, 38, 340, 26);
@@ -171,7 +173,12 @@ internal sealed class InstallerWindow : Form
             current = index;
             unavailable.Visible = !index.HasValue;
             unavailable.Text = "Настройка недоступна";
-            description.Text = index == -1 ? "Служба не установлена" : hint;
+            description.Text = index switch
+            {
+                -1 => "Служба не установлена",
+                1 => alternateHint ?? hint,
+                _ => hint
+            };
             for (int i = 0; i < buttons.Length; i++)
             {
                 var button = buttons[i];
@@ -206,8 +213,9 @@ internal sealed class InstallerWindow : Form
 
     private async Task RunAsync(Func<Task> action)
     {
+        if (busy) return;
         busy = true;
-        rows.Enabled = false;
+        rows.UseWaitCursor = true;
         status.Text = "";
         try { await action(); }
         catch (OperationCanceledException) { status.Text = "Отменено."; }
@@ -216,7 +224,7 @@ internal sealed class InstallerWindow : Form
             status.Text = "";
             MessageBox.Show(this, error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
-        finally { busy = false; rows.Enabled = true; }
+        finally { busy = false; rows.UseWaitCursor = false; }
     }
 
     private async Task InstallAsync()
