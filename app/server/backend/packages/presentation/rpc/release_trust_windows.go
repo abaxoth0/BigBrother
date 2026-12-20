@@ -116,3 +116,40 @@ func verifyPublication(p *updates.Publication, load func() (*rsa.PublicKey, erro
 	}
 	return nil
 }
+
+type publicationSettings struct {
+	hive registry.Key
+	path string
+}
+
+func (s publicationSettings) verification() (bool, error) {
+	k, err := registry.OpenKey(s.hive, s.path, registry.QUERY_VALUE|registry.WOW64_64KEY)
+	if errors.Is(err, registry.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer k.Close()
+	value, kind, err := k.GetIntegerValue("VerifyServerPublication")
+	if errors.Is(err, registry.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil || kind != registry.DWORD || value > 1 {
+		return false, errors.New("invalid publication verification setting")
+	}
+	return value == 1, nil
+}
+
+func (s publicationSettings) setVerification(enabled bool) error {
+	k, _, err := registry.CreateKey(s.hive, s.path, registry.SET_VALUE|registry.WOW64_64KEY)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	var value uint32
+	if enabled {
+		value = 1
+	}
+	return k.SetDWordValue("VerifyServerPublication", value)
+}

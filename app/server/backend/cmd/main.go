@@ -13,6 +13,7 @@ import (
 	"bigbrother_server_backend/packages/infrastructure/database/sqlite"
 	"bigbrother_server_backend/packages/infrastructure/firewall"
 	"bigbrother_server_backend/packages/infrastructure/notification"
+	"bigbrother_server_backend/packages/infrastructure/operators"
 	"bigbrother_server_backend/packages/infrastructure/pending"
 	"bigbrother_server_backend/packages/infrastructure/secretfs"
 	"bigbrother_server_backend/packages/infrastructure/tlsutil"
@@ -39,16 +40,39 @@ const frontendPipeBufSize = 65536
 const defaultBackendPort = 1984
 const serviceName = "BigBrother Server"
 
-// Restrict the frontend pipe to SYSTEM, Builtin Administrators and the object
-// owner. Previously everyone (WD) could drive approve/reject/user/whitelist
-// administration from any local process.
-const pipeSecurityDescriptor = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)"
-
 func main() {
-	if len(os.Args) == 2 && os.Args[1] == "--version" {
-		fmt.Println("BigBrother Server Daemon " + productVersion)
+	if len(os.Args) > 1 {
+		var err error
+		switch os.Args[1] {
+		case "--version":
+			fmt.Println("BigBrother Server Daemon " + productVersion)
+		case "--configure-operators":
+			err = operators.Configure(serviceName, log.Directory())
+		case "--check-operator", "--add-operator":
+			if len(os.Args) != 3 {
+				os.Exit(2)
+			}
+			if os.Args[1] == "--check-operator" {
+				_, err = operators.ResolveUser(os.Args[2])
+			} else {
+				err = operators.AddUser(os.Args[2])
+			}
+		case "--remove-operators":
+			err = operators.Remove()
+		default:
+			run()
+			return
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		return
 	}
+	run()
+}
+
+func run() {
 	app.InitDefaults()
 	defer func() {
 		if err := log.DefaultLogger.Stop(); err != nil {
@@ -181,7 +205,7 @@ func main() {
 			Network:            rpc.NetworkPipe,
 			InputBufferSize:    frontendPipeBufSize,
 			OutputBufferSize:   frontendPipeBufSize,
-			SecurityDescriptor: pipeSecurityDescriptor,
+			SecurityDescriptor: operators.PipeSecurity(),
 		},
 	)
 

@@ -49,7 +49,7 @@ Older manifests without notes still work and show that no description was suppli
 ## Publish one file
 
 1. Upgrade the server using **Server Setup** from the same release as the client package. For future updates, keep using the same signing identity on the build machine.
-2. Copy only `BigBrother-3.0.7-Client-Update.bbupdate` (or the corresponding newer file) to the shared updates folder. Allow the publisher to create a directory and files there. Give client accounts read access only.
+2. Copy only `BigBrother-3.0.9-Client-Update.bbupdate` (or the corresponding newer file) to the shared updates folder. Allow the publisher to create a directory and files there. Give client accounts read access only.
 3. In **Настройки → Обновления → Обновления клиентов**, click **Обзор…**, select the `.bbupdate` file and click **Опубликовать**. Existing signed sets of EXEs, manifests and signatures are available through the legacy file filter.
 
 The bundle includes the current update, release notes and signatures. The server frontend checks the signed index and executable, then publishes the verified executable in a `BB-<hash>` directory beside the selected file. Allow space for both the bundle and the extracted executable. Keep this directory readable while clients use the release. Reusing an intact directory requires only read access. If its contents are damaged, publish the original bundle in a fresh shared directory. A failed import leaves the previous server publication in effect.
@@ -82,8 +82,10 @@ Both `release.json` and the executable reference carry signatures. The reference
 
 ## Network access
 
-Both frontends run elevated, so a drive mapped in Explorer may be invisible to
-them. The server can resolve active mappings and the current account's saved
+The [server operator](INSTALLERS.md#server-operators) runs the frontend under their own Windows account.
+Grant that account read and write access to the publication share. The client frontend
+still runs elevated, so Explorer mappings may be unavailable there.
+The server can resolve active mappings and the current account's saved
 drive mappings without changing UAC policies or remapping drive letters. Saved
 UNC locations also appear in the file picker's shortcuts. Use **Сетевая папка…**
 if the file picker cannot access the share: select a saved UNC location or enter

@@ -70,6 +70,8 @@ begin
   else if Web = 'proxy' then WebPage.SelectedValueIndex := 3
   else RaiseException('WEBFILTERING must be keep, direct, ip or proxy.');
 end;
+#else
+#include "server-operators.iss"
 #endif
 
 function OpenSCManager(MachineName, DatabaseName, Access: LongWord): LongWord;
@@ -223,6 +225,9 @@ begin
     StateFile := BackupDir + '\state.ini';
     if FileExists(BackupDir + '\pending') then RestoreInstallation;
     ExtractTemporaryFiles('{app}\*');
+#if Product == "Server"
+    CheckOperator;
+#endif
     BeginRecovery;
     StopService('{#ServiceName}', False);
 #if Product == "Client"
@@ -332,7 +337,12 @@ begin
 #else
     InstallService('{#ServiceName}', ExpandConstant('{app}\{#ServiceExe}'), 'serviceautomatic',
       'Manages whitelists, clients, and serves discovery.');
+    RunRequired(ExpandConstant('{app}\{#DaemonName}'), '--configure-operators',
+      'Cannot configure BigBrother Operators. Check for an unrelated group with the same name.');
     if GetIniString('{#ServiceName}', 'running', '', StateFile) = '1' then StartAndWait('{#ServiceName}');
+    if OperatorAccount <> '' then
+      RunRequired(ExpandConstant('{app}\{#DaemonName}'), '--add-operator "' + OperatorAccount + '"',
+        'Cannot add the selected Windows user to BigBrother Operators.');
 #endif
     FinishRecovery;
     PostInstallFailed := False;
@@ -402,6 +412,7 @@ begin
       else if ExitCode <> 0 then
         Log('Notification registration cleanup returned ' + IntToStr(ExitCode));
 #if Product == "Server"
+    RunRequired(ExpandConstant('{app}\{#DaemonName}'), '--remove-operators', 'Cannot remove BigBrother Operators.');
     RemoveFirewallRule('BigBrother Server (TCP)', 'program="' + ExpandConstant('{app}\{#DaemonName}') + '" protocol=tcp');
     RemoveFirewallRule('BigBrother Discovery (UDP 42069)', 'program="' + ExpandConstant('{app}\{#DaemonName}') + '" protocol=udp');
     RemoveFirewallRule('BigBrother Server Discovery (UDP)', 'program="' + ExpandConstant('{app}\{#DaemonName}') + '" protocol=udp');

@@ -3,6 +3,21 @@ using System.IO.Pipes;
 using System.Text;
 using frontend.Services;
 
+if (OperatingSystem.IsWindows() && args is ["--check-access", "operator" or "outsider", var report])
+{
+    try
+    {
+        await OperatorAccess.CheckAsync(args[1] == "operator");
+        File.WriteAllText(report, "PASS");
+    }
+    catch (Exception error)
+    {
+        File.WriteAllText(report, error.ToString());
+        Environment.ExitCode = 1;
+    }
+    return;
+}
+
 ClientUpdatePublicationTests.Run();
 ClientUpdateBundleTests.Run();
 
@@ -208,6 +223,15 @@ using (var bounded = new IpcService(name, commandTimeoutMs: 200))
 foreach (var enabled in new[] { false, true })
 {
     var valueText = enabled ? "1" : "0";
+    var verification = await WhitelistReply(name, service => service.GetPublicationVerificationAsync(),
+        ["GET_PUBLICATION_VERIFICATION"], [valueText]);
+    Check(verification == enabled, "Incorrect publication verification state");
+    await WhitelistReply(name, async service =>
+    {
+        await service.SetPublicationVerificationAsync(enabled);
+        return true;
+    }, ["SET_PUBLICATION_VERIFICATION", "1", valueText], []);
+
     var state = await WhitelistReply(name, service => service.GetProcessBlacklistEnabledAsync(),
         ["GET_PROCESS_BLACKLIST_ENABLED"], [valueText]);
     Check(state == enabled, "Incorrect global blacklist state");

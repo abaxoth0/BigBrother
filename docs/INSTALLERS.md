@@ -287,6 +287,25 @@ Inno Setup compiler and download documentation:
 [download verification](https://jrsoftware.org/isdl-verify.php), and
 [compiler options](https://jrsoftware.org/ishelp/topic_compilercmdline.htm).
 
+## Server operators
+
+Starting with 3.0.9, run **Server Setup** once as an administrator to install the frontend and backend together. On **Server operators**, specify the Windows user who will manage BigBrother. On the first interactive installation the suggested account is the one running Setup. Replace it if you entered a different administrator's credentials for UAC. Use a local username or `DOMAIN\user`. Leave the field empty to keep current membership. For unattended installation pass `/OPERATOR="DOMAIN\user"`. Silent Setup adds nobody unless you specify the account.
+
+New members must sign out of Windows and sign back in before opening **BigBrother Server** normally. Elevated administrators retain access. The client frontend, installation, upgrades and removal still require elevation. An administrator can add or remove users later in **Computer Management → Local Users and Groups → Groups → BigBrother Operators**. End the affected user's Windows sessions when revoking access.
+
+Only assign trusted operators. Every process running as an operator can manage clients and policies, publish signed updates, change the server's GitHub verification preference, read server logs and start, stop or restart the server. Operators need separate write access to the publication share. Membership grants no service configuration rights or direct access to the private database and TLS key. The backend keeps its Windows service identity.
+
+Setup records the local group's SID. Repairs preserve membership and refuse to adopt an unrelated group of the same name. Uninstall removes the group that Setup created. Use the group exclusively for BigBrother.
+
+### Test standard user access
+
+On a disposable Windows VM, install Server Setup and leave the service stopped. From an elevated PowerShell prompt in the repository, run the following checks. The script creates two temporary standard accounts, exercises service control, the management connection, event subscription, log access, publication settings and GUI launch, then checks that an unrelated user cannot stop the service or connect. It restores the original verification preference and removes the test accounts.
+
+```powershell
+dotnet publish app/server/frontend.tests -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o build\operator-tests
+.\scripts\tests\Test-ServerOperators.ps1 -TestExecutable .\build\operator-tests\BigBrother.Server.Connectivity.Tests.exe
+```
+
 ## Server TLS identity recovery and rotation
 
 The server keeps its certificate and private key together in `data/tls` beside the private database. Back up this directory and the database with administrator-only access. New installations create and validate a complete pair before opening the database. If an established server loses an identity file or the pair fails validation, startup stops. Restore the entire original directory from a trusted backup to reconnect pinned clients.

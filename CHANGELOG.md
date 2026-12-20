@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Members of the local BigBrother Operators group can run the server frontend without elevation, control the server service, read logs and manage signed client updates. Server Setup accepts an operator account and preserves existing membership on upgrade.
+
 - BigBrother Installer accepts a signed local update even when the client GUI or management connection is down. Its dark theme matches the client. Administrators can change website filtering, offline filtering and notifications, reload unavailable settings and install, configure or remove declared companion services.
 - Each update carries its own installer and recovery code. Release builds support multiple signatures for planned key rotation.
 

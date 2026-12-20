@@ -91,3 +91,32 @@ func TestInstalledReleaseKey(t *testing.T) {
 		t.Fatal("accepted weak installed key")
 	}
 }
+
+func TestOperatorPublicationVerification(t *testing.T) {
+	path := "Software\\BigBrother-Verification-Test-" + rand.Text()
+	defer registry.DeleteKey(registry.CURRENT_USER, path)
+	h := NewFrontendHandler(nil, nil, nil, nil)
+	h.publication = publicationSettings{registry.CURRENT_USER, path}
+	const get = "GET_PUBLICATION_VERIFICATION\n\n"
+	const set = "SET_PUBLICATION_VERIFICATION\n"
+	if got := handlerResponse(t, h, get); got != "OK\n1\n0\n\n" {
+		t.Fatal(got)
+	}
+	for _, value := range []string{"1", "0"} {
+		if got := handlerResponse(t, h, set+"1\n"+value+"\n\n"); got != "OK\n\n" {
+			t.Fatal(got)
+		}
+		for _, args := range []string{"\n", "1\n2\n\n", "1\n0\n1\n1\n\n"} {
+			if got := handlerResponse(t, h, set+args); !strings.HasPrefix(got, "ERROR\n") {
+				t.Fatal(got)
+			}
+		}
+		if got := handlerResponse(t, h, get); got != "OK\n1\n"+value+"\n\n" {
+			t.Fatal(got)
+		}
+	}
+	remote := NewBackendHandler(nil, nil, nil, nil)
+	if got := handlerResponse(t, remote, set+"1\n1\n\n"); !strings.HasPrefix(got, "ERROR\n") {
+		t.Fatal("remote clients must not change server verification")
+	}
+}

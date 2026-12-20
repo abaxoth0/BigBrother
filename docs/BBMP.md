@@ -233,7 +233,7 @@ deploy updated client daemons to enable manual repair.
 
 ### Server Frontend (`\\.\pipe\BigBrother.Server.Frontend`)
 
-Used by the server frontend (C# WPF app) to manage the server.
+The server frontend uses this local pipe to manage the server. The administrator pipe also accepts [BigBrother Operators](INSTALLERS.md#server-operators) with limited pipe read and write rights. Operators have full application management privileges. Windows checks membership on each connection.
 
 The server's persisted `firewall_public_enabled` setting defaults to `1` when absent,
 including existing databases. At startup, both its TCP and UDP discovery firewall
@@ -242,6 +242,8 @@ remains limited to `LocalSubnet`. Port and profile changes require a server rest
 
 | Command | Arguments | Response Data | Description |
 |---------|-----------|---------------|-------------|
+| `GET_PUBLICATION_VERIFICATION` | none | 0 or 1 | Read the server GitHub verification preference |
+| `SET_PUBLICATION_VERIFICATION` | enabled (0/1) | none | Change only `VerifyServerPublication` through the backend |
 | `GET_ACTIVE_WHITELIST` | none | Active whitelist name | Get active whitelist |
 | `SET_ACTIVE_WHITELIST` | `name` | none | Set active whitelist |
 | `GET_SERVER_STATUS` | none | none | Check if server is running |
@@ -421,14 +423,15 @@ The client<->server TCP channel (:1984) is **TLS 1.2+**:
 - The event bus caps push subscribers (128); exceeding it returns an error.
 - Discovery (UDP 42069) rate-limits responses per source (2/s).
 
-Local pipes (`BigBrother.Client.Backend`, `BigBrother.Firewall`,
-`BigBrother.Server.Frontend`) are DACL-restricted to SYSTEM/Administrators/Owner,
-and the client backend additionally checks the peer executable name against the
-client GUI, backend command-line executable and BigBrother Installer. The installer
+Local pipes restrict access to SYSTEM, administrators and the owner. The server
+frontend pipe additionally grants the installed operator group read and write
+access without permission to create server pipe instances. The client backend
+also checks the peer executable name against the client GUI, backend command-line
+executable and BigBrother Installer. The installer
 can query updates and status, control the firewall, and read or write offline
 filtering, web inspection and notification preferences. The name check alone
 does not authenticate a binary. The firewall additionally verifies that the
-peer PID belongs to the running BigBrother Client service. Both local pipes
+peer PID belongs to the running BigBrother Client service. All three local pipes
 reject remote clients. New requests are rejected during backend shutdown.
 
 ---

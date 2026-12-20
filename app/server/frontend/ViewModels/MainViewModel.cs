@@ -234,6 +234,8 @@ public class MainViewModel : ViewModelBase
         ClearClientUpdateCommand = new RelayCommand(async _ => await ClearClientUpdateAsync(), _ => IsConnected);
         SaveServerSettingsCommand = new RelayCommand(async _ => await SaveAllServerSettingsAsync());
         CopyCertificateFingerprintCommand = new RelayCommand(_ => Clipboard.SetText(CertificateFingerprint), _ => IsConnected && CertificateFingerprint.Length == 64);
+        PublicationVerification = new ServerPolicySwitch("Сверять SHA-256 с GitHub перед публикацией",
+            _ipcService.GetPublicationVerificationAsync, _ipcService.SetPublicationVerificationAsync, AddLog);
         Filtration = new ServerPolicySwitch("Сетевая фильтрация", _ipcService.GetFiltrationEnabledAsync,
             _ipcService.SetFiltrationEnabledAsync, AddLog);
         BlacklistSwitch = new ServerPolicySwitch("Чёрный список приложений", _ipcService.GetProcessBlacklistEnabledAsync,
@@ -375,6 +377,7 @@ public class MainViewModel : ViewModelBase
                 {
                     Filtration.Disconnect();
                     BlacklistSwitch.Disconnect();
+                    PublicationVerification.Disconnect();
                     SelectedSection = NavigationSection.Main;
                 }
                 OnPropertyChanged(nameof(NotConnectedVisibility));
@@ -652,6 +655,7 @@ public class MainViewModel : ViewModelBase
 
     public ICommand SaveServerSettingsCommand { get; }
     public ICommand CopyCertificateFingerprintCommand { get; }
+    public ServerPolicySwitch PublicationVerification { get; }
     public ServerPolicySwitch Filtration { get; }
     public ServerPolicySwitch BlacklistSwitch { get; }
     public ICommand StartServiceCommand { get; }
@@ -721,7 +725,7 @@ public class MainViewModel : ViewModelBase
 
     private Task RefreshPolicyControlsAsync() =>
         Application.Current.Dispatcher.InvokeAsync(() => IsConnected && !_disposed
-            ? Task.WhenAll(Filtration.RefreshAsync(), BlacklistSwitch.RefreshAsync())
+            ? Task.WhenAll(Filtration.RefreshAsync(), BlacklistSwitch.RefreshAsync(), PublicationVerification.RefreshAsync())
             : Task.CompletedTask).Task.Unwrap();
 
     private async Task LoadLogPathAsync()
@@ -1810,6 +1814,7 @@ public class MainViewModel : ViewModelBase
         _disposed = true;
         Filtration.Disconnect();
         BlacklistSwitch.Disconnect();
+        PublicationVerification.Disconnect();
         NetworkScheme.SaveLayout();
         _countdownTimer.Stop();
         foreach (var user in AllUsers) user.Dispose();

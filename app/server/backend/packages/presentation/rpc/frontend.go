@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/windows/registry"
+
 	"bigbrother_server_backend/packages/application/processlist"
 	"bigbrother_server_backend/packages/application/settings"
 	"bigbrother_server_backend/packages/application/updates"
@@ -30,6 +32,7 @@ import (
 )
 
 type FrontendHandler struct {
+	publication            publicationSettings
 	releaseKey             func() (*rsa.PublicKey, error)
 	db                     database.DBInstance
 	connManager            connection.Manager
@@ -51,6 +54,7 @@ func NewFrontendHandler(
 		activeFingerprint = fingerprint[0]
 	}
 	return &FrontendHandler{
+		publication:            publicationSettings{registry.LOCAL_MACHINE, "SOFTWARE\\BigBrother\\Updates"},
 		releaseKey:             machineReleaseKey,
 		db:                     db,
 		connManager:            connManager,
@@ -824,6 +828,31 @@ func (h *FrontendHandler) handle(conn net.Conn) {
 
 		case "GET_LOG_PATH":
 			writeTLVResponse(conn, h.getLogPath())
+
+		case "GET_PUBLICATION_VERIFICATION":
+			if len(args) != 0 {
+				writeErrorTLV(conn, "Expected no arguments")
+				continue
+			}
+			enabled, err := h.publication.verification()
+			if err != nil {
+				writeErrorTLV(conn, err.Error())
+			} else if enabled {
+				writeTLVResponse(conn, "1")
+			} else {
+				writeTLVResponse(conn, "0")
+			}
+
+		case "SET_PUBLICATION_VERIFICATION":
+			if len(args) != 1 || (args[0] != "0" && args[0] != "1") {
+				writeErrorTLV(conn, "Expected verification value 0 or 1")
+				continue
+			}
+			if err := h.publication.setVerification(args[0] == "1"); err != nil {
+				writeErrorTLV(conn, err.Error())
+				continue
+			}
+			writeOK(conn)
 
 		case "GET_WINDOWS_NOTIFICATIONS":
 			value, err := h.db.GetSetting("windows_notifications_enabled")
