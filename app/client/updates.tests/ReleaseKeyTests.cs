@@ -12,6 +12,18 @@ internal static class ReleaseKeyTests
         const string name = "release-public.pem";
         using var signer = RSA.Create(3072);
         string pem = signer.ExportSubjectPublicKeyInfoPem();
+        using var next = RSA.Create(3072);
+        byte[] index = "release"u8.ToArray();
+        string Sign(RSA key) => Convert.ToBase64String(key.SignData(index, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+        string signatures = Sign(next) + "." + Sign(signer);
+        ReleaseSignature.VerifySignatures(signer, index, signatures);
+        ReleaseSignature.VerifySignatures(next, index, signatures);
+        try
+        {
+            ReleaseSignature.VerifySignatures(signer, index, Sign(next));
+            throw new Exception("An unrelated release key was trusted.");
+        }
+        catch (IOException) { }
 
         void Reject(string? configured)
         {

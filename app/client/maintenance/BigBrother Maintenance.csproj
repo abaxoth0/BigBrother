@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationManifest>../frontend/app.manifest</ApplicationManifest>
+    <ApplicationIcon>../../../assets/icons/BigBrother_Client_Frontend.ico</ApplicationIcon>
+    <Shared>../../../lib/cs/BigBrother.Frontend.Shared</Shared>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.0" />
+    <EmbeddedResource Include="../../../installer/client-payload-v1.txt" LogicalName="BigBrother.Update.LegacyFiles" />
+    <Compile Include="../frontend/Services/ClientUpdates.cs;../frontend/Services/Update*.cs;../frontend/Services/ManagedUpdates.cs;../frontend/Services/CompanionManager.cs;../frontend/Services/DriverUpdate.cs" />
+    <Compile Include="../frontend/Services/ClientStartup.cs;../frontend/Services/IpcService.cs;../frontend/Services/CertificateInspection.cs" />
+    <Compile Include="$(Shared)/BuildVersion.cs;$(Shared)/Lib/Release*.cs;$(Shared)/Lib/LogParser.cs;$(Shared)/Models/SharedModels.cs;$(Shared)/Services/NetworkShareAccess.cs" />
+    <Compile Include="$(Shared)/Services/ClientUpdateBundle.cs" />
+  </ItemGroup>
+</Project>

@@ -8,6 +8,8 @@ namespace frontend.Services;
 
 internal sealed record UpdatePlan(int Format, string[] Services, IniMigration[] Migrations)
 {
+    public string[] OptionalServices { get; init; } = [];
+
     internal const string Name = "client-components.json";
     internal static readonly UpdatePlan Empty = new(1, [], []);
     internal static string Image(string id) => $"Components/{id}.exe";
@@ -24,6 +26,9 @@ internal sealed record UpdatePlan(int Format, string[] Services, IniMigration[] 
             UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, MaxDepth = 8
         });
         if (plan == null || plan.Format != 1 || plan.Services == null || plan.Migrations == null ||
+            plan.OptionalServices == null || plan.OptionalServices.Length > 64 ||
+            plan.OptionalServices.Distinct(Names).Count() != plan.OptionalServices.Length ||
+            plan.OptionalServices.Except(plan.Services, Names).Any() ||
             plan.Services.Length > 64 || plan.Services.Distinct(Names).Count() != plan.Services.Length)
             throw new IOException("Unsupported client component plan.");
         foreach (var id in plan.Services)
@@ -148,10 +153,37 @@ public sealed record ServiceChanges(CompanionService[] Before, CompanionService[
                     throw new IOException($"Service already exists outside this installation: {id}");
                 before.Add(current);
             }
-            if (incoming.Services.Contains(id, UpdatePlan.Names))
+            if (incoming.Services.Contains(id, UpdatePlan.Names) &&
+                (current != null || !incoming.OptionalServices.Contains(id, UpdatePlan.Names)))
                 after.Add(current ?? new CompanionService(id, true, true));
         }
         return new(before.ToArray(), after.ToArray());
+    }
+
+    internal static ServiceChanges Configure(ICompanionManager manager, UpdatePlan plan, string id, bool? automatic)
+    {
+        if (!plan.Services.Contains(id, UpdatePlan.Names) ||
+            (automatic == null && !plan.OptionalServices.Contains(id, UpdatePlan.Names)))
+            throw new IOException("Invalid component selection.");
+        var current = manager.Inspect(id);
+        CompanionService[] before = current == null ? [] : [current];
+        CompanionService[] after = automatic is bool start ? [new(id, start, start)] : [];
+        return new(before, after);
+    }
+
+    internal void Apply(ICompanionManager manager)
+    {
+        try
+        {
+            Stop(manager, false);
+            Reconcile(manager, false);
+        }
+        catch
+        {
+            Stop(manager, true);
+            Reconcile(manager, true);
+            throw;
+        }
     }
 
     internal void Stop(ICompanionManager manager, bool recovery)
@@ -170,6 +202,12 @@ public sealed record ServiceChanges(CompanionService[] Before, CompanionService[
         foreach (var service in desired)
         {
             var existing = manager.Inspect(service.Id);
+            if (existing != null && existing.Automatic != service.Automatic)
+            {
+                if (existing.Running) manager.Stop(service.Id);
+                manager.Remove(service.Id);
+                existing = null;
+            }
             if (existing == null) manager.Register(service.Id, service.Automatic);
             if (service.Running && existing?.Running != true) manager.Start(service.Id);
             if (manager.Inspect(service.Id) != service)

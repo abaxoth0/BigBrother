@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"bigbrother_server_backend/packages/application/updates"
 	"golang.org/x/sys/windows/registry"
@@ -80,12 +81,25 @@ func verifyRelease(key *rsa.PublicKey, m *updates.Manifest) error {
 	if m.File != "BigBrother-"+m.Version+"-Client-Update.exe" && m.File != "BigBrother-"+m.Version+"-Client-Setup.exe" {
 		return errors.New("invalid signed package name")
 	}
-	sig, err := base64.StdEncoding.DecodeString(m.Signature)
-	if err != nil || len(sig) != key.Size() {
-		return errors.New("release signature missing or invalid")
+	signatures := strings.Split(m.Signature, ".")
+	if len(m.Signature) > 4096 || len(signatures) > 4 {
+		return errors.New("invalid release signature list")
 	}
 	hash := sha256.Sum256([]byte(fmt.Sprintf("BigBrother release v1\n%s\n%s\n%d\n%s\n", m.Version, m.File, m.Size, m.SHA256)))
-	return rsa.VerifyPKCS1v15(key, crypto.SHA256, hash[:], sig)
+	trusted := false
+	for _, part := range signatures {
+		sig, err := base64.StdEncoding.DecodeString(part)
+		if err != nil || len(sig) < 384 || len(sig) > 1024 {
+			return errors.New("release signature missing or invalid")
+		}
+		if len(sig) == key.Size() && rsa.VerifyPKCS1v15(key, crypto.SHA256, hash[:], sig) == nil {
+			trusted = true
+		}
+	}
+	if !trusted {
+		return errors.New("untrusted release signature")
+	}
+	return nil
 }
 
 func verifyPublication(p *updates.Publication, load func() (*rsa.PublicKey, error)) error {

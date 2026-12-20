@@ -55,7 +55,14 @@ def sign(key, message):
     return signature
 
 
-def signed_manifest(package, key):
+def signatures(keys, message):
+    encoded = ".".join(base64.b64encode(sign(key, message)).decode("ascii") for key in keys)
+    if len(encoded) > 4096:
+        raise ValueError("Release signatures exceed the update protocol limit.")
+    return encoded
+
+
+def signed_manifest(package, keys):
     metadata = json.loads(package.with_suffix(".manifest.json").read_text(encoding="utf-8-sig"))
     version = metadata["version"]
     if package.name != metadata["file"] or package.name not in (
@@ -68,7 +75,7 @@ def signed_manifest(package, key):
     if metadata["sha256"] != digest or metadata["size"] != size or not 2 <= size <= 1024**3:
         raise ValueError(f"Package differs from manifest or exceeds the transfer limit: {package}")
     message = f"BigBrother release v1\n{version}\n{package.name}\n{size}\n{digest}\n".encode()
-    metadata["signature"] = base64.b64encode(sign(key, message)).decode("ascii")
+    metadata["signature"] = signatures(keys, message)
     return metadata
 
 
@@ -78,41 +85,35 @@ def prepare(payload, key):
     Path(f.name).replace(payload / PUBLIC_KEY)
 
 
-def bundle(directory, version, key, payload):
+def bundle(directory, version, key, payload, previous=()):
     if (payload / PUBLIC_KEY).read_bytes() != public_key(key):
         raise ValueError("Installer and update signing keys differ. Rebuild the installers.")
-    packages = {
-        "primary": directory / f"BigBrother-{version}-Client-Update.exe",
-        "legacy_bridge": directory / "BigBrother-2.2.1-Client-Update.exe",
-        "legacy_setup": directory / f"BigBrother-{version}-Client-Setup.exe",
-        "inventory_bridge": directory / "BigBrother-3.0.1-Client-Update.exe",
-    }
-    manifests = {role: signed_manifest(path, key) for role, path in packages.items()}
-    primary = manifests["primary"]
-    if primary.get("publication_format") != 2 or len(set(packages.values())) != 4:
-        raise ValueError("Expected a routed update newer than the inventory bridge.")
-    metadata = json.dumps(primary | {k: v for k, v in manifests.items() if k != "primary"},
-                          ensure_ascii=False, separators=(",", ":")).encode()
-    target = packages["primary"].with_suffix(".bbupdate")
+    package = directory / f"BigBrother-{version}-Client-Update.exe"
+    keys = [key, *previous]
+    if len(keys) > 4 or len({public_key(k) for k in keys}) != len(keys):
+        raise ValueError("Expected up to four distinct signing identities.")
+    primary = signed_manifest(package, keys)
+    if primary.get("publication_format") != 3:
+        raise ValueError("Expected a standalone update.")
+    metadata = json.dumps(primary, ensure_ascii=False, separators=(",", ":")).encode()
+    target = package.with_suffix(".bbupdate")
     with tempfile.TemporaryDirectory(dir=directory) as temp:
         staged = Path(temp) / target.name
         with zipfile.ZipFile(staged, "x", compression=zipfile.ZIP_STORED, allowZip64=False) as archive:
             archive.writestr("release.json", metadata)
-            archive.writestr("release.sig", sign(key, metadata))
-            for role, path in packages.items():
-                with path.open("rb") as source, archive.open(path.name, "w") as entry:
-                    digest = hashlib.sha256()
-                    while block := source.read(1024 * 1024):
-                        digest.update(block)
-                        entry.write(block)
-                    if digest.hexdigest() != manifests[role]["sha256"]:
-                        raise ValueError(f"Package changed while bundling: {path}")
+            archive.writestr("release.sig", signatures(keys, metadata))
+            with package.open("rb") as source, archive.open(package.name, "w") as entry:
+                digest = hashlib.sha256()
+                while block := source.read(1024 * 1024):
+                    digest.update(block)
+                    entry.write(block)
+                if digest.hexdigest() != primary["sha256"]:
+                    raise ValueError(f"Package changed while bundling: {package}")
         staged.replace(target)
     return target
 
 
 def main():
-    from release import verify_archive
     from version import read_version
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -124,9 +125,14 @@ def main():
     if args.bundle is None:
         prepare(args.payload, key)
     else:
-        if args.configuration == "Release":
-            verify_archive(Path(os.environ["BB_UPDATE_BRIDGES"]), args.bundle)
-        result = bundle(args.bundle, read_version(), key, args.payload)
+        previous = []
+        if args.configuration == "Release" and os.environ.get("BB_PREVIOUS_RELEASE_KEYS"):
+            for name in os.environ["BB_PREVIOUS_RELEASE_KEYS"].split(os.pathsep):
+                path = Path(name).expanduser().resolve(strict=True)
+                if not path.is_file() or path.stat().st_mode & 0o077:
+                    raise ValueError("Expected a private previous signing identity.")
+                previous.append(path)
+        result = bundle(args.bundle, read_version(), key, args.payload, previous)
         print(f"Single-file publication: {result}")
 
 

@@ -157,3 +157,32 @@ func TestBundleSourceOnlyBelongsToAdminPublication(t *testing.T) {
 		}
 	}
 }
+
+func TestStandalonePublication(t *testing.T) {
+	pkg := releasePackage("5.0.0", "Update", "a")
+	pkg.PublicationFormat = 3
+	pkg.Location = `\\school\updates\BB-0123456789abcdef01234567\` + pkg.File
+	pkg.Signature = "signature"
+	p := Publication{Package: *pkg, BundleSource: `\\school\updates\new.bbupdate`}
+	parse := func() error {
+		data, _ := json.Marshal(p)
+		_, err := ParsePublication(string(data))
+		return err
+	}
+	if err := parse(); err != nil {
+		t.Fatal(err)
+	}
+	if p.Select("GET_CLIENT_UPDATE_V2", true) != &p.Manifest ||
+		p.Select("GET_CLIENT_SETUP_UPDATE", false) != nil || p.Select("GET_CLIENT_UPDATE", true) != nil {
+		t.Fatal("incorrect standalone routing")
+	}
+	p.LegacySetup = pkg
+	if parse() == nil {
+		t.Fatal("accepted extra package")
+	}
+	p.LegacySetup = nil
+	p.Location = `\\other\share\` + p.File
+	if parse() == nil {
+		t.Fatal("accepted wrong staging directory")
+	}
+}

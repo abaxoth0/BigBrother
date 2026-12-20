@@ -11,14 +11,6 @@ public partial class App : System.Windows.Application
 
     protected override async void OnStartup(StartupEventArgs e)
     {
-        if (e.Args is ["--managed-update"] or ["--apply-managed-update", _])
-        {
-            ShutdownMode = ShutdownMode.OnExplicitShutdown;
-            int result = await Task.Run(() => ManagedUpdates.RunAsync(e.Args.Length == 2 ? e.Args[1] : null));
-            Shutdown(result);
-            return;
-        }
-
         if (!ElevationHelper.IsAdmin())
         {
             ElevationHelper.TryElevate();
@@ -26,19 +18,11 @@ public partial class App : System.Windows.Application
             return;
         }
 
-        if (e.Args is ["--install-components"] or ["--remove-components"] or
-            ["--enable-managed-updates", _] or ["--disable-managed-updates"])
+        if (e.Args is ["--enable-managed-updates", _] or ["--disable-managed-updates"])
         {
             try
             {
-                switch (e.Args[0])
-                {
-                    case "--enable-managed-updates": ManagedUpdates.Configure(e.Args[1]); break;
-                    case "--disable-managed-updates": ManagedUpdates.Configure(null); break;
-                    default:
-                        new CompanionManager(ClientUpdates.InstallDirectory).Setup(e.Args[0] == "--remove-components");
-                        break;
-                }
+                ManagedUpdates.Configure(e.Args.Length == 2 ? e.Args[1] : null);
                 Shutdown(0);
             }
             catch (Exception error)
@@ -51,14 +35,6 @@ public partial class App : System.Windows.Application
 
         AppearanceSettings.Current.Initialize("Client");
         base.OnStartup(e);
-        if (e.Args.Length == 2 && e.Args[0] == "--apply-update")
-        {
-            var progress = new UpdateProgressWindow();
-            MainWindow = progress;
-            progress.Show();
-            _ = ApplyUpdateAsync(e.Args[1], progress);
-            return;
-        }
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
         try
         {
@@ -92,19 +68,6 @@ public partial class App : System.Windows.Application
         ShutdownMode = ShutdownMode.OnLastWindowClose;
         MainWindow = new MainWindow();
         MainWindow.Show();
-    }
-
-    private static async Task ApplyUpdateAsync(string work, UpdateProgressWindow progress)
-    {
-        try
-        {
-            await Task.Run(() => ClientUpdates.ApplyAsync(work, progress.Report));
-            progress.Finish(ClientUpdates.NeedsRestart(work) ? ClientUpdates.RestartMessage : "Обновление завершено. Клиент можно открыть снова.");
-        }
-        catch (Exception ex)
-        {
-            progress.Finish("Не удалось обновить клиент.\n" + ex.Message);
-        }
     }
 
     private static bool ConfirmOfflineUpdate(Window owner, string version) =>

@@ -54,6 +54,8 @@ internal static class UpdatePlanTests
         File.WriteAllText(binary, "fixture");
         images[UpdatePlan.Image("Report")] = UpdateSnapshot.Hash(binary);
         var plan = Read(valid);
+        var optional = Read(valid.Replace("\"services\"", "\"optionalServices\":[\"Report\"],\"services\""));
+        Reject(() => Read(valid.Replace("\"services\"", "\"optionalServices\":[\"Unknown\"],\"services\"")));
         Reject(() => Read(valid.Replace("Report", "../Other")));
         Reject(() => Read(valid.Replace("Report", """Report","REPORT""")));
         Reject(() => Read(valid.Replace("\"format\":1", "\"format\":1,\"format\":1")));
@@ -62,6 +64,17 @@ internal static class UpdatePlanTests
         Reject(() => Read(valid));
 
         var services = new Services();
+        Reject(() => ServiceChanges.Configure(services, plan, "Report", null));
+        Reject(() => ServiceChanges.Configure(services, optional, "Unknown", true));
+        Check(ServiceChanges.Capture(services, UpdatePlan.Empty, optional).After.Length == 0);
+        ServiceChanges.Configure(services, optional, "Report", true).Apply(services);
+        Check(services.State["Report"] == new CompanionService("Report", true, true));
+        ServiceChanges.Configure(services, optional, "Report", false).Apply(services);
+        Check(ServiceChanges.Capture(services, optional, optional).After.Single() == new CompanionService("Report", false, false));
+        ServiceChanges.Configure(services, optional, "Report", null).Apply(services);
+        Check(services.State.Count == 0);
+        Reject(() => ServiceChanges.Configure(services, plan with { Services = ["Failed"] }, "Failed", true).Apply(services));
+        Check(services.State.Count == 0);
         services.State.Add("Old", new("Old", true, true));
         services.State.Add("Paused", new("Paused", false, false));
         var old = plan with { Services = ["Old", "Paused"] };

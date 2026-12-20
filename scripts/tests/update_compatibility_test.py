@@ -143,43 +143,8 @@ class UpdateRouteLayoutTests(unittest.TestCase):
         check_route_layout(["old", "gui/client"], ["new/deep/helper", "GUI/CLIENT"])
 
 
-@unittest.skipUnless(shutil.which("dotnet"), "requires the .NET SDK")
-class UpdateCompatibilityTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.work = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(cls.work.cleanup)
-        cls.validators, cls.layouts = build_validators(Path(cls.work.name))
-
-    def check_client(self, version, payload, accepted):
-        result = subprocess.run(["dotnet", str(self.validators), version, str(payload)], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0 if accepted else 1, result.stderr)
-        if not accepted:
-            self.assertEqual(result.stderr.strip(), FILE_ERROR)
-
-    def test_shipped_validators_detect_the_original_2x_to_3x_failure(self):
-        legacy = self.layouts["2.2.0"]
-        current = self.layouts["3.0.0"]
-        self.assertEqual(len(legacy), 12)
-        self.assertEqual(legacy | {"BigBrother Process Monitor.exe"}, current)
-        for version in ("2.1.0", "2.1.1"):
-            self.assertEqual(self.layouts[version], legacy)
-        with tempfile.TemporaryDirectory() as root:
-            for version in RELEASES:
-                for label, layout, accepted in [
-                    ("legacy", legacy, version != "3.0.0"),
-                    ("monitor", current, version == "3.0.0"),
-                    ("missing", self.layouts[version] - {"GUI/BigBrother Client.exe"}, False),
-                    ("replaced", (self.layouts[version] - {"WinDivert.dll"}) | {"extra.dll"}, False),
-                ]:
-                    with self.subTest(client=version, package=label):
-                        directory = Path(root) / version / label
-                        write_layout(directory, layout)
-                        self.check_client(version, directory, accepted)
-
-    @unittest.skipUnless(any(os.environ.get(key) for key, *_ in PACKAGE_CASES),
-                         "requires a built Client Update package and Wine")
-    def test_published_packages(self):
+class PackageChecks:
+    def check_packages(self, cases):
         with tempfile.TemporaryDirectory() as folder:
             prefix = Path(folder) / "wine"
             prefix.mkdir()
@@ -205,7 +170,7 @@ class UpdateCompatibilityTests(unittest.TestCase):
             try:
                 run("wineserver", "-p")
                 run("wine", "winecfg", "-v", "win11")
-                for variable, name, package_version, layout in PACKAGE_CASES:
+                for variable, name, package_version, layout in cases:
                     if not os.environ.get(variable):
                         continue
                     with self.subTest(package=name):
@@ -246,63 +211,6 @@ class UpdateCompatibilityTests(unittest.TestCase):
             finally:
                 subprocess.run(["wineserver", "-k"], env=env, check=False)
                 subprocess.run(["wineserver", "-w"], env=env, check=False, timeout=30)
-
-    def check_first_inventory_reader(self, payload, version):
-        subprocess.run(["dotnet", str(self.validators), "3.0.1", str(payload), version], check=True)
-
-    def check_service_migration(self, installation, setup, run):
-        metadata = manifest_for(setup)
-        self.assertEqual((installation / "client-version.txt").read_text().strip(), "2.2.1")
-        run("wine", "sc", "create", "BigBrother Firewall", "binPath=", r'"C:\bridge\BigBrother Firewall.exe"',
-            "start=", "demand")
-        state = {
-            "client_sigkey.key": b"existing client identity",
-            "config/config.ini": b"[server]\r\naddress=classroom.example\r\n",
-            "whitelist.txt": b"classroom.example\r\n",
-        }
-        for name, content in state.items():
-            path = installation / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(content)
-
-        transaction = "af4672ba8c4d4daf98f0adafbf845770"
-        work = installation.parent / "ProgramData" / "BigBrotherClientUpdates" / transaction
-        work.mkdir(parents=True)
-        journal = work / "transaction.json"
-        journal.write_text(json.dumps({"Phase": "legacy-setup", "Install": r"C:\bridge"}))
-        (installation / "WinDivert.dll").write_bytes(b"outdated library")
-        # Keep a Windows read handle open without write or delete sharing during the migration.
-        locker = installation.parent / "lock-driver.exe"
-        subprocess.run(["x86_64-w64-mingw32-gcc", str(ROOT / "scripts/tests/update-compatibility/lock-driver.c"),
-                        "-o", str(locker)], check=True)
-        with subprocess.Popen(["wine", str(locker)], env=dict(os.environ, WINEPREFIX=str(installation.parents[1]),
-                              WINEDEBUG="-all"), stdin=subprocess.PIPE, stdout=subprocess.PIPE) as lock:
-            try:
-                self.assertEqual(lock.stdout.readline().strip(), b"locked")
-                run("wine", str(setup.resolve()), "/SP-", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
-                    r"/DIR=C:\bridge", "/TASKS=servicemanual")
-            finally:
-                lock.communicate(b"\n", timeout=15)
-        self.assertEqual(lock.returncode, 0)
-        key = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{23D8A0D8-6A0C-4D53-80D8-050C4CD2C1AB}_is1"
-        location = run("wine", "reg", "query", key, "/v", "InstallLocation", capture=True)
-        self.assertIn(rb"C:\bridge", location.stdout)
-        receipt = run("wine", "reg", "query", key, "/v", "PreviousUpdateTransactions", capture=True)
-        self.assertIn((transaction + "=" + hashlib.sha256(journal.read_bytes()).hexdigest()).encode(), receipt.stdout.lower())
-        for name, content in state.items():
-            self.assertEqual((installation / name).read_bytes(), content, name)
-        self.assertEqual((installation / "client-version.txt").read_text().strip(), metadata["version"])
-        installed = self.check_inventory(installation, installed=True)
-        update_inventory = installation.parent / "current" / "client-payload-v2.txt"
-        if update_inventory.exists():
-            self.assertEqual(installed, self.read_inventory(update_inventory))
-        for service, executable in (("BigBrother Client", "BigBrother Client Daemon.exe"),
-                                    ("BigBrother Firewall", "BigBrother Firewall.exe")):
-            key = rf"HKLM\SYSTEM\CurrentControlSet\Services\{service}"
-            image = run("wine", "reg", "query", key, "/v", "ImagePath", capture=True)
-            self.assertIn(("C:\\bridge\\" + executable).encode(), image.stdout)
-            mode = run("wine", "reg", "query", key, "/v", "Start", capture=True)
-            self.assertRegex(mode.stdout, rb"REG_DWORD\s+0x3\b")
 
     def read_inventory(self, inventory):
         hashes = {}
@@ -360,3 +268,100 @@ class UpdateCompatibilityTests(unittest.TestCase):
             "dotnet", "run", "--project", str(ROOT / "app/client/updates.tests"),
             "-p:NuGetAudit=false", "--", "--verify-payload", str(updated), version,
         ], cwd=ROOT, check=True, timeout=120)
+
+
+@unittest.skipUnless(shutil.which("dotnet"), "requires the .NET SDK")
+class UpdateCompatibilityTests(PackageChecks, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.work = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.work.cleanup)
+        cls.validators, cls.layouts = build_validators(Path(cls.work.name))
+
+    def check_client(self, version, payload, accepted):
+        result = subprocess.run(["dotnet", str(self.validators), version, str(payload)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0 if accepted else 1, result.stderr)
+        if not accepted:
+            self.assertEqual(result.stderr.strip(), FILE_ERROR)
+
+    def test_shipped_validators_detect_the_original_2x_to_3x_failure(self):
+        legacy = self.layouts["2.2.0"]
+        current = self.layouts["3.0.0"]
+        self.assertEqual(len(legacy), 12)
+        self.assertEqual(legacy | {"BigBrother Process Monitor.exe"}, current)
+        for version in ("2.1.0", "2.1.1"):
+            self.assertEqual(self.layouts[version], legacy)
+        with tempfile.TemporaryDirectory() as root:
+            for version in RELEASES:
+                for label, layout, accepted in [
+                    ("legacy", legacy, version != "3.0.0"),
+                    ("monitor", current, version == "3.0.0"),
+                    ("missing", self.layouts[version] - {"GUI/BigBrother Client.exe"}, False),
+                    ("replaced", (self.layouts[version] - {"WinDivert.dll"}) | {"extra.dll"}, False),
+                ]:
+                    with self.subTest(client=version, package=label):
+                        directory = Path(root) / version / label
+                        write_layout(directory, layout)
+                        self.check_client(version, directory, accepted)
+
+    @unittest.skipUnless(any(os.environ.get(key) for key, *_ in PACKAGE_CASES),
+                         "requires a built Client Update package and Wine")
+    def test_published_packages(self):
+        self.check_packages(PACKAGE_CASES)
+
+    def check_first_inventory_reader(self, payload, version):
+        subprocess.run(["dotnet", str(self.validators), "3.0.1", str(payload), version], check=True)
+
+    def check_service_migration(self, installation, setup, run):
+        metadata = manifest_for(setup)
+        self.assertEqual((installation / "client-version.txt").read_text().strip(), "2.2.1")
+        run("wine", "sc", "create", "BigBrother Firewall", "binPath=", r'"C:\bridge\BigBrother Firewall.exe"',
+            "start=", "demand")
+        state = {
+            "client_sigkey.key": b"existing client identity",
+            "config/config.ini": b"[server]\r\naddress=classroom.example\r\n",
+            "whitelist.txt": b"classroom.example\r\n",
+        }
+        for name, content in state.items():
+            path = installation / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+
+        transaction = "af4672ba8c4d4daf98f0adafbf845770"
+        work = installation.parent / "ProgramData" / "BigBrotherClientUpdates" / transaction
+        work.mkdir(parents=True)
+        journal = work / "transaction.json"
+        journal.write_text(json.dumps({"Phase": "legacy-setup", "Install": r"C:\bridge"}))
+        (installation / "WinDivert.dll").write_bytes(b"outdated library")
+        # Keep a Windows read handle open without write or delete sharing during the migration.
+        locker = installation.parent / "lock-driver.exe"
+        subprocess.run(["x86_64-w64-mingw32-gcc", str(ROOT / "scripts/tests/update-compatibility/lock-driver.c"),
+                        "-o", str(locker)], check=True)
+        with subprocess.Popen(["wine", str(locker)], env=dict(os.environ, WINEPREFIX=str(installation.parents[1]),
+                              WINEDEBUG="-all"), stdin=subprocess.PIPE, stdout=subprocess.PIPE) as lock:
+            try:
+                self.assertEqual(lock.stdout.readline().strip(), b"locked")
+                run("wine", str(setup.resolve()), "/SP-", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+                    r"/DIR=C:\bridge", "/TASKS=servicemanual")
+            finally:
+                lock.communicate(b"\n", timeout=15)
+        self.assertEqual(lock.returncode, 0)
+        key = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{23D8A0D8-6A0C-4D53-80D8-050C4CD2C1AB}_is1"
+        location = run("wine", "reg", "query", key, "/v", "InstallLocation", capture=True)
+        self.assertIn(rb"C:\bridge", location.stdout)
+        receipt = run("wine", "reg", "query", key, "/v", "PreviousUpdateTransactions", capture=True)
+        self.assertIn((transaction + "=" + hashlib.sha256(journal.read_bytes()).hexdigest()).encode(), receipt.stdout.lower())
+        for name, content in state.items():
+            self.assertEqual((installation / name).read_bytes(), content, name)
+        self.assertEqual((installation / "client-version.txt").read_text().strip(), metadata["version"])
+        installed = self.check_inventory(installation, installed=True)
+        update_inventory = installation.parent / "current" / "client-payload-v2.txt"
+        if update_inventory.exists():
+            self.assertEqual(installed, self.read_inventory(update_inventory))
+        for service, executable in (("BigBrother Client", "BigBrother Client Daemon.exe"),
+                                    ("BigBrother Firewall", "BigBrother Firewall.exe")):
+            key = rf"HKLM\SYSTEM\CurrentControlSet\Services\{service}"
+            image = run("wine", "reg", "query", key, "/v", "ImagePath", capture=True)
+            self.assertIn(("C:\\bridge\\" + executable).encode(), image.stdout)
+            mode = run("wine", "reg", "query", key, "/v", "Start", capture=True)
+            self.assertRegex(mode.stdout, rb"REG_DWORD\s+0x3\b")

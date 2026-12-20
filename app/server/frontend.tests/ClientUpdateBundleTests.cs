@@ -84,7 +84,8 @@ internal static class ClientUpdateBundleTests
             var manifest = release.DeepClone().AsObject();
             edit?.Invoke(manifest);
             byte[] data = Encoding.UTF8.GetBytes(manifest.ToJsonString());
-            Write("release.sig", key.SignData(data, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+            byte[] signature = key.SignData(data, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            Write("release.sig", files.Count == 1 ? Encoding.ASCII.GetBytes(Convert.ToBase64String(signature)) : signature);
             if (corruptMetadata) data = [..data, 32];
             Write("release.json", data);
             foreach (var (name, body) in files)
@@ -165,6 +166,18 @@ internal static class ClientUpdateBundleTests
             File.CreateSymbolicLink(published, path + ".target");
             Reject();
         }
+        files.Clear();
+        release = Manifest("5.0.0");
+        release["publication_format"] = 3;
+        Pack(edit: data => data["legacy_bridge"] = new JsonObject());
+        Reject();
+        Pack(corruptMetadata: true);
+        Reject();
+        Pack();
+        VerifyPublication(path, key, files);
+        files[files.Keys.Single()][0] ^= 1;
+        Pack();
+        Reject();
         Console.WriteLine("PASS: signed single-file publication, migration routes, cache reuse, tampering and cleanup.");
     }
 
@@ -176,10 +189,12 @@ internal static class ClientUpdateBundleTests
             throw new Exception("Lost the selected bundle location");
         var primary = data["location"]!.GetValue<string>();
         var directory = Path.GetDirectoryName(primary)!;
+        JsonNode[] packages = data["publication_format"]!.GetValue<int>() == 3
+            ? [data] : [data, data["legacy_setup"]!, data["legacy_bridge"]!, data["inventory_bridge"]!];
         if (Path.GetDirectoryName(directory) != Path.GetDirectoryName(path) ||
-            Directory.EnumerateFileSystemEntries(directory).Count() != 4)
-            throw new Exception("Publication must stage exactly four packages beside the update");
-        foreach (var package in new[] { data, data["legacy_setup"]!, data["legacy_bridge"]!, data["inventory_bridge"]! })
+            Directory.EnumerateFileSystemEntries(directory).Count() != packages.Length)
+            throw new Exception("Unexpected number of staged files");
+        foreach (var package in packages)
         {
             var name = package["file"]!.GetValue<string>();
             var location = package["location"]!.GetValue<string>();

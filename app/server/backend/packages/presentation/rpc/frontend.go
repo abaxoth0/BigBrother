@@ -177,7 +177,7 @@ func (h *FrontendHandler) handle(conn net.Conn) {
 					writeErrorTLV(conn, err.Error())
 					continue
 				}
-				if (publication.PublicationFormat == 2) != (cmd == "SET_CLIENT_UPDATE_BUNDLE") {
+				if (publication.PublicationFormat != 0) != (cmd == "SET_CLIENT_UPDATE_BUNDLE") {
 					writeErrorTLV(conn, "incorrect publication command for this update format")
 					continue
 				}

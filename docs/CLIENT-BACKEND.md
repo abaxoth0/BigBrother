@@ -61,11 +61,7 @@ or rollback. Starting the updated backend also starts its firewall.
 Normal frontend startup checks for an interrupted update before opening the main
 window, so recovery also works when the backend cannot start.
 
-The 2.2.1 transition release lets a client where the firewall launches the
-backend download and run the approved Client Setup through the Updates tab.
-Setup migrates both service definitions. Subsequent updates use the new backend.
-Setup also removes the earlier feature-branch service named BigBrother.Client
-before registering BigBrother Client.
+[BigBrother Maintenance](CLIENT-UPDATES.md) can also stage a local signed update without contacting the backend. The incoming release supplies the installation and recovery engine.
 
 ## Application process blacklist
 

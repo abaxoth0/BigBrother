@@ -8,7 +8,7 @@ from update_bundle import signed_manifest
 
 
 def sign(package, key):
-    signature = signed_manifest(package, key)["signature"]
+    signature = signed_manifest(package, [key])["signature"]
     target = package.with_suffix(".exe.sig")
     with tempfile.NamedTemporaryFile(dir=package.parent, delete=False) as output:
         output.write(signature.encode("ascii") + b"\n")

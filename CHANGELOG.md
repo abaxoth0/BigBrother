@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- BigBrother Maintenance accepts a signed local update even when the client GUI or management connection is down. Administrators can change offline filtering and notification settings and install, configure or remove declared companion services.
+- Each update carries its own installer and recovery code. Release builds support multiple signatures for planned key rotation.
+
 - Installer builds emit SHA256SUMS for GitHub Releases. Both Setup programs, server publication and client installation can optionally check the exact release's SHA-256 hashes. The client checks before downloading. If GitHub is unreachable, a local administrator can skip that check once during manual installation. Automatic updates wait for access to return.
 
 - Administrators can opt in to automatic signed client updates from an approved network folder. The server warns that publication can trigger unattended installation.
@@ -37,13 +40,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Publish a single signed `.bbupdate` file from the shared folder. The server prepares the matching files for current and older clients automatically. Installer builds reuse a private signing key on the build machine.
+- Publish a single signed `.bbupdate` file from the shared folder. The server publishes one signed update executable for clients starting at the stable baseline. Installer builds reuse a private signing key on the build machine.
 
 - The roadmap prioritizes accurate website allowlisting on shared IP addresses. Windows 10 qualification covers Edge and Chrome with HTTP/2, HTTP/3, ECH and connection reuse, alongside per-application network access.
 
 - The BigBrother Client service now coordinates client applications, handles the server connection and routes frontend and command-line requests. Each backend service start or restart starts the firewall, including while offline. The firewall stops if the backend stops or crashes. The frontend stays available for service controls.
-- A 2.2.0 client using an older single-package 3.0.0 publication requires full Client Setup to add the process monitor and migrate services. The routed publication offers the compatible 2.2.1 bridge before Setup instead.
-- Release packaging uses the local historical archive by default, verifies frontend provenance and historical packages, tests the complete candidate and promotes it atomically after native Windows qualification.
+- The first stable deployment requires fresh client and server installations. Builds no longer require historical beta packages. Qualification includes direct upgrades from the stable baseline.
 - Client Setup offers independent Windows startup settings for the backend and firewall services. Both default to Automatic. A separate **Start the client backend service now** checkbox is selected by default and also works with Manual startup.
 - Applications now live under `app/`, shared native code under `lib/common/`, build scripts under `scripts/`, and installer definitions under `installer/`. The client backend uses C++20. Native projects share formatting settings, Doxygen configuration and a documentation coverage check.
 

@@ -2,13 +2,14 @@ using System.Buffers.Binary;
 using System.IO;
 using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using BigBrother.Security;
 
 namespace frontend.Services;
 
-internal static class ClientUpdateBundle
+public static class ClientUpdateBundle
 {
     private const int MaxMetadata = 4 * 128 * 1024;
     private const int MaxPackage = 1024 * 1024 * 1024;
@@ -19,30 +20,33 @@ internal static class ClientUpdateBundle
         public string Name => Entry.FullName;
     }
 
-    public static JsonObject Import(string location, RSA key, Func<string, ReleaseChecksums>? fetch = null)
+    public static JsonObject Import(string location, RSA key, Func<string, ReleaseChecksums>? fetch = null, string? privateDirectory = null)
     {
         try
         {
             using var input = File.OpenRead(location);
             CheckDirectory(input);
             using var archive = new ZipArchive(input, ZipArchiveMode.Read);
-            if (archive.Entries.Count != 6) throw new IOException(InvalidBundle);
+            if (archive.Entries.Count is not (3 or 6)) throw new IOException(InvalidBundle);
             byte[] metadata = ReadSmall(archive, "release.json", MaxMetadata);
-            byte[] signature = ReadSmall(archive, "release.sig", 1024);
-            if (key.KeySize < 3072 || signature.Length != key.KeySize / 8 ||
+            bool standalone = archive.Entries.Count == 3;
+            byte[] signature = ReadSmall(archive, "release.sig", standalone ? 4096 : 1024);
+            if (standalone)
+                ReleaseSignature.VerifySignatures(key, metadata, Encoding.ASCII.GetString(signature));
+            else if (key.KeySize < 3072 || signature.Length != key.KeySize / 8 ||
                 !key.VerifyData(metadata, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))
                 throw new IOException("Не удалось подтвердить подпись обновления. Проверьте источник файла и версию установщика сервера.");
 
             var options = new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 12 };
             if (JsonNode.Parse(metadata, documentOptions: options) is not JsonObject release ||
-                release["publication_format"]?.GetValue<int>() != 2 ||
+                release["publication_format"]?.GetValue<int>() != (standalone ? 3 : 2) ||
                 !Version.TryParse(release["version"]?.GetValue<string>(), out var version) ||
                 version.Revision != -1 || version.Build < 0 || version <= new Version(3, 0, 1) ||
                 version.Major > 65534 || version.Minor > 65534 || version.Build > 65534)
                 throw new IOException(InvalidBundle);
 
             string id = Convert.ToHexStringLower(SHA256.HashData(metadata).AsSpan(0, 12));
-            string directory = Path.Combine(Path.GetDirectoryName(location)!, "BB-" + id);
+            string directory = Path.Combine(privateDirectory ?? Path.GetDirectoryName(location)!, "BB-" + id);
             Package ReadPackage(JsonNode? node, string expected, string kind)
             {
                 string name = $"BigBrother-{expected}-Client-{kind}.exe";
@@ -60,7 +64,7 @@ internal static class ClientUpdateBundle
                 return new(entry, digest);
             }
 
-            Package[] packages = [
+            Package[] packages = standalone ? [ReadPackage(release, version.ToString(), "Update")] : [
                 ReadPackage(release, version.ToString(), "Update"),
                 ReadPackage(release["legacy_setup"], version.ToString(), "Setup"),
                 ReadPackage(release["legacy_bridge"], "2.2.1", "Update"),
@@ -88,10 +92,10 @@ internal static class ClientUpdateBundle
 
     private static bool ValidFields(JsonObject data, bool primary)
     {
-        if (data["publication_format"]?.GetValue<int>() is not (null or 0 or 2)) return false;
+        if (data["publication_format"]?.GetValue<int>() is not (null or 0 or 2 or 3)) return false;
         return data.All(p => p.Key switch {
             "version" or "file" or "size" or "sha256" or "signature" or "release_notes" or "publication_format" => true,
-            "legacy_setup" or "inventory_bridge" or "legacy_bridge" => primary,
+            "legacy_setup" or "inventory_bridge" or "legacy_bridge" => primary && data["publication_format"]?.GetValue<int>() == 2,
             _ => false
         });
     }
@@ -105,7 +109,7 @@ internal static class ClientUpdateBundle
         input.ReadExactly(end);
         var length = BinaryPrimitives.ReadUInt32LittleEndian(end[12..]);
         var offset = BinaryPrimitives.ReadUInt32LittleEndian(end[16..]);
-        if (!end[..4].SequenceEqual("PK\x05\x06"u8) || BinaryPrimitives.ReadUInt16LittleEndian(end[10..]) != 6 ||
+        if (!end[..4].SequenceEqual("PK\x05\x06"u8) || BinaryPrimitives.ReadUInt16LittleEndian(end[10..]) is not (3 or 6) ||
             length > 4096 || (long)offset + length != input.Length - end.Length ||
             BinaryPrimitives.ReadUInt16LittleEndian(end[20..]) != 0)
             throw new IOException(InvalidBundle);

@@ -33,7 +33,7 @@ var bundleDirectory = regexp.MustCompile(`^BB-[0-9a-f]{24}$`)
 
 func (p *Publication) validBundleSource() bool {
 	source := p.BundleSource
-	if p.PublicationFormat != 2 || !strings.HasPrefix(source, `\\`) || len(source) > 2048 ||
+	if (p.PublicationFormat != 2 && p.PublicationFormat != 3) || !strings.HasPrefix(source, `\\`) || len(source) > 2048 ||
 		strings.ContainsAny(source, "\r\n\x00\":/*?<>|") || !strings.HasSuffix(strings.ToLower(source), ".bbupdate") {
 		return false
 	}
@@ -51,7 +51,11 @@ func (p *Publication) validBundleSource() bool {
 	if !ok || !bundleDirectory.MatchString(cache) {
 		return false
 	}
-	for _, pkg := range []*Package{&p.Package, p.LegacyBridge, p.LegacySetup, p.InventoryBridge} {
+	packages := []*Package{&p.Package}
+	if p.PublicationFormat == 2 {
+		packages = append(packages, p.LegacyBridge, p.LegacySetup, p.InventoryBridge)
+	}
+	for _, pkg := range packages {
 		if pkg == nil || pkg.Location != parent+cache+`\`+pkg.File {
 			return false
 		}
@@ -83,6 +87,11 @@ func ParsePublication(data string) (*Publication, error) {
 		if strings.HasSuffix(strings.ToLower(p.File), "-client-setup.exe") ||
 			strings.HasSuffix(strings.ToLower(p.Location), "-client-setup.exe") {
 			return nil, errors.New("publish Client Setup as the setup companion of a release")
+		}
+	case 3:
+		if p.BundleSource == "" || p.LegacyBridge != nil || p.LegacySetup != nil || p.InventoryBridge != nil ||
+			p.File != "BigBrother-"+p.Version+"-Client-Update.exe" || p.Signature == "" {
+			return nil, errors.New("invalid standalone client update")
 		}
 	case 2:
 		if p.LegacyBridge == nil || p.LegacySetup == nil || p.InventoryBridge == nil {
@@ -159,6 +168,9 @@ func (p *Publication) Select(command string, processMonitor bool) *Manifest {
 		return nil
 	}
 
+	if p.PublicationFormat == 3 {
+		return nil
+	}
 	if p.PublicationFormat == 2 {
 		if processMonitor {
 			return &p.InventoryBridge.Manifest

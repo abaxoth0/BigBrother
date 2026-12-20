@@ -187,4 +187,19 @@ func TestMixedRoomUpdateRouting(t *testing.T) {
 		assertRoute(t, cmd, "legacy", nil)
 		assertRoute(t, cmd, "monitor", nil)
 	}
+
+	standalone := updates.Publication{Package: p.Package, BundleSource: p.BundleSource}
+	standalone.PublicationFormat = 3
+	standalone.Signature = p.LegacySetup.Signature + "." + p.Signature
+	data, _ = json.Marshal(standalone)
+	if got := handlerResponse(t, admin, request("SET_CLIENT_UPDATE_BUNDLE", string(data))); got != "OK\n\n" || changes != 3 {
+		t.Fatalf("publish standalone: %q, %d changes", got, changes)
+	}
+	assertRoute(t, "GET_CLIENT_UPDATE_V2", "monitor", &standalone.Manifest)
+	assertRoute(t, "GET_CLIENT_UPDATE", "legacy", nil)
+	standalone.Signature = p.LegacySetup.Signature + "." + p.LegacyBridge.Signature
+	data, _ = json.Marshal(standalone)
+	if got := handlerResponse(t, admin, request("SET_CLIENT_UPDATE_BUNDLE", string(data))); !strings.HasPrefix(got, "ERROR\n") || changes != 3 {
+		t.Fatalf("accepted untrusted standalone update: %q", got)
+	}
 }

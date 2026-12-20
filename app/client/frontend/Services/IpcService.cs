@@ -987,16 +987,18 @@ public class IpcService : IDisposable
             throw new IOException(string.IsNullOrEmpty(error) ? "Клиентская служба не ответила." : error);
     }
 
-    public async Task<bool> GetFiltrationAutoDisableAsync()
+    public async Task<bool> GetFiltrationAutoDisableAsync() => await ReadOfflinePauseAsync() ?? false;
+
+    internal async Task<bool?> ReadOfflinePauseAsync()
     {
         await _connectionLock.WaitAsync();
         try
         {
-            if (!await ConnectAsync()) return false;
+            if (!await ConnectAsync()) return null;
             try
             {
                 var (status, data) = await SendCommandWithTimeoutAsync("GET_FILTRATION_AUTO_DISABLE", ReadTimeoutMs);
-                return status == "OK" && data.Count > 0 && data[0] == "1";
+                return status == "OK" && data.Count > 0 && data[0] is "0" or "1" ? data[0] == "1" : null;
             }
             finally
             {

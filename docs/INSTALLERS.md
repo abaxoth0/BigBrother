@@ -79,21 +79,17 @@ The WinDivert development library is not installed on target machines.
 
 ## Qualifying and promoting a release
 
-Use a clean checkout of the candidate revision with Python 3.11+, Go, MinGW, .NET 10, Wine, Xvfb, Inno Setup and the historical Git objects. On Linux, run the portable suites independently with `python3 scripts/release.py portable`. Optional tests print their skip reason. The package suite requires the historical validators and the Setup installation fixture to execute.
-
-The default archive is `dist/historical-archive`. On the first build, place the originally distributed 2.2.1 and 3.0.1 Client Updates and their manifests in `dist/installers`. Release packaging verifies the pairs and creates the archive with its hash index and historical validators. Later builds reuse and verify that archive. Keep a read-only backup and assign each new release its own version.
+Use a clean checkout with Python 3.11+, Go, MinGW, .NET 10, Wine, Xvfb and Inno Setup. Release packaging needs no beta binaries or historical archive. Run `python3 scripts/release.py portable` separately for development tests, including historical regression fixtures in a full checkout.
 
 ```sh
 scripts/publish.sh Release
 ```
 
-To use an external archive, create it once with `python3 scripts/release.py archive /path/to/shipped-installers /path/to/historical-archive` and set `BB_UPDATE_BRIDGES` to that archive for the build.
-
-Release builds publish both self-contained WPF applications from the checked-out revision. The frontend build record includes the .NET SDK, configuration and SHA-256 of every application and required native DLL. To supply Windows-built frontends, run `py -3 scripts/release.py frontends <payload>` from the same revision on Windows and copy both frontend directories and `frontend-build.json` together. Build the native payload with `scripts/build.sh Release <payload>`, then run `scripts/build-installers.sh Release <payload> <output>`. Debug accepts the existing Visual Studio folder-publish outputs.
+Release builds publish both self-contained WPF applications and the standalone Windows Maintenance application from the checked-out revision. The frontend build record includes the .NET SDK, configuration and SHA-256 of every application and required native DLL. To supply Windows-built frontends, run `py -3 scripts/release.py frontends <payload>` from the same revision on Windows and copy both frontend directories, `Maintenance` and `frontend-build.json` together. Build the native payload with `scripts/build.sh Release <payload>`, then run `scripts/build-installers.sh Release <payload> <output>`. Debug accepts the existing Visual Studio folder-publish outputs.
 
 The build writes `SHA256SUMS` beside the installers. Publish that file as a separate asset on the corresponding GitHub release to enable [optional verification](CLIENT-UPDATES.md#optional-github-verification). Publish the exact qualified bytes. Rebuilding the same version produces different hashes.
 
-The builder stages private payload files and compiles a fresh candidate beside the requested installer output directory. Its path is printed. The package and portable tests run against these exact bytes. `candidate.json` records hashes, tool versions, revision and results. The candidate contains the signed `BigBrother-<version>-Client-Update.bbupdate` publication, both Setup executables, the current and historical Client Updates and their manifests. Copy only the `.bbupdate` to the updates share. The builder automatically creates a signing identity and installs the public key with both products. [Back up the private key](CLIENT-UPDATES.md#release-signatures) to keep future releases compatible. A failed build leaves the previously promoted directory usable. A candidate with passing Linux and Wine tests can be copied immediately to a test VM.
+The builder stages private payload files and compiles a fresh candidate beside the requested installer output directory. Its path is printed. The package and portable tests run against these exact bytes. `candidate.json` records hashes, tool versions, revision and results. The candidate contains the signed `BigBrother-<version>-Client-Update.bbupdate` publication, both Setup executables, the current Client Update and the current manifests. Copy only the `.bbupdate` to the updates share. The builder automatically creates a signing identity and installs the public key with both products. [Back up the private key](CLIENT-UPDATES.md#release-signatures) to keep future releases compatible. A failed build leaves the previously promoted directory usable. A candidate with passing Linux and Wine tests can be copied immediately to a test VM.
 
 ### Native Windows acceptance
 
@@ -109,9 +105,9 @@ Use a clean VM snapshot for each route. Record SCM binary paths, start modes and
 | --- | --- |
 | services, interrupted-recovery, mixed-install | Verify service settings and active policy after a successful update, forced failure and repeated recovery. Install/uninstall both products in either order. The remaining product's services and scoped firewall rules still work. |
 | ntfs, driver | Exercise actual owner/access checks as administrator and ordinary user, and representative allowed and blocked flows through WinDivert. |
+| baseline-to-latest, standalone-update | Test the archived first stable client directly against the candidate over SMB and via the local picker. For the first baseline, qualify a signed forward test release. Verify identity, policy, key rotation, skipped migrations and a second update. |
+| module-changes, update-rollback | Add and remove a companion, change its startup mode, verify persistence, then force a failed health check and verify restored files, settings and services. |
 | rdp, notifications, offline-profiles | Check supervised processes through disconnect/reconnect of two sessions, visible notification delivery and registration cleanup after an offline profile is reloaded. |
-| smb-2.1.0, smb-2.1.1, smb-2.2.0, smb-2.2.1 | From the historical clients, approve each routed step from a disposable SMB share. Compare identity, saved policy, service state and the installed version. Use the existing Windows migration runner. [Migration exercise](../scripts/tests/update-compatibility/README.md) |
-| update-3.0.0, update-inventory, legacy-setup | Exercise the 3.0.1 bridge, compatible inventory update and full Setup for a pre-Updates-tab client. Confirm reconnection to the pinned server. |
 
 Run the Windows suites in the test checkout with the privileges required by the native fixtures. The result binds the native environment and evidence hashes to the candidate hash.
 
@@ -228,8 +224,7 @@ either startup type. The firewall requires a running backend and stops when the
 backend stops or crashes. If setup leaves the backend stopped, use
 **Клиентская служба → Старт** or Windows Services to start both.
 See [client backend architecture](CLIENT-BACKEND.md).
-Clients with the old firewall-owned backend can migrate through the Updates tab
-using the 2.2.1 transition release, or by running Client Setup directly.
+Use fresh Setup installations for the first stable deployment.
 
 Client Setup also offers two independent network policy choices. **Offline network filtering** defaults to preserving the configured preference. On a new installation filtering pauses until an authenticated server session exists. Choose **Continue network filtering while disconnected** for offline enforcement. The existing fallback whitelist setting determines which destinations are available offline. Use `/OFFLINEFILTERING=keep|pause|enforce` for unattended deployment.
 

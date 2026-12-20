@@ -30,6 +30,13 @@ try
     var next = UpdatePlan.Empty with { Services = [id] };
     var create = ServiceChanges.Capture(manager, UpdatePlan.Empty, next);
     create.Reconcile(manager, false);
+    var optional = next with { OptionalServices = [id] };
+    ServiceChanges.Configure(manager, optional, id, false).Apply(manager);
+    if (manager.Inspect(id) != new CompanionService(id, false, false)) throw new Exception("Did not switch to manual mode.");
+    ServiceChanges.Configure(manager, optional, id, null).Apply(manager);
+    ServiceChanges.Capture(manager, optional, optional).Reconcile(manager, false);
+    if (manager.Inspect(id) != null) throw new Exception("Update reinstalled an optional module.");
+    ServiceChanges.Configure(manager, optional, id, true).Apply(manager);
     var retire = ServiceChanges.Capture(manager, next, UpdatePlan.Empty);
     retire.Stop(manager, false);
     retire.Reconcile(manager, false);

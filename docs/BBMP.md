@@ -306,7 +306,9 @@ limited to 128 KiB; the legacy response remains below 8 KiB and omits notes.
 The client backend requests `GET_CLIENT_UPDATE_V2`. On an explicit unknown-command
 reply it tries `GET_CLIENT_UPDATE_DETAILS`, then `GET_CLIENT_UPDATE` if needed.
 
-A format-2 publication adds `publication_format: 2`, `legacy_bridge` (2.2.1 Update),
+A format-3 publication contains the primary Update, `publication_format: 3` and a required UNC `bundle_source`. The adjacent `BB-<24 hex digits>` directory holds one executable. The administrator uses `SET_CLIENT_UPDATE_BUNDLE`. Only `GET_CLIENT_UPDATE_V2` receives this manifest. For key rotation, the format-3 index signature file and package signature field contain one to four period-separated base64 signatures. Each verifier checks against its local key.
+
+A historical format-2 publication adds `publication_format: 2`, `legacy_bridge` (2.2.1 Update),
 `legacy_setup` (the target version's full Client Setup), and `inventory_bridge`
 (3.0.1 Update) to the current Update metadata. Each companion has its own complete
 metadata. Only the administrator pipe accepts a bundle. For a single-file

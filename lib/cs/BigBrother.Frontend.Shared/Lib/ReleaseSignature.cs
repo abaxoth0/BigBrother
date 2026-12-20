@@ -64,15 +64,31 @@ public static class ReleaseSignature
 
     public static void Verify(RSA key, string version, string file, long size, string digest, string? signature)
     {
-        if (key.KeySize is < 3072 or > 8192 || string.IsNullOrEmpty(signature) || signature.Length > 2048 ||
+        if (key.KeySize is < 3072 or > 8192 ||
             (file != $"BigBrother-{version}-Client-Update.exe" && file != $"BigBrother-{version}-Client-Setup.exe"))
             throw new IOException("Missing or invalid BigBrother release signature.");
-        byte[] bytes;
-        try { bytes = Convert.FromBase64String(signature); }
-        catch (FormatException e) { throw new IOException("Invalid BigBrother release signature encoding.", e); }
         var message = Encoding.UTF8.GetBytes(string.Join("\n", "BigBrother release v1", version, file,
             size.ToString(CultureInfo.InvariantCulture), digest, ""));
-        if (!key.VerifyData(message, bytes, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))
-            throw new IOException("The update is not signed by the trusted BigBrother release key.");
+        VerifySignatures(key, message, signature);
+    }
+
+    public static void VerifySignatures(RSA key, byte[] message, string? signatures)
+    {
+        if (key.KeySize is < 3072 or > 8192 || string.IsNullOrEmpty(signatures) || signatures.Length > 4096)
+            throw new IOException("Missing or invalid BigBrother release signature.");
+        var parts = signatures.Split('.');
+        if (parts.Length > 4 || parts.Any(string.IsNullOrEmpty))
+            throw new IOException("Invalid BigBrother signature list.");
+        bool trusted = false;
+        foreach (var part in parts)
+        {
+            byte[] bytes;
+            try { bytes = Convert.FromBase64String(part); }
+            catch (FormatException e) { throw new IOException("Invalid BigBrother release signature encoding.", e); }
+            if (bytes.Length is < 384 or > 1024) throw new IOException("Unexpected release signature size.");
+            if (bytes.Length == key.KeySize / 8 && key.VerifyData(message, bytes, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))
+                trusted = true;
+        }
+        if (!trusted) throw new IOException("The update is not signed by the trusted BigBrother release key.");
     }
 }

@@ -29,16 +29,14 @@ class UpdateBundleTests(unittest.TestCase):
         self.version = "3.0.4"
 
     def create_packages(self):
-        for version, kind in [(self.version, "Update"), (self.version, "Setup"),
-                              ("2.2.1", "Update"), ("3.0.1", "Update")]:
-            path = self.directory / f"BigBrother-{version}-Client-{kind}.exe"
-            data = path.name.encode()
-            path.write_bytes(data)
-            metadata = dict(version=version, file=path.name, size=len(data),
-                            sha256=hashlib.sha256(data).hexdigest(), release_notes={"version": version, "sections": []})
-            if kind == "Update" and version != "2.2.1":
-                metadata["publication_format"] = 2
-            path.with_suffix(".manifest.json").write_text(json.dumps(metadata))
+        version = self.version
+        path = self.directory / f"BigBrother-{version}-Client-Update.exe"
+        data = path.name.encode()
+        path.write_bytes(data)
+        metadata = dict(version=version, file=path.name, size=len(data),
+                        sha256=hashlib.sha256(data).hexdigest(), release_notes={"version": version, "sections": []})
+        metadata["publication_format"] = 3
+        path.with_suffix(".manifest.json").write_text(json.dumps(metadata))
 
     def verify(self, message, signature):
         sig = self.root / "check.sig"
@@ -61,19 +59,38 @@ class UpdateBundleTests(unittest.TestCase):
             self.assertEqual(sorted(archive.namelist()),
                              sorted(["release.json", "release.sig"] + [p.name for p in self.directory.glob("*.exe")]))
             raw = archive.read("release.json")
-            self.verify(raw, archive.read("release.sig"))
+            self.verify(raw, base64.b64decode(archive.read("release.sig"), validate=True))
             data = json.loads(raw)
-            for manifest in (data, data["legacy_bridge"], data["inventory_bridge"], data["legacy_setup"]):
-                name = manifest["file"]
-                exe = archive.read(name)
-                self.assertEqual(exe, (self.directory / name).read_bytes())
-                expected = f"BigBrother release v1\n{manifest['version']}\n{name}\n{len(exe)}\n{hashlib.sha256(exe).hexdigest()}\n"
-                self.verify(expected.encode(), base64.b64decode(manifest["signature"], validate=True))
+            self.assertEqual(data["publication_format"], 3)
+            name = data["file"]
+            exe = archive.read(name)
+            self.assertEqual(exe, (self.directory / name).read_bytes())
+            expected = f"BigBrother release v1\n{data['version']}\n{name}\n{len(exe)}\n{hashlib.sha256(exe).hexdigest()}\n"
+            self.verify(expected.encode(), base64.b64decode(data["signature"], validate=True))
         saved = target.read_bytes()
-        (self.directory / "BigBrother-2.2.1-Client-Update.exe").write_bytes(b"wrong bridge")
+        (self.directory / "BigBrother-3.0.4-Client-Update.exe").write_bytes(b"changed package")
         with self.assertRaisesRegex(ValueError, "differs"):
             builder.bundle(self.directory, self.version, key, self.root)
         self.assertEqual(target.read_bytes(), saved)
+
+    def test_rotation_signs_both_index_and_payload_with_both_identities(self):
+        old = builder.signing_key("Debug")
+        new = builder.signing_key("Release")
+        self.create_packages()
+        builder.prepare(self.root, new)
+        bundle = builder.bundle(self.directory, self.version, new, self.root, [old])
+        with zipfile.ZipFile(bundle) as archive:
+            raw = archive.read("release.json")
+            manifest = json.loads(raw)
+            index = archive.read("release.sig").split(b".")
+            package = manifest["signature"].split(".")
+            self.assertEqual((len(index), len(package)), (2, 2))
+            for i, key in enumerate((new, old)):
+                builder.prepare(self.root, key)
+                self.verify(raw, base64.b64decode(index[i], validate=True))
+                message = (f"BigBrother release v1\n{self.version}\n{manifest['file']}\n"
+                           f"{manifest['size']}\n{manifest['sha256']}\n")
+                self.verify(message.encode(), base64.b64decode(package[i], validate=True))
 
     def test_never_replace_or_switch_identity_silently(self):
         debug = builder.signing_key("Debug")
