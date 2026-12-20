@@ -49,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Windows client rollback now restores directory timestamps without failing with an access-denied error.
+
 - The network map formats its zoom percentage using the Windows regional settings.
 - Copying selected log rows retries briefly when the Windows clipboard is busy.
 

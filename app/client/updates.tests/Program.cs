@@ -39,6 +39,9 @@ try
     File.WriteAllText(Path.Combine(install, "GUI", "client.exe"), "old program");
     File.WriteAllText(Path.Combine(install, "config", "config.ini"), "old credentials");
     File.WriteAllText(Path.Combine(install, "snapshot.json"), "an unrelated user file");
+    var gui = Path.Combine(install, "GUI");
+    var written = new DateTime(2025, 2, 3, 4, 5, 6, DateTimeKind.Utc);
+    Directory.SetLastWriteTimeUtc(gui, written);
     var captured = new List<string>();
     var snapshot = UpdateSnapshot.Capture(install, backup, (path, _) => {
         captured.Add(path);
@@ -53,6 +56,7 @@ try
     Directory.CreateDirectory(Path.Combine(install, "new-data", "nested"));
     File.WriteAllText(Path.Combine(install, "new-data", "nested", "new-file"), "new");
     File.Delete(Path.Combine(install, "snapshot.json"));
+    Directory.SetLastWriteTimeUtc(gui, written.AddDays(2));
     var restored = new List<string>();
     snapshot.Restore(install, backup, (path, _, acl) => {
         var name = Path.GetFileName(path).Split(".bbupdate-")[0];
@@ -63,6 +67,7 @@ try
     Assert(File.ReadAllText(Path.Combine(install, "config", "config.ini")) == "old credentials", "Configuration was not restored.");
     Assert(File.ReadAllText(Path.Combine(install, "snapshot.json")) == "an unrelated user file", "Backup metadata collided with a user file.");
     Assert(!Directory.Exists(Path.Combine(install, "new-data")), "Added files were not removed.");
+    Assert(Directory.GetLastWriteTimeUtc(gui) == written, "The directory modification time was not restored.");
     Assert(restored.Count == captured.Count, "Some security descriptors were not restored.");
 
     snapshot.Restore(install, backup, (_, _, _) => {});
