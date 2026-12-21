@@ -503,7 +503,7 @@
                             <local:ReleaseVerificationBox Content="Сверять SHA-256 обновлений с GitHub перед установкой"
                                                           Margin="0,0,0,4"/>
                             <TextBlock Text="Если GitHub недоступен, при ручной установке можно один раз пропустить сверку. Автоматическая установка будет отложена. Несовпадение SHA-256 всегда останавливает обновление."
-                                       TextWrapping="Wrap" Foreground="{StaticResource TextDim}" Margin="0,0,0,14"/>
+                                       TextWrapping="Wrap" Foreground="{StaticResource TextDim}" Margin="26,0,0,14"/>
                             <GroupBox Header="⚠ Опасно — автоматическая установка" Margin="0,0,0,18">
                                 <StackPanel Margin="10">
                                     <TextBlock Text="Клиент проверяет подписанные обновления каждые 30 минут и после запуска Windows. Установка без запроса закроет приложения BigBrother и временно остановит службы. Компьютеру нужен доступ на чтение к указанной папке."

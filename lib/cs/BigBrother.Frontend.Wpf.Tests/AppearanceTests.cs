@@ -28,6 +28,11 @@ internal static partial class Program
             "Loading the appearance control must preserve both defaults");
         var body = new TextBlock { Text = "Label" };
         var button = new Button { Content = "Action" };
+        var verification = new ReleaseVerificationBox
+        {
+            Content = "Сверять SHA-256 обновлений с GitHub перед установкой", Width = 320
+        };
+        panel.Children.Add(verification);
         var label = new Label { Content = "Field label" };
         var heading = new TextBlock { Text = "Heading" };
         heading.SetResourceReference(TextBlock.FontSizeProperty, "FontSize22");
@@ -65,7 +70,10 @@ internal static partial class Program
             foreach (int size in new[] { 10, 14, 16, 20, 28 })
             {
                 AppearanceSettings.Current.InterfaceFontSize = size;
+                verification.IsChecked = size >= 16;
                 window.UpdateLayout();
+                CheckVerificationStyle(verification);
+                if (size >= 16) Check(verification.ActualHeight > 2 * size, "Long verification labels must wrap in narrow panels");
                 Check(body.FontSize == size && button.FontSize == size && label.FontSize == size,
                     "Interface labels and buttons must follow interface size");
                 Check(Math.Abs(heading.FontSize / body.FontSize - 22.0 / 14) < 0.001,

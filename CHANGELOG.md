@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - BigBrother Installer accepts a signed local update even when the client GUI or management connection is down. Its dark theme matches the client. Administrators can change website filtering, offline filtering and notifications, reload unavailable settings and install, configure or remove declared companion services.
 - Each update carries its own installer and recovery code. Release builds support multiple signatures for planned key rotation.
 
-- Installer builds emit SHA256SUMS for GitHub Releases. Both Setup programs, server publication and client installation can optionally check the exact release's SHA-256 hashes. The client checks before downloading. If GitHub is unreachable, a local administrator can skip that check once during manual installation. Automatic updates wait for access to return.
+- Installer builds emit SHA256SUMS for GitHub Releases. Both Setup programs can optionally verify the release hashes. The server and client have separate dark-themed checkboxes for GitHub verification before publication and installation. The client checks before downloading. If GitHub is unreachable, a local administrator can skip that check once during manual installation. Automatic updates wait for access to return.
 
 - Administrators can opt in to automatic signed client updates from an approved network folder. The server warns that publication can trigger unattended installation.
 - Client updates manage companion services, close inventory-owned applications, migrate INI settings and queue changed WinDivert drivers for verification after restart.
