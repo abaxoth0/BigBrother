@@ -141,6 +141,33 @@ public static partial class ClientUpdates
 
     public static string? PendingRecovery() => PendingRecovery(false);
 
+    private static void ReclaimFinishedUpdates(string install)
+    {
+        try
+        {
+            using var updateLock = LockUpdates();
+            if (DriverUpdate.Pending) return;
+            foreach (var work in Directory.EnumerateDirectories(Root))
+            {
+                if (!Guid.TryParseExact(Path.GetFileName(work), "N", out _) || !File.Exists(Journal(work))) continue;
+                try
+                {
+                    AssertPrivate(work, true);
+                    AssertPrivate(Journal(work), false);
+                    UpdateCleanup.Reclaim(work, install, File.ReadAllBytes(Journal(work)));
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+                {
+                    Trace.TraceWarning("Update cleanup deferred for {0}: {1}", work, error.Message);
+                }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Trace.TraceWarning("Update cleanup deferred: {0}", error.Message);
+        }
+    }
+
     private static string? PendingRecovery(bool preparing)
     {
         RequireAdmin();
@@ -173,6 +200,7 @@ public static partial class ClientUpdates
                 string.Equals(Path.TrimEndingDirectorySeparator(transaction.Install), install, StringComparison.OrdinalIgnoreCase))
                 return directory;
         }
+        ReclaimFinishedUpdates(install);
         return null;
     }
 

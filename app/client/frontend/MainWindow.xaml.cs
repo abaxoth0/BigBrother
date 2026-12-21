@@ -9,11 +9,20 @@ namespace frontend
     public partial class MainWindow : ChromeWindow
     {
         private Action? _scrollToBottomHandler;
+        private readonly System.Windows.Threading.DispatcherTimer _managedTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+        private string? _configuredFolder;
+        private string? _lastStatus;
 
         public MainWindow()
         {
             InitializeComponent();
-            RefreshManagedUpdates();
+            RefreshManagedUpdates(reset: true);
+            _managedTimer.Tick += (_, _) => RefreshManagedUpdates();
+            ManagedStatus.IsVisibleChanged += (_, _) =>
+            {
+                _managedTimer.IsEnabled = ManagedStatus.IsVisible;
+                if (ManagedStatus.IsVisible) RefreshManagedUpdates();
+            };
             LogSelectionCopy.Enable<LogEntry>(LogsListBox, LogEntryFormatter.Format);
 
             if (DataContext is MainViewModel vm)
@@ -32,11 +41,16 @@ namespace frontend
             _ = InitializeAsync();
         }
 
-        private void RefreshManagedUpdates()
+        private void RefreshManagedUpdates(bool reset = false)
         {
-            ManagedFolder.Text = ManagedUpdates.Folder ?? "";
-            ManagedStatus.Text = ManagedUpdates.Folder == null ? "Отключено" : "Включено. " + ManagedUpdates.Status;
-            if (DriverUpdate.Pending) ManagedStatus.Text += " " + ClientUpdates.RestartMessage;
+            var folder = ManagedUpdates.Folder;
+            if (reset || ManagedFolder.Text == (_configuredFolder ?? ""))
+                ManagedFolder.Text = folder ?? "";
+            _configuredFolder = folder;
+            var status = folder == null ? "Отключено" : ("Включено. " + ManagedUpdates.Status).TrimEnd();
+            if (DriverUpdate.Pending) status += " " + ClientUpdates.RestartMessage;
+            if (reset || status != _lastStatus) ManagedStatus.Text = status;
+            _lastStatus = status;
         }
 
         private void EnableManagedUpdates(object sender, RoutedEventArgs args)
@@ -49,7 +63,7 @@ namespace frontend
                     "Автоматическая установка", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)
                     != MessageBoxResult.Yes) return;
                 ManagedUpdates.Configure(folder);
-                RefreshManagedUpdates();
+                RefreshManagedUpdates(reset: true);
             }
             catch (Exception ex) { ManagedStatus.Text = ex.Message; }
         }
@@ -59,7 +73,7 @@ namespace frontend
             try
             {
                 ManagedUpdates.Configure(null);
-                RefreshManagedUpdates();
+                RefreshManagedUpdates(reset: true);
             }
             catch (Exception ex) { ManagedStatus.Text = ex.Message; }
         }
@@ -89,6 +103,7 @@ namespace frontend
             }
             if (DataContext is IDisposable disposable)
                 disposable.Dispose();
+            _managedTimer.Stop();
             base.OnClosed(e);
         }
     }

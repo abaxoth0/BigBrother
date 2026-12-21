@@ -380,9 +380,7 @@
                             </Grid.ColumnDefinitions>
 
                             <TextBlock Grid.Column="0" FontWeight="Bold" Margin="10,5" VerticalAlignment="Center">
-                                <Run Text="БЕЛЫЙ СПИСОК ("/>
-                                <Run Text="{Binding WhitelistCount}"/>
-                                <Run Text=" доменов)"/>
+                                <Run Text="БЕЛЫЙ СПИСОК (правил: "/><Run Text="{Binding WhitelistCount}"/><Run Text=")"/>
                             </TextBlock>
 
                             <TextBox Grid.Column="1" Margin="10,5"

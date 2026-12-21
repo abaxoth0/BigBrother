@@ -382,8 +382,17 @@ static DWORD handle_client(LPVOID param) {
     } else if (strcmp(buffer, "GET_CLIENT_UPDATE") == 0) {
         size_t capacity = 128 * 1024;
         char* response = static_cast<char*>(calloc(1, capacity));
-        if (!response || arg_count != 0 || ServerGetUpdate(response, capacity) != 0) {
-            write_error_tlv(pipe, "could not fetch client update");
+        const int result = response && arg_count == 0 ? ServerGetUpdate(response, capacity) : -1;
+        if (!response || arg_count != 0) {
+            write_error_tlv(pipe, "update request failed");
+        } else if (result == UPDATE_NO_USERNAME || (result && !HasServerIp())) {
+            write_error_tlv(pipe, "update enrollment required");
+        } else if (result != 0) {
+            if (strcmp(response, "invalid token") == 0) {
+                write_error_tlv(pipe, "update authentication failed");
+            } else {
+                write_error_tlv(pipe, response[0] ? "update request rejected" : "update server unavailable");
+            }
         } else if (!response[0]) {
             write_ok(pipe);
         } else {

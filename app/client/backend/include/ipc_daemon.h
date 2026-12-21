@@ -324,11 +324,12 @@ int ServerRefresh(const char* name);
  */
 int ServerChangeName(const char* oldName, const char* newName);
 
+enum { UPDATE_NO_USERNAME = -3 };
+
 /**
  * @brief Request update metadata from the server into a NUL-terminated buffer.
- * @return 0 for an OK reply, SERVER_INVALID_TOKEN (-2) if token recovery is rejected again,
- * or -1 on other request/credential failures. The current transport may truncate a reply
- * to fit size; success alone does not guarantee complete metadata.
+ * @return 0 for an OK reply, UPDATE_NO_USERNAME without a configured user,
+ * SERVER_INVALID_TOKEN (-2) for a second token rejection, or -1 on other failures.
  */
 int ServerGetUpdate(char* output, size_t size);
 

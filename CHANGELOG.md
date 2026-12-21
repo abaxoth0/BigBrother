@@ -25,12 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Members of the local BigBrother Operators group can run the server frontend without elevation, control the server service, read logs and manage signed client updates. Server Setup accepts an operator account and preserves existing membership on upgrade.
 
-- BigBrother Installer accepts a signed local update even when the client GUI or management connection is down. Its dark theme matches the client. Administrators can change website filtering, offline filtering and notifications, reload unavailable settings and install, configure or remove declared companion services.
+- BigBrother Installer accepts a signed local update even when the client GUI or management connection is down. Selecting the installed version shows an informational status. Its dark theme matches the client. Administrators can change website filtering, offline filtering and notifications, reload unavailable settings and install, configure or remove declared companion services.
 - Each update carries its own installer and recovery code. Release builds support multiple signatures for planned key rotation.
 
-- Installer builds emit SHA256SUMS for GitHub Releases. Both Setup programs can optionally verify the release hashes. The server and client have separate dark-themed checkboxes for GitHub verification before publication and installation. The client checks before downloading. If GitHub is unreachable, a local administrator can skip that check once during manual installation. Automatic updates wait for access to return.
+- Installer builds emit SHA256SUMS for GitHub Releases. Both Setup programs can optionally verify the release hashes. The server and client have separate dark-themed checkboxes for GitHub verification before publication and installation. The client saves changes made by mouse, keyboard or accessibility tools and checks before downloading. If GitHub is unreachable, a local administrator can skip that check once during manual installation. Automatic updates wait for access to return.
 
-- Administrators can opt in to automatic signed client updates from an approved network folder. The server warns that publication can trigger unattended installation.
+- Administrators can opt in to automatic signed client updates from an approved network folder. The server warns that publication can trigger unattended installation. The open Updates tab shows the latest scheduled result.
 - Client updates manage companion services, close inventory-owned applications, migrate INI settings and queue changed WinDivert drivers for verification after restart.
 
 - A reversible [Windows administration script](docs/BROWSER-NAME-POLICY.md) can disable ECH for Chrome, Edge and Firefox. It can also disable browser DNS over HTTPS on those browsers and Yandex Browser for organizations.
@@ -52,6 +52,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Applications now live under `app/`, shared native code under `lib/common/`, build scripts under `scripts/`, and installer definitions under `installer/`. The client backend uses C++20. Native projects share formatting settings, Doxygen configuration and a documentation coverage check.
 
 ### Fixed
+
+- Whitelist imports preserve list priorities and accept plain rule files using the filename as the list name. The client filters raw rules and counts matching rules in both views.
+- Loading server settings leaves Save disabled until an edit. Reconnecting preserves unsaved fields.
+- Client update checks distinguish missing registration, server connectivity and rejected requests. Withdrawing or replacing an update leaves the client open for another check.
+- The installer reclaims staged packages, extracted files and backups after successful installation or rollback. Journals and pending recovery data stay available.
 
 - Windows client rollback now restores directory timestamps without failing with an access-denied error.
 

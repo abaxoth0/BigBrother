@@ -1225,7 +1225,7 @@ int ServerGetUpdate(char* output, size_t size) {
     output[0] = '\0';
 
     char username[128] = {};
-    if (LoadUserName(username, sizeof(username)) != 0) return -1;
+    if (LoadUserName(username, sizeof(username)) != 0) return UPDATE_NO_USERNAME;
 
     const char* args[] = {username, nullptr};
     int result = send_authenticated_request("GET_CLIENT_UPDATE_V2", username, args, 2, 1, output, size);

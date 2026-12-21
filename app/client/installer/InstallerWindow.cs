@@ -239,6 +239,7 @@ internal sealed class InstallerWindow : Form
             return await UpdateApproval.ReviewAsync(update, ReleaseChecksums.Enabled(server: false), ReleaseChecksums.FetchAsync,
                 () => Confirm("GitHub недоступен. Продолжить без сверки с GitHub только в этот раз? Подпись издателя обязательна."));
         });
+        if (work == null) return;
         ClientUpdates.Launch(work);
         busy = false;
         Close();

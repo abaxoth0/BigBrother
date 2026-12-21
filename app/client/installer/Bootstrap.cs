@@ -65,9 +65,11 @@ public static partial class ClientUpdates
     internal static async Task<bool> BootstrapAsync(string work, Action<string> progress)
     {
         string engine;
+        string install;
         using (LockUpdates())
         {
             var transaction = ReadTransaction(work);
+            install = transaction.Install;
             engine = EnginePath(work);
             if (transaction.Phase == "downloaded" && transaction.EngineHash == null)
                 await ExtractAsync(work, transaction, progress);
@@ -86,6 +88,7 @@ public static partial class ClientUpdates
         while (await process.StandardOutput.ReadLineAsync() is string line)
             progress(last = line);
         await process.WaitForExitAsync();
+        ReclaimFinishedUpdates(install);
         return process.ExitCode switch {
             0 => false,
             3010 => true,

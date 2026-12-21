@@ -6,6 +6,12 @@ namespace frontend;
 
 public sealed class ReleaseVerificationBox : CheckBox
 {
+    private readonly Action<bool, bool> _save;
+
+    public ReleaseVerificationBox() : this(ReleaseChecksums.Enable) { }
+
+    internal ReleaseVerificationBox(Action<bool, bool> save) => _save = save;
+
     public bool Server { get; set; }
 
     protected override void OnInitialized(EventArgs e)
@@ -19,15 +25,15 @@ public sealed class ReleaseVerificationBox : CheckBox
         }
     }
 
-    protected override void OnClick()
+    protected override void OnToggle()
     {
         bool enabled = IsChecked != true;
-        try { ReleaseChecksums.Enable(Server, enabled); }
+        try { _save(Server, enabled); }
         catch (Exception error)
         {
             MessageBox.Show(error.Message, "BigBrother", MessageBoxButton.OK, MessageBoxImage.Error);
             return;
         }
-        base.OnClick();
+        base.OnToggle();
     }
 }

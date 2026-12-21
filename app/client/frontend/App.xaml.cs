@@ -89,7 +89,7 @@ public partial class App : System.Windows.Application
             using var ipc = new IpcService();
             if (!await ipc.InstallClientUpdateAsync(System.Text.Json.JsonSerializer.Serialize(approval)))
                 throw new System.IO.IOException(ipc.LastError);
-            Shutdown();
+            // The installer closes this window only after the worker has staged a valid package.
         }
         finally { _installingUpdate = false; }
     }

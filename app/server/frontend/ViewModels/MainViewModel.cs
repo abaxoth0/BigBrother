@@ -54,7 +54,7 @@ public class MainViewModel : ViewModelBase
     private int _connectedClientsCount;
     private int _pendingCount;
     private bool _isConnected;
-    private bool _hasSettingsChanges;
+    private readonly HashSet<string> _editedSettings = new();
 
     private string _serviceStatus = "Проверка...";
     private readonly WhitelistActivationDraft _whitelistActivation = new();
@@ -252,8 +252,7 @@ public class MainViewModel : ViewModelBase
         _ipcService.Resubscribed += OnEventResubscribed;
         _ipcService.StartEventSubscription();
         _ = RefreshAllAsync();
-        _ = LoadServerNameAsync();
-        _ = LoadServerPortAsync();
+        _ = LoadServerEndpointAsync();
         _ = LoadWindowsNotificationsAsync();
         _ = LoadFirewallPublicAsync();
         _ = LoadTemporaryWhitelistSettingsAsync();
@@ -442,11 +441,7 @@ public class MainViewModel : ViewModelBase
         }
     }
 
-    public bool HasSettingsChanges
-    {
-        get => _hasSettingsChanges;
-        set => SetProperty(ref _hasSettingsChanges, value);
-    }
+    public bool HasSettingsChanges => _editedSettings.Count != 0;
 
     private bool _saveTemporaryWhitelistState;
     public bool SaveTemporaryWhitelistState
@@ -479,10 +474,16 @@ public class MainViewModel : ViewModelBase
         }
     }
 
-    private void MarkSettingsChanged()
+    private void MarkSettingsChanged([System.Runtime.CompilerServices.CallerMemberName] string name = "")
     {
-        if (!_hasSettingsChanges)
-            HasSettingsChanges = true;
+        if (_editedSettings.Add(name) && _editedSettings.Count == 1)
+            OnPropertyChanged(nameof(HasSettingsChanges));
+    }
+
+    private void LoadSetting<T>(ref T field, T value, string name)
+    {
+        if (!_disposed && !_editedSettings.Contains(name))
+            SetProperty(ref field, value, name);
     }
 
     public bool IsAllSelected
@@ -872,23 +873,23 @@ public class MainViewModel : ViewModelBase
         });
     }
 
-    private async Task LoadServerNameAsync()
+    private async Task LoadServerEndpointAsync()
     {
         var name = await _ipcService.GetServerNameAsync();
-        await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
+        if (_disposed) return;
+        var port = await _ipcService.GetServerPortAsync();
+        await Application.Current.Dispatcher.InvokeAsync(() =>
         {
-            ServerName = name;
+            if (_disposed) return;
+            LoadServerEndpoint(name, port);
             NetworkScheme.SetServer(name, ServerNetworkAddresses.GetLocalIpv4Address());
         });
     }
 
-    private async Task LoadServerPortAsync()
+    internal void LoadServerEndpoint(string name, string port)
     {
-        var port = await _ipcService.GetServerPortAsync();
-        await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
-        {
-            ServerPort = port;
-        });
+        LoadSetting(ref _serverName, name, nameof(ServerName));
+        LoadSetting(ref _serverPort, port, nameof(ServerPort));
     }
 
     private async Task SaveServerNameAsync()
@@ -934,7 +935,8 @@ public class MainViewModel : ViewModelBase
             await _ipcService.TemporaryWhitelistCommandAsync("SET_SAVE_TEMPORARY_WHITELIST_STATE", SaveTemporaryWhitelistState ? "1" : "0");
         }
         catch (Exception ex) { AddLog("ERROR", $"Ошибка сохранения временных списков: {ex.Message}"); return; }
-        HasSettingsChanges = false;
+        _editedSettings.Clear();
+        OnPropertyChanged(nameof(HasSettingsChanges));
     }
 
     private async Task LoadTemporaryWhitelistSettingsAsync()
@@ -943,8 +945,7 @@ public class MainViewModel : ViewModelBase
         {
             var data = await _ipcService.TemporaryWhitelistCommandAsync("GET_SAVE_TEMPORARY_WHITELIST_STATE");
             if (_disposed) return;
-            _saveTemporaryWhitelistState = data.FirstOrDefault() == "1";
-            OnPropertyChanged(nameof(SaveTemporaryWhitelistState));
+            LoadSetting(ref _saveTemporaryWhitelistState, data.FirstOrDefault() == "1", nameof(SaveTemporaryWhitelistState));
         }
         catch (Exception ex) { if (!_disposed) AddLog("ERROR", $"Ошибка загрузки настройки временных списков: {ex.Message}"); }
     }
@@ -957,8 +958,7 @@ public class MainViewModel : ViewModelBase
             if (_disposed) return;
             if (enabled.HasValue)
             {
-                _firewallPublicEnabled = enabled.Value;
-                OnPropertyChanged(nameof(FirewallPublicEnabled));
+                LoadSetting(ref _firewallPublicEnabled, enabled.Value, nameof(FirewallPublicEnabled));
             }
             FirewallPublicLoaded = enabled.HasValue;
             if (!enabled.HasValue) AddLog("ERROR", "Не удалось загрузить настройку доступа в общедоступных сетях");
@@ -972,8 +972,7 @@ public class MainViewModel : ViewModelBase
         {
             if (!_disposed && enabled.HasValue)
             {
-                _windowsNotificationsEnabled = enabled.Value;
-                OnPropertyChanged(nameof(WindowsNotificationsEnabled));
+                LoadSetting(ref _windowsNotificationsEnabled, enabled.Value, nameof(WindowsNotificationsEnabled));
             }
         });
     }
@@ -1014,8 +1013,7 @@ public class MainViewModel : ViewModelBase
             if (reconnected && !_disposed)
             {
                 _ = RefreshAllAsync();
-                _ = LoadServerNameAsync();
-                _ = LoadServerPortAsync();
+                _ = LoadServerEndpointAsync();
                 _ = LoadWindowsNotificationsAsync();
                 _ = LoadFirewallPublicAsync();
                 _ = LoadTemporaryWhitelistSettingsAsync();
@@ -1661,32 +1659,12 @@ public class MainViewModel : ViewModelBase
         {
             try
             {
-                var lines = File.ReadAllLines(filePath);
-                string? currentName = null;
-                var currentEntries = new List<string>();
-
-                foreach (var rawLine in lines)
+                foreach (var (name, entries) in WhitelistDocuments.ReadSections(filePath))
                 {
-                    var line = rawLine.Trim();
-                    if (line.Length == 0 || line.StartsWith('#'))
-                    {
-                        if (line.StartsWith("# Whitelist:", StringComparison.OrdinalIgnoreCase))
-                        {
-                            if (currentName != null)
-                            {
-                                await SaveWhitelistFromImport(currentName, currentEntries, existingNames, imported, errors, temporary);
-                            }
-                            currentName = line.Substring("# Whitelist:".Length).Trim();
-                            currentEntries = new List<string>();
-                        }
-                        continue;
-                    }
-                    currentEntries.Add(line);
-                }
-
-                if (currentName != null)
-                {
-                    await SaveWhitelistFromImport(currentName, currentEntries, existingNames, imported, errors, temporary);
+                    if (name.Length == 0)
+                        errors.Add($"{Path.GetFileName(filePath)}: не задано имя списка");
+                    else
+                        await SaveWhitelistFromImport(name, entries, existingNames, imported, errors, temporary);
                 }
             }
             catch (Exception ex)
@@ -1742,7 +1720,6 @@ public class MainViewModel : ViewModelBase
                 errors.Add($"{name}: {string.Join("\n", analysis.Issues)}");
                 return;
             }
-            entries = analysis.Rules.Select(r => r.Text).ToList();
             if (existingNames.Contains(name))
             {
                 errors.Add($"{name}: список с таким именем уже существует");

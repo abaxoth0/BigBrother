@@ -284,7 +284,16 @@ public class IpcService : IDisposable
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
                 var (status, data) = await SendCommandAsync("GET_CLIENT_UPDATE", Array.Empty<string>(), timeout.Token);
-                if (status != "OK") throw new IOException(string.IsNullOrEmpty(_lastError) ? "Не удалось получить обновление с сервера." : _lastError);
+                if (status != "OK") throw new IOException(_lastError switch
+                {
+                    "update enrollment required" => "Укажите сервер и зарегистрируйте клиент в настройках.",
+                    "update authentication failed" => "Сервер не подтвердил регистрацию. Проверьте, одобрена ли заявка клиента.",
+                    "update request rejected" => "Сервер отклонил запрос обновления. Проверьте журнал сервера.",
+                    "Command timed out" => "Сервер не ответил вовремя. Проверьте подключение и повторите попытку.",
+                    "update server unavailable" or "could not fetch client update" =>
+                        "Нет связи с сервером обновлений. Проверьте службу сервера, адрес, порт и сертификат.",
+                    _ => "Не удалось получить сведения об обновлении. Проверьте журнал клиента."
+                });
                 return data.Count > 0 ? data[0] : "";
             }
             finally { Disconnect(); }

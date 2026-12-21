@@ -1071,29 +1071,22 @@ public class MainViewModel : ViewModelBase, IDisposable
     private void UpdateWhitelistDisplay()
     {
         FilteredWhitelist.Clear();
-        var searchLower = WhitelistSearchText?.ToLower() ?? "";
+        var search = WhitelistSearchText ?? "";
+        var raw = new List<string>();
 
         foreach (var entry in WhitelistEntries)
         {
             var displayText = ShowPrettyWhitelist ? entry.GetPrettyDescription() : entry.Raw;
 
-            if (string.IsNullOrEmpty(searchLower) ||
-                displayText.ToLower().Contains(searchLower) ||
-                entry.Raw.ToLower().Contains(searchLower))
+            if (displayText.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                entry.Raw.Contains(search, StringComparison.OrdinalIgnoreCase))
             {
                 FilteredWhitelist.Add(displayText);
+                raw.Add(entry.Raw);
             }
         }
         WhitelistCount = FilteredWhitelist.Count;
-
-        UpdateRawWhitelistText();
-    }
-
-    private void UpdateRawWhitelistText()
-    {
-        var lines = WhitelistEntries
-            .Select(e => e.Raw);
-        RawWhitelistText = string.Join(Environment.NewLine, lines);
+        RawWhitelistText = string.Join(Environment.NewLine, raw);
     }
 
     public void ClearLogs()

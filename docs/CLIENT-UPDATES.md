@@ -119,7 +119,7 @@ In the installed client's **Обновления** tab, approve the UNC **direct
 
 Use a protected installation under Program Files. Grant the machine accounts read access at both the SMB and NTFS layers. A mapped drive or a user's saved password cannot be used by the scheduled task. Workgroup PCs without machine access can continue using interactive installation. Publish the usual single file on the server. Every opted-in PC with access to that directory can install that release without further confirmation. Test in a separate directory before publishing to the whole group.
 
-The visible **BigBrother Client Updates** scheduled task runs BigBrother Installer under SYSTEM every 30 minutes and two minutes after boot. It contacts the existing local backend, verifies the installed release key and only reads an exact `BB-<24 lowercase hex digits>\BigBrother-<version>-Client-Update.exe` path under the approved directory. No credentials or commands are taken from the update plan. A stopped backend or inaccessible share delays installation. The client records its latest automatic status under the Updates tab. Once an installation attempt starts, the task will not repeatedly apply the same failed package. After investigating, retry manually or re-enable automation.
+The visible **BigBrother Client Updates** scheduled task runs BigBrother Installer under SYSTEM every 30 minutes and two minutes after boot. It contacts the existing local backend, verifies the installed release key and only reads an exact `BB-<24 lowercase hex digits>\BigBrother-<version>-Client-Update.exe` path under the approved directory. No credentials or commands are taken from the update plan. A stopped backend or inaccessible share delays installation. The Updates tab refreshes the scheduled result every two seconds while visible. Refreshing preserves an edited folder path. Once an installation attempt starts, the task will not repeatedly apply the same failed package. After investigating, retry manually or re-enable automation.
 
 ## Component changes
 
@@ -151,8 +151,9 @@ Open the client's **Обновления** tab and click **Проверить о
 loads metadata and release notes without copying or executing the shared package.
 The tab shows installed/available versions and the selected changelog sections.
 Click **Установить обновление** to copy and install the reviewed package. The
-client rechecks its version, hash, size and location before copying; if the server
-changed the package, check again to review the current release. Automatic installation is off by default.
+client rechecks the offer before requesting approval and again before copying.
+If the server changed or withdrew the package, the client stays open for a new check.
+Check the server address and registration if prompted. An unreachable server or a rejected request is reported separately. Automatic installation is off by default.
 Recovery of an already interrupted installation runs before the normal frontend
 opens and does not require a running backend, so a damaged backend cannot prevent rollback.
 
@@ -196,12 +197,14 @@ $work = "$env:ProgramData\BigBrotherClientUpdates\<transaction-id>"
 & "$work\runner\BigBrother Installer.exe" --apply-update $work
 ```
 
-Backups and journals are retained after success or failure. Administrators may
-remove finished (`complete`, `restored`, `failed`) transaction directories after
-reviewing the result. Keep pending (`backing-up`, `applying`, `restoring`)
-transactions until recovery finishes. If restoration itself fails, its journal
-and backups remain pending and the progress window reports their location;
-disk or permission failures cannot guarantee automatic recovery.
+The installer keeps journals and diagnostic logs. After a completed installation or a
+successful rollback it removes the staged package, extraction files and backup.
+The next client or installer launch retries cleanup of older finished transactions
+for the same installation, including runners still in use during the first pass.
+For failed attempts with no snapshot it retains any backup. It leaves failed
+transactions with snapshots, pending recovery and pending driver restarts alone.
+Keep these files until recovery finishes. Disk or permission failures can prevent
+automatic recovery.
 
 ## Validation
 

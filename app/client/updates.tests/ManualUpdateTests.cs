@@ -38,7 +38,20 @@ public static class ManualUpdateTests
         await check;
         Assert(installs == 0 && vm.CanInstall && vm.AvailableVersion == "1.4.0" && vm.Sections.Length == 1, "Checking installed the package or failed to expose its notes.");
         await vm.InstallAsync();
-        Assert(installs == 1, "Explicit installation was not invoked.");
+        Assert(installs == 1 && !vm.CanInstall, "Handed-off updates must not remain installable.");
+        foreach (var changed in new ClientUpdate?[] { null, update with { Sha256 = new string('b', 64) } })
+        {
+            ClientUpdate? offer = update;
+            vm = new UpdatesViewModel("1.3.0", () => Task.FromResult(offer), _ => { installs++; return Task.CompletedTask; });
+            await vm.CheckAsync();
+            offer = changed;
+            await vm.InstallAsync();
+            Assert(installs == 1 && !vm.CanInstall && vm.Status.Contains("изменилось"),
+                "Withdrawn or replaced offers must not launch a worker");
+            offer = update;
+            await vm.CheckAsync();
+            Assert(vm.CanInstall, "A fresh check should work without reopening the client");
+        }
 
         var attempt = 0;
         vm = new UpdatesViewModel("1.3.0", () => ++attempt == 1 ? Task.FromResult<ClientUpdate?>(update)
@@ -50,6 +63,14 @@ public static class ManualUpdateTests
         vm = new UpdatesViewModel("1.3.0", () => Task.FromResult<ClientUpdate?>(null), _ => Task.CompletedTask);
         await vm.CheckAsync();
         Assert(!vm.CanInstall && !vm.Busy, "An empty publication enabled installation.");
+
+        foreach (var installed in new[] { "1.4.0", "1.4.0.0", "1.5.0" })
+        {
+            vm = new UpdatesViewModel(installed, () => Task.FromResult<ClientUpdate?>(update),
+                _ => throw new Exception("Non-upgrade launched an installer"));
+            await vm.CheckAsync();
+            Assert(!vm.CanInstall && vm.Status == "Установлена актуальная версия.", "A current version must be informational");
+        }
 
         var legacy = update with { ReleaseNotes = null };
         vm = new UpdatesViewModel("1.3.0", () => Task.FromResult<ClientUpdate?>(legacy), _ => Task.FromException(new IOException("Package changed")));

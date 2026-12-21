@@ -58,7 +58,15 @@ public sealed class UpdatesViewModel : ViewModelBase
         var update = _available!;
         Busy = true;
         Status = "Подготовка обновления…";
-        try { await _install(update); }
+        try
+        {
+            var current = await _check();
+            if (current == null || !update.SamePackage(current))
+                throw new System.IO.IOException("Обновление на сервере изменилось.");
+            await _install(update);
+            _available = null;
+            Status = "Подготовка запущена. После успешной проверки установщик закроет клиент.";
+        }
         catch (OperationCanceledException) { Status = "Обновление отменено. Можно повторить установку."; }
         catch (Exception ex)
         {
