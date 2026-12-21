@@ -42,7 +42,7 @@ public static class ManualUpdateTests
         foreach (var changed in new ClientUpdate?[] { null, update with { Sha256 = new string('b', 64) } })
         {
             ClientUpdate? offer = update;
-            vm = new UpdatesViewModel("1.3.0", () => Task.FromResult(offer), _ => { installs++; return Task.CompletedTask; });
+            vm = new UpdatesViewModel("1.3.0", () => Task.FromResult<ClientUpdate?>(offer), _ => { installs++; return Task.CompletedTask; });
             await vm.CheckAsync();
             offer = changed;
             await vm.InstallAsync();
@@ -52,6 +52,16 @@ public static class ManualUpdateTests
             await vm.CheckAsync();
             Assert(vm.CanInstall, "A fresh check should work without reopening the client");
         }
+
+        bool reachable = true;
+        vm = new UpdatesViewModel("1.3.0", () => reachable ? Task.FromResult<ClientUpdate?>(update)
+            : Task.FromException<ClientUpdate?>(new IOException("Server unavailable")),
+            _ => { installs++; return Task.CompletedTask; });
+        await vm.CheckAsync();
+        reachable = false;
+        await vm.InstallAsync();
+        Assert(!vm.CanInstall && !vm.Busy && installs == 1 && vm.Status.Contains("Server unavailable"),
+            "Losing the server after review must leave the client ready for another check");
 
         var attempt = 0;
         vm = new UpdatesViewModel("1.3.0", () => ++attempt == 1 ? Task.FromResult<ClientUpdate?>(update)
