@@ -2,7 +2,7 @@
  * @brief Adapter-aware bootstrap and managed service socket checks.
  */
 #include "../include/network_policy.h"
-#include "service_identity.h"
+#include "worker_identity.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -14,9 +14,14 @@ static uint32_t ipv4(SOCKET_ADDRESS addr) {
     return ntohl(((struct sockaddr_in*)addr.lpSockaddr)->sin_addr.s_addr);
 }
 
+/** @brief Only the supervised proxy worker owns upstream sockets. */
+static DWORD network_pid(const wchar_t* name) {
+    return !wcscmp(name, L"BigBrother Web Proxy") ? bb_network_worker(name) : bb_service_pid(name);
+}
+
 /** @brief Keep the service process object alive while its PID is used to classify sockets. */
 static void refresh_service(ServiceIdentity* identity, const wchar_t* name) {
-    DWORD pid = name ? bb_service_pid(name) : 0;
+    DWORD pid = name ? network_pid(name) : 0;
     if (identity->process && identity->pid == pid &&
         WaitForSingleObject(identity->process, 0) == WAIT_TIMEOUT) {
         return;
@@ -26,7 +31,7 @@ static void refresh_service(ServiceIdentity* identity, const wchar_t* name) {
     }
     *identity = (ServiceIdentity){0};
     HANDLE process = pid ? OpenProcess(SYNCHRONIZE, FALSE, pid) : NULL;
-    if (process && bb_service_pid(name) == pid) {
+    if (process && network_pid(name) == pid) {
         identity->pid = pid;
         identity->process = process;
     } else if (process) {

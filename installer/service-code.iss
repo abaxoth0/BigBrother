@@ -288,7 +288,7 @@ begin
     SaveField('policy', 'changingWeb', '1');
     RunRequired(ExpandConstant('{app}\BigBrother Web Proxy.exe'), '--enable', 'Cannot enable managed HTTPS.');
     InstallService('BigBrother Web Proxy', ExpandConstant('{app}\BigBrother Web Proxy.exe'), 'serviceautomatic',
-      'Validates approved website destinations for local browsers.');
+      'Infrastructure supervises the managed web proxy for local browsers.');
     StartAndWait('BigBrother Web Proxy');
   end
   else if Mode <> 0 then
@@ -320,9 +320,9 @@ begin
       'Secret permissions setup failed.');
 #if Product == "Client"
     InstallService('{#ServiceName}', ExpandConstant('{app}\{#ServiceExe}'), 'serviceautomatic',
-      'Coordinates client applications, server communication and firewall controls.');
+      'Control Center coordinates client policy, applications and server communication.');
     InstallService('BigBrother Firewall', ExpandConstant('{app}\BigBrother Firewall.exe'), 'firewallautomatic',
-      'Filters traffic under control of BigBrother Client.');
+      'Enforcement supervises packet filtering and per-session application rules.');
     if OfflinePage.SelectedValueIndex <> 0 then
     begin
       SaveField('policy', 'offline', GetIniString('filtration', 'auto_disable', 'missing', ExpandConstant('{app}\config\config.ini')));

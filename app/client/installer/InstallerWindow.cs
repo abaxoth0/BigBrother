@@ -1,7 +1,6 @@
 using BigBrother.Security;
 using frontend.Services;
 using Microsoft.Win32;
-using System.ServiceProcess;
 using static frontend.InstallerTheme;
 
 namespace frontend;
@@ -126,8 +125,7 @@ internal sealed class InstallerWindow : Form
 
     private async Task<bool> SetInspectionAsync(IpcService ipc, bool enabled)
     {
-        using var firewall = new ServiceController("BigBrother Firewall");
-        bool running = firewall.Status == ServiceControllerStatus.Running;
+        bool running = await ipc.GetFirewallRequestedAsync();
         if (running && !Confirm("Для смены режима потребуется перезапустить BigBrother Firewall. Продолжить?"))
             throw new OperationCanceledException();
         if (!await ipc.SetWebInspectionAsync(enabled)) return false;

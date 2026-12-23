@@ -8,6 +8,12 @@
   #if GetStringFileInfo(PayloadDir + "\BigBrother Web Proxy.exe", "ProductVersion") != ProductVersion
     #error Web proxy version does not match VERSION; rebuild it before packaging
   #endif
+  #if GetStringFileInfo(PayloadDir + "\BigBrother Firewall Worker.exe", "ProductVersion") != ProductVersion
+    #error Firewall worker version does not match VERSION
+  #endif
+  #if GetStringFileInfo(PayloadDir + "\BigBrother Web Proxy Worker.exe", "ProductVersion") != ProductVersion
+    #error Proxy worker version does not match VERSION
+  #endif
   #if GetStringFileInfo(PayloadDir + "\BigBrother Process Monitor.exe", "ProductVersion") != ProductVersion
     #error Process monitor version does not match VERSION; rebuild it before packaging
   #endif

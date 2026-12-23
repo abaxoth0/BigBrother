@@ -46,7 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The roadmap prioritizes accurate website allowlisting on shared IP addresses. Windows 10 qualification covers Edge and Chrome with HTTP/2, HTTP/3, ECH and connection reuse, alongside per-application network access.
 
-- The BigBrother Client service now coordinates client applications, handles the server connection and routes frontend and command-line requests. Each backend service start or restart starts the firewall, including while offline. The firewall stops if the backend stops or crashes. The frontend stays available for service controls.
+- The BigBrother Client service acts as Control Center. Enforcement supervises the packet worker and per-session process monitors. Stopping the firewall leaves application rules active. Infrastructure supervises the optional managed HTTPS proxy. Controllers restart failed workers.
+- Client Setup and signed updates install the controllers and workers under the existing service registrations. Updates preserve a manually stopped firewall and support rollback to the previous layout.
 - The first stable deployment requires fresh client and server installations. Builds no longer require historical beta packages. Qualification includes direct upgrades from the stable baseline.
 - Client Setup offers independent Windows startup settings for the backend and firewall services. Both default to Automatic. A separate **Start the client backend service now** checkbox is selected by default and also works with Manual startup.
 - Applications now live under `app/`, shared native code under `lib/common/`, build scripts under `scripts/`, and installer definitions under `installer/`. The client backend uses C++20. Native projects share formatting settings, Doxygen configuration and a documentation coverage check.

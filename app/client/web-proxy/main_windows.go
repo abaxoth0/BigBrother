@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 	"unsafe"
 
@@ -19,7 +21,6 @@ import (
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
-const serviceName = "BigBrother Web Proxy"
 const settingsPath = `SOFTWARE\BigBrother\WebProxy`
 
 func localIdentity(create bool) (*authority, error) {
@@ -213,7 +214,7 @@ func (p firewallPolicy) check(ctx context.Context, host string, ip netip.Addr, p
 		return false
 	}
 	status, err := p.firewall.Query()
-	if err != nil || status.State != svc.Running || pid == 0 || status.ProcessId != pid {
+	if err != nil || status.State != svc.Running || pid == 0 || !inFirewallJob(status.ProcessId, pid) {
 		return false
 	}
 	if _, err = fmt.Fprintf(conn, "CHECK_WEB_DESTINATION\n%s\n%s\n%d", host, ip.String(), port); err != nil {
@@ -224,48 +225,64 @@ func (p firewallPolicy) check(ctx context.Context, host string, ip netip.Addr, p
 	return err == nil && (string(reply[:n]) == "ALLOW\n" || string(reply[:n]) == "OFF\n")
 }
 
-type service struct{}
+var kernel = windows.NewLazySystemDLL("kernel32.dll")
+var openJob = kernel.NewProc("OpenJobObjectW")
+var inJob = kernel.NewProc("IsProcessInJob")
 
-func (service) Execute(_ []string, controls <-chan svc.ChangeRequest, changes chan<- svc.Status) (bool, uint32) {
-	changes <- svc.Status{State: svc.StartPending, WaitHint: 10000}
+func inFirewallJob(owner, pid uint32) bool {
+	if owner == 0 || pid == 0 {
+		return false
+	}
+	name, err := windows.UTF16PtrFromString(fmt.Sprintf(`Global\BigBrother.Network.v1.%d`, owner))
+	if err != nil {
+		return false
+	}
+	const jobQuery = 4
+	job, _, _ := openJob.Call(jobQuery, 0, uintptr(unsafe.Pointer(name)))
+	if job == 0 {
+		return false
+	}
+	defer windows.CloseHandle(windows.Handle(job))
+	proc, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(proc)
+	var member int32
+	success, _, _ := inJob.Call(uintptr(proc), job, uintptr(unsafe.Pointer(&member)))
+	return success != 0 && member != 0
+}
+
+func runWorker(ready, stop windows.Handle) error {
 	ca, err := localIdentity(false)
 	if err != nil {
-		return true, 1
+		return err
 	}
 	manager, err := mgr.Connect()
 	if err != nil {
-		return true, 2
+		return err
 	}
 	defer manager.Disconnect()
 	firewall, err := manager.OpenService("BigBrother Firewall")
 	if err != nil {
-		return true, 3
+		return err
 	}
 	defer firewall.Close()
 	listener, err := net.Listen("tcp4", listenAddress)
 	if err != nil {
-		return true, 4
+		return err
 	}
+	defer listener.Close()
 	handler := &proxy{slots: make(chan struct{}, 128), ca: ca, resolve: net.DefaultResolver.LookupNetIP, check: firewallPolicy{firewall}.check}
 	server := httpServer(handler)
-	done := make(chan error, 1)
-	go func() { done <- server.Serve(listener) }()
-	changes <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
-	for {
-		select {
-		case <-done:
-			return true, 5
-		case c := <-controls:
-			switch c.Cmd {
-			case svc.Interrogate:
-				changes <- c.CurrentStatus
-			case svc.Stop, svc.Shutdown:
-				changes <- svc.Status{State: svc.StopPending}
-				server.Close()
-				return false, 0
-			}
-		}
+	if err := windows.SetEvent(ready); err != nil {
+		return err
 	}
+	go func() {
+		windows.WaitForSingleObject(stop, windows.INFINITE)
+		server.Close()
+	}()
+	return server.Serve(listener)
 }
 
 func main() {
@@ -275,10 +292,18 @@ func main() {
 		err = configure(true)
 	case len(os.Args) == 2 && os.Args[1] == "--disable":
 		err = configure(false)
-	case len(os.Args) == 1:
-		err = svc.Run(serviceName, service{})
+	case len(os.Args) == 4 && os.Args[1] == "--worker":
+		ready, e1 := strconv.ParseUint(os.Args[2], 10, 64)
+		stop, e2 := strconv.ParseUint(os.Args[3], 10, 64)
+		if e1 != nil || e2 != nil || ready == 0 || stop == 0 || ready == stop {
+			os.Exit(2)
+		}
+		err = runWorker(windows.Handle(ready), windows.Handle(stop))
+		if errors.Is(err, http.ErrServerClosed) {
+			return
+		}
 	default:
-		err = errors.New("expected service invocation, --enable or --disable")
+		err = errors.New("expected worker invocation, --enable or --disable")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

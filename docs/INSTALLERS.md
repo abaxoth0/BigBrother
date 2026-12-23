@@ -58,8 +58,8 @@ See [VERSIONING.md](VERSIONING.md) for the release workflow.
 
 The payload must contain:
 
-- `BigBrother Process Monitor.exe` and `BigBrother Web Proxy.exe`
-- `BigBrother Firewall.exe`, `WinDivert.dll`, and `WinDivert64.sys`
+- `BigBrother Process Monitor.exe`, `BigBrother Web Proxy.exe` and `BigBrother Web Proxy Worker.exe`
+- `BigBrother Firewall.exe`, `BigBrother Firewall Worker.exe`, `WinDivert.dll`, and `WinDivert64.sys`
 - `BigBrother Client Daemon.exe` and `BigBrother Server Daemon.exe`
 - `BigBrother Notifications.exe` (built by `make -C app/notifications`)
 - `client-frontend/BigBrother Client.exe` (prebuilt self-contained single file)
@@ -218,7 +218,9 @@ works with Manual startup. Subsequent installs remember the selected tasks.
 A fresh Server Setup defaults to Manual. Upgrading a running server restarts it.
 
 Client Setup also preselects **Start BigBrother Firewall automatically when Windows
-starts**. Clearing this checkbox sets the firewall's Windows startup type to Manual.
+starts**. This setting controls the Enforcement service. Clearing it selects Manual.
+The service runs the packet worker and supervises desktop process monitors.
+Stopping the firewall in the client leaves the service and desktop workers running.
 The backend service starts the firewall on every backend start or restart with
 either startup type. The firewall requires a running backend and stops when the
 backend stops or crashes. If setup leaves the backend stopped, use

@@ -327,7 +327,7 @@ static int known_client_peer(HANDLE pipe, bool& installer) {
 
 /** @brief Limit installer operations to update checks, service control and component preferences. */
 static bool installer_command(std::string_view command) {
-    return command == "GET_CLIENT_UPDATE" || command == "GET_STATUS" ||
+    return command == "GET_FIREWALL_REQUESTED" || command == "GET_CLIENT_UPDATE" || command == "GET_STATUS" ||
            command == "START_FIREWALL" || command == "STOP_FIREWALL" || command == "RESTART_FIREWALL" ||
            command == "GET_FILTRATION_AUTO_DISABLE" || command == "SET_FILTRATION_AUTO_DISABLE" ||
            command == "GET_WEB_INSPECTION" || command == "SET_WEB_INSPECTION" ||

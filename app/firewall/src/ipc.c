@@ -10,7 +10,7 @@
 #include "../include/firewall.h"
 #include "encoding/encoding.h"
 #include "pipe_security.h"
-#include "service_identity.h"
+#include "worker_identity.h"
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
@@ -202,7 +202,7 @@ static int service_peer(HANDLE pipe) {
     ULONG pid = 0;
     if (!GetNamedPipeClientProcessId(pipe, &pid) || !pid) return 0;
     if (pid == bb_service_pid(L"BigBrother Client")) return BACKEND_PEER;
-    if (pid == bb_service_pid(L"BigBrother Web Proxy")) return WEB_PROXY_PEER;
+    if (pid == bb_network_worker(L"BigBrother Web Proxy")) return WEB_PROXY_PEER;
     return 0;
 }
 

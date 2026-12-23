@@ -169,8 +169,24 @@ to SYSTEM/Administrators. Insecure pre-existing staging paths are rejected.
 The package runs with a protected local temporary directory and cannot reboot
 the machine automatically.
 
-After extraction and payload validation, the updater closes installed client
-processes, stops the backend and firewall services, and the optional managed web proxy, and backs up the entire installation,
+### Controller migration
+
+The incoming release supplies the engine for this migration. The existing signed
+inventory format supports adding workers and replacing the service images in
+place. The Windows service names, executable paths, startup types and managed
+HTTPS selection stay unchanged. No companion service declarations are needed.
+Publish a newer signed version through the normal update channel. Same-version
+packages do not trigger an upgrade.
+
+Before stopping services the engine checks that all three service images and
+all three worker images are present. For the previous layout it reads firewall
+state from SCM. On a supervised installation it queries `GET_FIREWALL_REQUESTED`
+from the running backend. If that request fails the update stops before replacement.
+A stopped backend does not require IPC. A worker restart in progress keeps the
+original request to run.
+
+The engine stops the optional Infrastructure service, Control Center and
+Enforcement, closes remaining installed applications and backs up the entire installation,
 including configuration, identity keys and whitelist. Backups are flushed and
 hashed before the journal permits any replacement. It saves file/directory
 permissions, ownership, attributes and last-write times. Unchanged files, including unchanged driver files, are left in place. Changed
@@ -178,7 +194,11 @@ installed files are replaced through local temporary files. Original security is
 publishing each replacement. New executables receive local read/execute rights.
 The service must restart and its daemon must answer the local status request
 before the update is marked complete. Its previous running/stopped state is
-preserved.
+preserved. For a running backend with a stopped firewall, the updater passes
+`--firewall-stopped` for that start only. Enforcement runs while the packet worker
+stays stopped. The engine checks the worker request, the live firewall status
+and controller state. Rollback uses the restored inventory to select the matching
+startup arguments and SCM checks for the old layout.
 
 On failure, the updater verifies the full backup, restores the old files and
 configuration, removes files created by the failed version, restores security,

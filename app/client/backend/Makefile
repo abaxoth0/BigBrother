@@ -143,13 +143,26 @@ hub-test-build: $(MBED_A) $(NOTIFY_A) $(SHARED_OBJECTS)
 
 lifecycle-test-build: debug
 	mkdir -p build/service-lifecycle-test
+	$(MAKE) -C ../../firewall debug
+	$(MAKE) -C ../web-proxy debug
+	cp "../web-proxy/build/BigBrother Web Proxy.exe" build/service-lifecycle-test/
+	cp "../../firewall/build/BigBrother Firewall.exe" build/service-lifecycle-test/
 	cp "build/debug/BigBrother Client Daemon.exe" build/service-lifecycle-test/
 	$(CXX) $(COMMON_FLAGS) $(DEBUG_FLAGS) -std=c++20 -static -o "build/service-lifecycle-test/BigBrother Client.exe" tests/service_lifecycle_test.cpp -ladvapi32
+	cp "build/service-lifecycle-test/BigBrother Client.exe" "build/service-lifecycle-test/BigBrother Firewall Worker.exe"
+	cp "build/service-lifecycle-test/BigBrother Client.exe" "build/service-lifecycle-test/BigBrother Web Proxy Worker.exe"
 	mkdir -p build/service-lifecycle-test/GUI
 	cp "build/service-lifecycle-test/BigBrother Client.exe" build/service-lifecycle-test/GUI/
 
 .PHONY: lifecycle-test-build
 
-regression-build: test-build token-test-build certificate-test-build ini-test-build permissions-test-build notifications-test-build whitelist-test-build policy-test-build whitelist-sync-test-build hub-test-build
+controller-test-build:
+	mkdir -p build/controller-test
+	$(CXX) $(COMMON_FLAGS) $(DEBUG_FLAGS) -std=c++20 -static -o build/controller-test/test.exe tests/controller_test.cpp -ladvapi32
+	cp build/controller-test/test.exe "build/controller-test/BigBrother Web Proxy Worker.exe"
+
+.PHONY: controller-test-build
+
+regression-build: controller-test-build test-build token-test-build certificate-test-build ini-test-build permissions-test-build notifications-test-build whitelist-test-build policy-test-build whitelist-sync-test-build hub-test-build
 
 .PHONY: regression-build

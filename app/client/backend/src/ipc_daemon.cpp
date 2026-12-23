@@ -17,6 +17,7 @@
 #include "ini_file.h"
 #include "notify.h"
 #include "process_monitors.h"
+#include "worker_identity.h"
 #include <charconv>
 #include "firewall.h"
 #include <atomic>
@@ -1948,7 +1949,6 @@ static int server_subscribe_loop(const char* username, int* consecutive_failures
 
         processSynced = sync_process_blacklist(username, processRevision);
         lastProcessFetch = GetTickCount();
-        monitors.refresh();
     };
 
     sync_monitors();
@@ -1989,8 +1989,6 @@ static int server_subscribe_loop(const char* username, int* consecutive_failures
         if (monitors.revision() != processRevision ||
             (checkLocal && (!processSynced || now - lastProcessFetch >= 60000))) {
             sync_monitors();
-        } else if (checkLocal) {
-            monitors.refresh();
         }
 
         if (checkLocal) {
@@ -2075,7 +2073,19 @@ static int sleep_with_stop_check(int total_ms) {
  */
 static DWORD WINAPI notification_monitor(LPVOID context) {
     (void)context;
+    DWORD previous = 0;
+    ULONGLONG next_check = 0;
     for (;;) {
+        if (GetTickCount64() >= next_check) {
+            client::reconcile_enforcement();
+            next_check = GetTickCount64() + 5000;
+        }
+        DWORD current = bb_network_worker(L"BigBrother Firewall");
+        if (current && current != previous && PingDaemon() == 0) {
+            ResetFirewallSync();
+            previous = current;
+        }
+        if (!current) previous = 0;
         DaemonGetFiltration();
         if (g_ServiceStopEvent != INVALID_HANDLE_VALUE) {
             if (WaitForSingleObject(g_ServiceStopEvent, 1000) != WAIT_TIMEOUT) return 0;

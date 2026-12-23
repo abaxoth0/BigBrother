@@ -12,6 +12,10 @@ class StandaloneUpdateTests(PackageChecks, unittest.TestCase):
         self.check_packages([("BB_STANDALONE_UPDATE", "current", None, None)])
 
     def check_first_inventory_reader(self, payload, version):
-        self.assertTrue((payload / "Installer/BigBrother Installer.exe").is_file())
+        for name in ("Installer/BigBrother Installer.exe", "BigBrother Client Daemon.exe",
+                     "BigBrother Firewall.exe", "BigBrother Firewall Worker.exe",
+                     "BigBrother Web Proxy.exe", "BigBrother Web Proxy Worker.exe",
+                     "BigBrother Process Monitor.exe"):
+            self.assertTrue((payload / name).is_file(), name)
         subprocess.run(["dotnet", "run", "--project", str(ROOT / "app/client/updates.tests"),
                         "-c", "Release", "--", "--verify-payload", str(payload), version], check=True)

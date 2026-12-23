@@ -48,6 +48,9 @@ public:
     static int request(const char* command, const char** args, size_t count, char* output, size_t capacity);
 };
 
+/** @brief Restart a lost Enforcement service while retaining explicitly stopped workers. */
+void reconcile_enforcement();
+
 /** @brief Return the shared module backed by Windows service control. */
 FirewallModule& firewall();
 
