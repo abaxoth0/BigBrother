@@ -39,6 +39,7 @@ RestartApplications=no
 Name: "{userappdata}\BigBrother\logs"
 
 [Icons]
+Name: "{group}\BigBrother Installer"; Filename: "{app}\Installer\BigBrother Installer.exe"; WorkingDir: "{app}\Installer"
 Name: "{autodesktop}\{#ProductName}"; Filename: "{app}\GUI\BigBrother {#Product}.exe"; WorkingDir: "{app}\GUI"
 Name: "{group}\{#ProductName}"; Filename: "{app}\GUI\BigBrother {#Product}.exe"; WorkingDir: "{app}\GUI"; AppUserModelID: "BigBrother.{#Product}"; AppUserModelToastActivatorCLSID: "{#NotificationCLSID}"
 

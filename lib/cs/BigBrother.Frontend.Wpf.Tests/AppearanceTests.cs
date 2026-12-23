@@ -1,6 +1,8 @@
 using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Shell;
 using frontend;
 using frontend.ViewModels;
@@ -28,6 +30,23 @@ internal static partial class Program
             "Loading the appearance control must preserve both defaults");
         var body = new TextBlock { Text = "Label" };
         var button = new Button { Content = "Action" };
+        var saved = new List<bool>();
+        var verification = new ReleaseVerificationBox((server, enabled) =>
+        {
+            Check(!server, "Client preference used the server key");
+            saved.Add(enabled);
+        })
+        {
+            Content = "Сверять SHA-256 обновлений с GitHub перед установкой", Width = 320
+        };
+        panel.Children.Add(verification);
+        verification.IsChecked = false;
+        var peer = new CheckBoxAutomationPeer(verification);
+        var toggle = (IToggleProvider)peer.GetPattern(PatternInterface.Toggle)!;
+        toggle.Toggle();
+        toggle.Toggle();
+        Check(saved.SequenceEqual([true, false]) && verification.IsChecked == false,
+            "Accessibility toggles must persist both verification choices exactly once");
         var label = new Label { Content = "Field label" };
         var heading = new TextBlock { Text = "Heading" };
         heading.SetResourceReference(TextBlock.FontSizeProperty, "FontSize22");
@@ -65,7 +84,10 @@ internal static partial class Program
             foreach (int size in new[] { 10, 14, 16, 20, 28 })
             {
                 AppearanceSettings.Current.InterfaceFontSize = size;
+                verification.IsChecked = size >= 16;
                 window.UpdateLayout();
+                CheckVerificationStyle(verification);
+                if (size >= 16) Check(verification.ActualHeight > 2 * size, "Long verification labels must wrap in narrow panels");
                 Check(body.FontSize == size && button.FontSize == size && label.FontSize == size,
                     "Interface labels and buttons must follow interface size");
                 Check(Math.Abs(heading.FontSize / body.FontSize - 22.0 / 14) < 0.001,

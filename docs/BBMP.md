@@ -233,7 +233,7 @@ deploy updated client daemons to enable manual repair.
 
 ### Server Frontend (`\\.\pipe\BigBrother.Server.Frontend`)
 
-Used by the server frontend (C# WPF app) to manage the server.
+The server frontend uses this local pipe to manage the server. The administrator pipe also accepts [BigBrother Operators](INSTALLERS.md#server-operators) with limited pipe read and write rights. Operators have full application management privileges. Windows checks membership on each connection.
 
 The server's persisted `firewall_public_enabled` setting defaults to `1` when absent,
 including existing databases. At startup, both its TCP and UDP discovery firewall
@@ -242,6 +242,8 @@ remains limited to `LocalSubnet`. Port and profile changes require a server rest
 
 | Command | Arguments | Response Data | Description |
 |---------|-----------|---------------|-------------|
+| `GET_PUBLICATION_VERIFICATION` | none | 0 or 1 | Read the server GitHub verification preference |
+| `SET_PUBLICATION_VERIFICATION` | enabled (0/1) | none | Change only `VerifyServerPublication` through the backend |
 | `GET_ACTIVE_WHITELIST` | none | Active whitelist name | Get active whitelist |
 | `SET_ACTIVE_WHITELIST` | `name` | none | Set active whitelist |
 | `GET_SERVER_STATUS` | none | none | Check if server is running |
@@ -299,17 +301,24 @@ report. The frontend waits up to twelve seconds for the reported preference to
 match before logging success, otherwise reports an error. Disconnected clients
 and clients without `canSetIpv6Block` are rejected.
 
-Update metadata contains `version`, `file`, `location`, `size`, `sha256` and
+Signed update metadata contains `version`, `file`, `location`, `size`, `sha256`, `signature` and
 optional `release_notes`. Notes contain a selected changelog `version` and
 `sections`, each with a `kind` and string `items` array. Complete metadata is
 limited to 128 KiB; the legacy response remains below 8 KiB and omits notes.
 The client backend requests `GET_CLIENT_UPDATE_V2`. On an explicit unknown-command
 reply it tries `GET_CLIENT_UPDATE_DETAILS`, then `GET_CLIENT_UPDATE` if needed.
 
-A format-2 publication adds `publication_format: 2`, `legacy_bridge` (2.2.1 Update),
+A format-3 publication contains the primary Update, `publication_format: 3` and a required UNC `bundle_source`. The adjacent `BB-<24 hex digits>` directory holds one executable. The administrator uses `SET_CLIENT_UPDATE_BUNDLE`. Only `GET_CLIENT_UPDATE_V2` receives this manifest. For key rotation, the format-3 index signature file and package signature field contain one to four period-separated base64 signatures. Each verifier checks against its local key.
+
+A historical format-2 publication adds `publication_format: 2`, `legacy_bridge` (2.2.1 Update),
 `legacy_setup` (the target version's full Client Setup), and `inventory_bridge`
 (3.0.1 Update) to the current Update metadata. Each companion has its own complete
-metadata. Only the administrator pipe accepts a bundle. Each authenticated client
+metadata. Only the administrator pipe accepts a bundle. For a single-file
+publication the optional administrator field `bundle_source` holds the original
+UNC path to the `.bbupdate` file. All four executable locations must share the
+same adjacent `BB-<24 hex digits>` directory. The administrator's
+`GET_CLIENT_UPDATE` returns the source path with the primary package.
+Clients only receive executable metadata. Each authenticated client
 request receives a single reference, with the selected artifact's size and SHA-256.
 Older clients do not report their version. The server initially offers them the
 2.2.1 bridge. A process blacklist request from the same authenticated, subscribed
@@ -414,11 +423,15 @@ The client<->server TCP channel (:1984) is **TLS 1.2+**:
 - The event bus caps push subscribers (128); exceeding it returns an error.
 - Discovery (UDP 42069) rate-limits responses per source (2/s).
 
-Local pipes (`BigBrother.Client.Backend`, `BigBrother.Firewall`,
-`BigBrother.Server.Frontend`) are DACL-restricted to SYSTEM/Administrators/Owner,
-and the client backend additionally verifies the peer executable is the client GUI
-or backend command-line executable. The firewall additionally verifies that the
-peer PID belongs to the running BigBrother Client service. Both local pipes
+Local pipes restrict access to SYSTEM, administrators and the owner. The server
+frontend pipe additionally grants the installed operator group read and write
+access without permission to create server pipe instances. The client backend
+also checks the peer executable name against the client GUI, backend command-line
+executable and BigBrother Installer. The installer
+can query updates and status, control the firewall, and read or write offline
+filtering, web inspection and notification preferences. The name check alone
+does not authenticate a binary. The firewall additionally verifies that the
+peer PID belongs to the running BigBrother Client service. All three local pipes
 reject remote clients. New requests are rejected during backend shutdown.
 
 ---

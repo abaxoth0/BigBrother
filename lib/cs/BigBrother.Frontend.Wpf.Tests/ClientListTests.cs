@@ -18,6 +18,18 @@ internal static partial class Program
         firewall.SetCurrentValue(RadioButton.IsCheckedProperty, true);
         SettingsLayout(window);
         Check(vm.SelectedSection == NavigationSection.Firewall, "Firewall must open the whitelist page");
+        vm.WhitelistEntries.Add(frontend.Models.WhitelistEntry.Parse("example.test"));
+        vm.WhitelistEntries.Add(frontend.Models.WhitelistEntry.Parse("!host500.test:443"));
+        vm.WhitelistSearchText = "HOST500";
+        vm.WhitelistFormatIndex = 1;
+        Check(vm.WhitelistCount == 1 && vm.RawWhitelistText == "!host500.test:443",
+            "Raw list must show only matching entries after changing format");
+        vm.WhitelistSearchText = "missing";
+        Check(vm.WhitelistCount == 0 && vm.RawWhitelistText == "", "Raw list retained unmatched rules");
+        vm.WhitelistSearchText = "";
+        Check(vm.WhitelistCount == 2 && vm.RawWhitelistText.Split(Environment.NewLine).Length == 2,
+            "Clearing the search must restore all raw rules");
+        vm.WhitelistFormatIndex = 0;
         apps.SetCurrentValue(RadioButton.IsCheckedProperty, true);
         SettingsLayout(window);
 

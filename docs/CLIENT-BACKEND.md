@@ -61,11 +61,7 @@ or rollback. Starting the updated backend also starts its firewall.
 Normal frontend startup checks for an interrupted update before opening the main
 window, so recovery also works when the backend cannot start.
 
-The 2.2.1 transition release lets a client where the firewall launches the
-backend download and run the approved Client Setup through the Updates tab.
-Setup migrates both service definitions. Subsequent updates use the new backend.
-Setup also removes the earlier feature-branch service named BigBrother.Client
-before registering BigBrother Client.
+[BigBrother Installer](CLIENT-UPDATES.md) can also stage a local signed update without contacting the backend. The incoming release supplies the installation and recovery engine.
 
 ## Application process blacklist
 
@@ -191,7 +187,7 @@ The firewall supports IPv6 TCP, UDP and ICMPv6 directly following the base heade
 
 ## Direct web hostname inspection
 
-For qualification on a managed Windows client, an administrator can put `inspect_web_names=1` in the `[filtration]` section of the installed `config/config.ini` and restart the client and firewall services. The default is `0`. The client must have active network filtering. Offline tests also require an active fallback whitelist. Existing managed HTTPS proxy mode takes precedence.
+Fresh Client Setup installations use direct filtering by default. Setup writes `inspect_web_names=1` under `[filtration]` in `config/config.ini`. Repairs and signed updates preserve existing settings, including IP-only behavior for older installations with no key. Administrators can switch between direct and IP-only filtering in BigBrother Installer. The firewall reads this setting at startup. The client must have active network filtering. Offline tests also require an active fallback whitelist. Existing managed HTTPS proxy mode takes precedence.
 
 When active, the firewall checks Internet-class DNS queries to configured IPv4 or IPv6 resolvers on UDP and TCP port 53. A name can resolve if at least one port is allowed by the current hostname rules. Exclusions win priority ties. For example, `*.example.test:{80|443}` with `!private.example.test:443` still permits DNS for HTTP on port 80. Adding an exclusion on 80 removes that last grant. IP-only rules and application exceptions do not grant DNS lookups. Account for dependencies such as authentication, update and content hosts before deploying a restrictive policy.
 

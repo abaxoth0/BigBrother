@@ -58,13 +58,24 @@ public class IpcService : IDisposable
         }
     }
 
+    private NamedPipeClientStream CreatePipe()
+    {
+        if (!OperatingSystem.IsWindows())
+            return new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+
+        // Generic write includes the right to create another server pipe instance.
+        return new NamedPipeClientStream(".", _pipeName, PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize,
+            PipeOptions.Asynchronous, System.Security.Principal.TokenImpersonationLevel.Identification,
+            HandleInheritability.None);
+    }
+
     private async Task SubscribeLoopAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                using var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+                using var pipe = CreatePipe();
                 await pipe.ConnectAsync(0, ct).ConfigureAwait(false);
                 var reader = new FrameReader(pipe);
                 using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(ct))
@@ -173,7 +184,7 @@ public class IpcService : IDisposable
         {
             try
             {
-                var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+                var pipe = CreatePipe();
                 _pipe = pipe;
                 await pipe.ConnectAsync(0, timeout.Token).ConfigureAwait(false);
                 timeout.Token.ThrowIfCancellationRequested();
@@ -248,7 +259,7 @@ public class IpcService : IDisposable
         var ct = timeout.Token;
         try
         {
-            using var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+            using var pipe = CreatePipe();
             await pipe.ConnectAsync(0, ct).ConfigureAwait(false);
             using var writer = new StreamWriter(pipe, leaveOpen: true);
             var reader = new FrameReader(pipe);
@@ -277,7 +288,7 @@ public class IpcService : IDisposable
             status.PendingCount = pending;
             status.FiltrationEnabled = parts[7] == "1";
         }
-        catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException or InvalidDataException or DecoderFallbackException)
+        catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException or InvalidDataException or DecoderFallbackException or UnauthorizedAccessException)
         {
             // An absent, stalled, or closed pipe means the backend is unavailable.
         }
@@ -965,6 +976,10 @@ public class IpcService : IDisposable
         }
     }
 
+    public Task<bool> GetPublicationVerificationAsync() => ReadPolicySwitchAsync("GET_PUBLICATION_VERIFICATION");
+    public Task SetPublicationVerificationAsync(bool enabled) =>
+        PolicyCommandAsync("SET_PUBLICATION_VERIFICATION", enabled ? "1" : "0");
+
     public Task<bool> GetFiltrationEnabledAsync() => ReadPolicySwitchAsync("GET_FILTRATION");
     public Task SetFiltrationEnabledAsync(bool enabled) => PolicyCommandAsync("SET_FILTRATION", enabled ? "1" : "0");
 
@@ -1079,7 +1094,7 @@ public class IpcService : IDisposable
         var ct = timeout.Token;
         try
         {
-            using var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+            using var pipe = CreatePipe();
             await pipe.ConnectAsync(0, ct).ConfigureAwait(false);
             using var writer = new StreamWriter(pipe, leaveOpen: true);
             var reader = new FrameReader(pipe);
@@ -1092,7 +1107,7 @@ public class IpcService : IDisposable
                 await reader.LineAsync(0, ct).ConfigureAwait(false) == ""
                 ? fingerprint.ToUpperInvariant() : "";
         }
-        catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException or InvalidDataException or DecoderFallbackException)
+        catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException or InvalidDataException or DecoderFallbackException or UnauthorizedAccessException)
         {
             return "";
         }

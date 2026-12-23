@@ -1,4 +1,5 @@
 using System.Windows;
+using BigBrother.Security;
 using frontend.Services;
 
 namespace frontend;
@@ -17,16 +18,23 @@ public partial class App : System.Windows.Application
             return;
         }
 
-        AppearanceSettings.Current.Initialize("Client");
-        base.OnStartup(e);
-        if (e.Args.Length == 2 && e.Args[0] == "--apply-update")
+        if (e.Args is ["--enable-managed-updates", _] or ["--disable-managed-updates"])
         {
-            var progress = new UpdateProgressWindow();
-            MainWindow = progress;
-            progress.Show();
-            _ = ApplyUpdateAsync(e.Args[1], progress);
+            try
+            {
+                ManagedUpdates.Configure(e.Args.Length == 2 ? e.Args[1] : null);
+                Shutdown(0);
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(error.Message);
+                Shutdown(1);
+            }
             return;
         }
+
+        AppearanceSettings.Current.Initialize("Client");
+        base.OnStartup(e);
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
         try
         {
@@ -62,18 +70,13 @@ public partial class App : System.Windows.Application
         MainWindow.Show();
     }
 
-    private static async Task ApplyUpdateAsync(string work, UpdateProgressWindow progress)
-    {
-        try
-        {
-            await Task.Run(() => ClientUpdates.ApplyAsync(work, progress.Report));
-            progress.Finish("Обновление завершено. Клиент можно открыть снова.");
-        }
-        catch (Exception ex)
-        {
-            progress.Finish("Не удалось обновить клиент.\n" + ex.Message);
-        }
-    }
+    private static bool ConfirmOfflineUpdate(Window owner, string version) =>
+        MessageDialog.Show(owner,
+            $"Не удалось получить контрольную сумму версии {version}. Возможно, доступ к GitHub или серверу загрузки ограничен.\n\n" +
+            "Продолжить эту установку без сверки с GitHub? Клиент всё равно проверит подпись издателя и SHA-256 файла.\n\n" +
+            "Выберите «Нет», чтобы остановить обновление.",
+            "GitHub недоступен", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)
+            == MessageBoxResult.Yes;
 
     public async Task InstallUpdateAsync(ClientUpdate update)
     {
@@ -81,10 +84,12 @@ public partial class App : System.Windows.Application
         _installingUpdate = true;
         try
         {
+            var approval = await UpdateApproval.ReviewAsync(update, ReleaseChecksums.Enabled(server: false),
+                ReleaseChecksums.FetchAsync, () => ConfirmOfflineUpdate(MainWindow, update.Version));
             using var ipc = new IpcService();
-            if (!await ipc.InstallClientUpdateAsync(System.Text.Json.JsonSerializer.Serialize(update)))
+            if (!await ipc.InstallClientUpdateAsync(System.Text.Json.JsonSerializer.Serialize(approval)))
                 throw new System.IO.IOException(ipc.LastError);
-            Shutdown();
+            // The installer closes this window only after the worker has staged a valid package.
         }
         finally { _installingUpdate = false; }
     }
@@ -96,9 +101,9 @@ public partial class App : System.Windows.Application
             using var ipc = new IpcService();
             var approved = await ipc.GetApprovedUpdateAsync()
                 ?? throw new System.IO.IOException("Нет подтверждённого обновления.");
-            var update = System.Text.Json.JsonSerializer.Deserialize<ClientUpdate>(approved)
+            var approval = System.Text.Json.JsonSerializer.Deserialize<UpdateApproval>(approved)
                 ?? throw new System.IO.IOException("Некорректные сведения об обновлении.");
-            var work = await Task.Run(() => ClientUpdates.PrepareAsync(ipc, update, progress.Report, NetworkShareDialog.ConnectAsync));
+            var work = await Task.Run(() => ClientUpdates.PrepareAsync(ipc, approval, progress.Report, NetworkShareDialog.ConnectAsync));
             ClientUpdates.Launch(work);
             Shutdown();
         }

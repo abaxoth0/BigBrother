@@ -8,6 +8,9 @@ Name: startclientservice; Description: "Start the client backend service now"; G
 Name: servicemanual; Description: "Manual (on demand)"; GroupDescription: "Service startup:"; Flags: exclusive
 Name: serviceautomatic; Description: "Automatic (when Windows starts)"; GroupDescription: "Service startup:"; Flags: exclusive unchecked
 #endif
+Name: verifygithub; Description: "Verify this installer against GitHub SHA256SUMS (requires Internet access)"; GroupDescription: "Release verification:"; Flags: unchecked
+
+#include "release-checksums.iss"
 
 [Code]
 type
@@ -28,11 +31,11 @@ var
 
 #if Product == "Client"
 var
-  OfflinePage, WebProxyPage: TInputOptionWizardPage;
+  OfflinePage, WebPage: TInputOptionWizardPage;
 
 procedure InitializeWizard;
 var
-  Offline, Web: String;
+  Offline, Web, Proxy: String;
 begin
   OfflinePage := CreateInputOptionPage(wpSelectTasks, 'Offline network filtering',
     'Choose how this client behaves without an authenticated server session.',
@@ -45,18 +48,30 @@ begin
   else if Offline = 'pause' then OfflinePage.SelectedValueIndex := 1
   else if Offline = 'enforce' then OfflinePage.SelectedValueIndex := 2
   else RaiseException('OFFLINEFILTERING must be keep, pause or enforce.');
-  WebProxyPage := CreateInputOptionPage(OfflinePage.ID, 'Managed HTTPS filtering',
-    'Enforce individual website rules on shared IP addresses.',
-    'Enabling this option trusts a unique local certificate authority on this PC and configures Edge and Chrome to use the local inspection service. HTTPS clients must support this proxy.', True, False);
-  WebProxyPage.Add('Keep existing setting (fresh installation: off)');
-  WebProxyPage.Add('Enable managed HTTPS filtering');
-  WebProxyPage.Add('Disable managed HTTPS filtering and remove local certificate trust');
-  Web := Lowercase(ExpandConstant('{param:WEBPROXY|keep}'));
-  if Web = 'keep' then WebProxyPage.SelectedValueIndex := 0
-  else if Web = 'enable' then WebProxyPage.SelectedValueIndex := 1
-  else if Web = 'disable' then WebProxyPage.SelectedValueIndex := 2
-  else RaiseException('WEBPROXY must be keep, enable or disable.');
+  WebPage := CreateInputOptionPage(OfflinePage.ID, 'Website filtering',
+    'Choose how to distinguish sites that share an IP address.',
+    'Direct filtering checks visible names in browsers and apps without decrypting HTTPS. ' +
+    'The optional proxy installs a trusted local CA and configures only Edge and Chrome. ' +
+    'Firefox, Opera, Yandex and other apps need manual proxy setup. The proxy blocks direct web traffic and IPv6.', True, False);
+  WebPage.Add('Keep existing setting (fresh installation: direct filtering)');
+  WebPage.Add('Direct filtering with DNS, TLS SNI and HTTP Host');
+  WebPage.Add('IP only (sites sharing an address may also be allowed)');
+  WebPage.Add('Managed HTTPS proxy with local certificate trust');
+  Web := Lowercase(ExpandConstant('{param:WEBFILTERING|keep}'));
+  Proxy := Lowercase(ExpandConstant('{param:WEBPROXY|keep}'));
+  if (Web <> 'keep') and (Proxy <> 'keep') then
+    RaiseException('Specify either WEBFILTERING or WEBPROXY.');
+  if Proxy = 'enable' then Web := 'proxy'
+  else if Proxy = 'disable' then Web := 'direct'
+  else if Proxy <> 'keep' then RaiseException('WEBPROXY must be keep, enable or disable.');
+  if Web = 'keep' then WebPage.SelectedValueIndex := 0
+  else if Web = 'direct' then WebPage.SelectedValueIndex := 1
+  else if Web = 'ip' then WebPage.SelectedValueIndex := 2
+  else if Web = 'proxy' then WebPage.SelectedValueIndex := 3
+  else RaiseException('WEBFILTERING must be keep, direct, ip or proxy.');
 end;
+#else
+#include "server-operators.iss"
 #endif
 
 function OpenSCManager(MachineName, DatabaseName, Access: LongWord): LongWord;
@@ -195,6 +210,13 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
+  if WizardIsTaskSelected('verifygithub') then
+    try
+      CheckSetupChecksum;
+    except
+      Result := 'GitHub release verification failed: ' + GetExceptionMessage;
+      Exit;
+    end;
   try
     BackupDir := ExpandConstant('{commonpf64}\BigBrother Setup Recovery\{#Product}');
     if (Pos(Uppercase(AddBackslash(BackupDir)), Uppercase(AddBackslash(ExpandConstant('{app}')))) = 1) or
@@ -203,6 +225,9 @@ begin
     StateFile := BackupDir + '\state.ini';
     if FileExists(BackupDir + '\pending') then RestoreInstallation;
     ExtractTemporaryFiles('{app}\*');
+#if Product == "Server"
+    CheckOperator;
+#endif
     BeginRecovery;
     StopService('{#ServiceName}', False);
 #if Product == "Client"
@@ -242,6 +267,48 @@ begin
   end;
 end;
 
+#if Product == "Client"
+procedure ConfigureWebFiltering;
+var
+  Config, Previous, Inspection: String;
+  Mode: Integer;
+begin
+  Mode := WebPage.SelectedValueIndex;
+  Config := ExpandConstant('{app}\config\config.ini');
+  RequirePlainPath(Config);
+  Previous := GetIniString('filtration', 'inspect_web_names', 'missing', Config);
+  if (Mode = 0) and (Previous = 'missing') and
+     (GetIniString('files', '{#DaemonName}', '', StateFile) = '-') and
+     (GetIniString('{#ServiceName}', 'exists', '', StateFile) = '0') and
+     (GetIniString('BigBrother Web Proxy', 'exists', '', StateFile) = '0') and
+     not RegKeyExists(HKLM64, 'SOFTWARE\BigBrother\WebProxy') then
+    Mode := 1;
+  if Mode = 3 then
+  begin
+    SaveField('policy', 'changingWeb', '1');
+    RunRequired(ExpandConstant('{app}\BigBrother Web Proxy.exe'), '--enable', 'Cannot enable managed HTTPS.');
+    InstallService('BigBrother Web Proxy', ExpandConstant('{app}\BigBrother Web Proxy.exe'), 'serviceautomatic',
+      'Validates approved website destinations for local browsers.');
+    StartAndWait('BigBrother Web Proxy');
+  end
+  else if Mode <> 0 then
+  begin
+    if Mode = 1 then Inspection := '1' else Inspection := '0';
+    SaveField('policy', 'inspection', Previous);
+    if not SetIniString('filtration', 'inspect_web_names', Inspection, Config) then
+      RaiseException('Cannot save website filtering mode.');
+    if (GetIniString('BigBrother Web Proxy', 'exists', '', StateFile) = '1') or
+       RegKeyExists(HKLM64, 'SOFTWARE\BigBrother\WebProxy') then
+    begin
+      SaveField('policy', 'changingWeb', '1');
+      RunRequired(ExpandConstant('{app}\BigBrother Web Proxy.exe'), '--disable', 'Cannot remove managed HTTPS settings.');
+    end;
+  end
+  else if GetIniString('BigBrother Web Proxy', 'running', '', StateFile) = '1' then
+    StartAndWait('BigBrother Web Proxy');
+end;
+#endif
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   OldUninstaller: String;
@@ -263,27 +330,19 @@ begin
         RunRequired(ExpandConstant('{app}\{#DaemonName}'), '--offline-filtering pause', 'Cannot set offline policy.')
       else RunRequired(ExpandConstant('{app}\{#DaemonName}'), '--offline-filtering enforce', 'Cannot set offline policy.');
     end;
-    if WebProxyPage.SelectedValueIndex = 1 then
-    begin
-      SaveField('policy', 'changingWeb', '1');
-      RunRequired(ExpandConstant('{app}\BigBrother Web Proxy.exe'), '--enable', 'Cannot enable managed HTTPS.');
-      InstallService('BigBrother Web Proxy', ExpandConstant('{app}\BigBrother Web Proxy.exe'), 'serviceautomatic',
-        'Validates approved website destinations for local browsers.');
-      StartAndWait('BigBrother Web Proxy');
-    end
-    else if WebProxyPage.SelectedValueIndex = 2 then
-    begin
-      SaveField('policy', 'changingWeb', '1');
-      RunRequired(ExpandConstant('{app}\BigBrother Web Proxy.exe'), '--disable', 'Cannot remove managed HTTPS settings.');
-      { Keep an existing stopped definition until recovery commits. }
-    end
-    else if GetIniString('BigBrother Web Proxy', 'running', '', StateFile) = '1' then
-      StartAndWait('BigBrother Web Proxy');
+    ConfigureWebFiltering;
     if WizardIsTaskSelected('startclientservice') then StartAndWait('{#ServiceName}');
+    if DirExists(ExpandConstant('{app}\Components')) then
+      RunRequired(ExpandConstant('{app}\Installer\BigBrother Installer.exe'), '--install-components', 'Cannot register client components.');
 #else
     InstallService('{#ServiceName}', ExpandConstant('{app}\{#ServiceExe}'), 'serviceautomatic',
       'Manages whitelists, clients, and serves discovery.');
+    RunRequired(ExpandConstant('{app}\{#DaemonName}'), '--configure-operators',
+      'Cannot configure BigBrother Operators. Check for an unrelated group with the same name.');
     if GetIniString('{#ServiceName}', 'running', '', StateFile) = '1' then StartAndWait('{#ServiceName}');
+    if OperatorAccount <> '' then
+      RunRequired(ExpandConstant('{app}\{#DaemonName}'), '--add-operator "' + OperatorAccount + '"',
+        'Cannot add the selected Windows user to BigBrother Operators.');
 #endif
     FinishRecovery;
     PostInstallFailed := False;
@@ -295,7 +354,8 @@ begin
       PostInstallFailed := True;
     end;
     RemoveLegacyClientRules;
-    if WebProxyPage.SelectedValueIndex = 2 then StopService('BigBrother Web Proxy', True);
+    if (WebPage.SelectedValueIndex = 1) or (WebPage.SelectedValueIndex = 2) then
+      StopService('BigBrother Web Proxy', True);
     if RegQueryStringValue(HKLM32, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\BigBrother',
        'UninstallString', OldUninstaller) and
        (CompareText(RemoveQuotes(OldUninstaller), ExpandConstant('{app}\uninstall.exe')) = 0) then
@@ -331,6 +391,12 @@ var
 begin
   if CurUninstallStep = usUninstall then
   begin
+#if Product == "Client"
+    if RegKeyExists(HKLM64, 'Software\BigBrother\Updates\Managed') then
+      RunRequired(ExpandConstant('{app}\Installer\BigBrother Installer.exe'), '--disable-managed-updates', 'Cannot unregister automatic updates.');
+    if DirExists(ExpandConstant('{app}\Components')) then
+      RunRequired(ExpandConstant('{app}\Installer\BigBrother Installer.exe'), '--remove-components', 'Cannot remove client components.');
+#endif
     StopService('{#ServiceName}', True);
 #if Product == "Client"
     StopService('BigBrother Web Proxy', False);
@@ -346,6 +412,7 @@ begin
       else if ExitCode <> 0 then
         Log('Notification registration cleanup returned ' + IntToStr(ExitCode));
 #if Product == "Server"
+    RunRequired(ExpandConstant('{app}\{#DaemonName}'), '--remove-operators', 'Cannot remove BigBrother Operators.');
     RemoveFirewallRule('BigBrother Server (TCP)', 'program="' + ExpandConstant('{app}\{#DaemonName}') + '" protocol=tcp');
     RemoveFirewallRule('BigBrother Discovery (UDP 42069)', 'program="' + ExpandConstant('{app}\{#DaemonName}') + '" protocol=udp');
     RemoveFirewallRule('BigBrother Server Discovery (UDP)', 'program="' + ExpandConstant('{app}\{#DaemonName}') + '" protocol=udp');

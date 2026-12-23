@@ -100,10 +100,26 @@ static DWORD WINAPI delayed_backend(LPVOID) {
     return 0;
 }
 
-int main(void) {
+int main(int argc, char** argv) {
     HANDLE timeout = CreateThread(NULL, 0, watchdog, NULL, 0, NULL);
     assert(timeout);
     CloseHandle(timeout);
+    if (argc == 2 && !strcmp(argv[1], "--installer")) {
+        StartClientServer();
+        backend_startup_complete = true;
+        assert(frontend_request("GET_STATUS\n\n").find("7\nrunning\n") != std::string::npos);
+        assert(frontend_request("GET_FILTRATION_AUTO_DISABLE\n\n").starts_with("OK\n1\n"));
+        assert(frontend_request("GET_WINDOWS_NOTIFICATIONS\n\n").starts_with("OK\n1\n"));
+        assert(frontend_request("SET_WEB_INSPECTION\n1\n1\n\n") == "OK\n\n");
+        assert(frontend_request("SET_WEB_INSPECTION\n1\n2\n\n").starts_with("ERROR\n"));
+        assert(frontend_request("GET_WEB_INSPECTION\n\n") == "OK\n1\n1\n\n");
+        assert(frontend_request("SET_WEB_INSPECTION\n1\n0\n\n") == "OK\n\n");
+        assert(frontend_request("GET_WEB_INSPECTION\n\n") == "OK\n1\n0\n\n");
+        assert(frontend_request("GET_TOKEN\n\n").starts_with("ERROR\n"));
+        SignalClientServerShutdown();
+        puts("PASS: installer preference commands and command restrictions");
+        return 0;
+    }
     client::Handle delayed(CreateThread(nullptr, 0, delayed_backend, nullptr, 0, nullptr));
     assert(delayed);
     const auto reply = client::SendBackendCommand("GET_SERVER_PORT", {});

@@ -25,7 +25,7 @@ class ReleaseQualificationTests(unittest.TestCase):
         self.addCleanup(patch.stopall)
         patch.object(release, "revision", return_value="verified-revision").start()
         for name in release.packages(self.version):
-            if name.endswith(".exe"):
+            if name.endswith((".exe", ".bbupdate")):
                 (self.candidate / name).write_bytes(name.encode())
         for name in release.packages(self.version):
             if name.endswith(".manifest.json"):
@@ -40,6 +40,7 @@ class ReleaseQualificationTests(unittest.TestCase):
                         }
                     )
                 )
+        release.checksums(self.candidate)
         self.record()
 
     def record(self):
@@ -92,6 +93,27 @@ class ReleaseQualificationTests(unittest.TestCase):
             release.packages(self.version) | {"candidate.json", "windows.json"},
         )
 
+    def test_checksums_match_exact_release_files(self):
+        asset = self.candidate / release.CHECKSUMS
+        lines = asset.read_text().splitlines()
+        names = [line.split("  ")[1] for line in lines]
+        self.assertEqual(names, sorted(name for name in release.packages(self.version)
+                                      if name.endswith((".exe", ".bbupdate"))))
+        for line in lines:
+            checksum, name = line.split("  ")
+            self.assertEqual(checksum, release.digest(self.candidate / name))
+        asset.write_text(lines[0] + "\n")
+        with self.assertRaisesRegex(ValueError, "SHA256SUMS"):
+            release.check_packages(self.candidate, self.version)
+
+    def test_changed_update_bundle_blocks_promotion(self):
+        self.windows()
+        bundle = self.candidate / f"BigBrother-{self.version}-Client-Update.bbupdate"
+        bundle.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            release.promote(self.candidate, self.output)
+        self.assertTrue(self.previous.is_file())
+
     def test_changed_candidate_or_failed_windows_check_blocks_promotion(self):
         self.windows()
         report = self.candidate / "windows.json"
@@ -107,7 +129,22 @@ class ReleaseQualificationTests(unittest.TestCase):
             release.promote(self.candidate, self.output)
         self.assertTrue(self.previous.is_file())
 
+    def test_release_only_requires_current_artifacts(self):
+        self.assertFalse(any(name.startswith(("BigBrother-2.", "BigBrother-3.0.1-"))
+                             for name in release.packages("5.0.0")))
+
+    def historical_fixtures(self):
+        patch.object(release, "validator_files", return_value=[]).start()
+        for version in release.HISTORICAL:
+            path = self.candidate / f"BigBrother-{version}-Client-Update.exe"
+            path.write_bytes(path.name.encode())
+            path.with_suffix(".manifest.json").write_text(json.dumps({
+                "version": version, "file": path.name, "size": path.stat().st_size,
+                "sha256": release.digest(path),
+            }))
+
     def test_rejects_archive_replacement_and_same_size_corruption(self):
+        self.historical_fixtures()
         archive = self.root / "archive"
         release.archive(self.candidate, archive)
         release.verify_archive(archive, self.candidate)
@@ -119,6 +156,7 @@ class ReleaseQualificationTests(unittest.TestCase):
             release.verify_archive(archive, self.candidate)
 
     def test_release_bootstraps_default_archive_then_uses_it_without_installers(self):
+        self.historical_fixtures()
         dist = self.root / "dist"
         dist.mkdir()
         self.candidate.rename(dist / "installers")
@@ -129,6 +167,7 @@ class ReleaseQualificationTests(unittest.TestCase):
         release.verify_archive(default, self.candidate)
 
     def test_explicit_archive_overrides_default_and_invalid_override_fails(self):
+        self.historical_fixtures()
         default = self.root / "historical-archive"
         release.archive(self.candidate, default)
         override = self.root / "external"
@@ -142,6 +181,7 @@ class ReleaseQualificationTests(unittest.TestCase):
             release.resolve_archive(self.root, override)
 
     def test_missing_and_damaged_shipped_pairs_leave_no_partial_archive(self):
+        self.historical_fixtures()
         with self.assertRaisesRegex(ValueError, "original 2.2.1 and 3.0.1"):
             release.resolve_archive(self.root, None)
         dist = self.root / "new"

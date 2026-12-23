@@ -38,6 +38,7 @@ cases = [
     ("build/notifications-test/test.exe",),
     ("build/notifications-test/test.exe", "--read-disabled"),
     ("build/whitelist-test/BigBrother Client.exe",),
+    ("build/whitelist-test/BigBrother Installer.exe", "--installer"),
     ("build/policy-test/test.exe",),
     ("build/whitelist-sync-test/test.exe",),
     ("build/hub-test/test.exe",),

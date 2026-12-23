@@ -223,10 +223,16 @@ std::optional<Reply> FirewallModule::dispatch(std::string_view command, Argument
                    : Reply::error("failed to reload whitelist");
     }
 
-    if (command == "GET_FILTRATION" || command == "GET_IPV6_BLOCK" ||
+    if (command == "GET_FILTRATION" || command == "GET_IPV6_BLOCK" || command == "GET_WEB_INSPECTION" ||
         command == "GET_FILTRATION_AUTO_DISABLE" || command == "GET_FALLBACK_WHITELIST") {
         if (!args.empty()) {
             return Reply::error("expected no arguments");
+        }
+        if (command == "GET_WEB_INSPECTION") {
+            char saved[16]{};
+            bool enabled = ini_get_string("filtration", "inspect_web_names", saved, sizeof(saved)) &&
+                           strcmp(saved, "1") == 0;
+            return Reply{true, {enabled ? "1" : "0"}};
         }
         int value = command == "GET_FILTRATION"                ? RefreshFiltrationEffective()
                     : command == "GET_IPV6_BLOCK"              ? IsIpv6BlockEnabled()
@@ -235,12 +241,15 @@ std::optional<Reply> FirewallModule::dispatch(std::string_view command, Argument
         return Reply{true, {value ? "1" : "0"}};
     }
 
-    if (command == "SET_FILTRATION" || command == "SET_IPV6_BLOCK" ||
+    if (command == "SET_FILTRATION" || command == "SET_IPV6_BLOCK" || command == "SET_WEB_INSPECTION" ||
         command == "SET_FILTRATION_AUTO_DISABLE" || command == "SET_FALLBACK_WHITELIST") {
         if (args.size() != 1 || (args[0] != "0" && args[0] != "1")) {
             return Reply::error("expected value 0 or 1");
         }
         int value = args[0] == "1";
+        if (command == "SET_WEB_INSPECTION" && ini_set_string("filtration", "inspect_web_names", value ? "1" : "0") != 0) {
+            return Reply::error("failed to save web inspection preference");
+        }
         if (command == "SET_FILTRATION" && DaemonSetFiltration(value) != 0) {
             return Reply::error("failed to set filtration");
         }

@@ -84,7 +84,7 @@ public sealed class UpdateSnapshot
                 var hash = isDirectory ? "" : Hash(destination);
                 if (!isDirectory && Hash(path) != hash) throw new IOException("An installed file changed during backup.");
                 snapshot.Files.Add(new UpdateFile(relative, isDirectory, (int)attributes,
-                    File.GetLastWriteTimeUtc(path).Ticks, hash, descriptor));
+                    (isDirectory ? Directory.GetLastWriteTimeUtc(path) : File.GetLastWriteTimeUtc(path)).Ticks, hash, descriptor));
             }
         }
         CopyDirectory(root);
@@ -147,7 +147,9 @@ public sealed class UpdateSnapshot
         foreach (var item in Files.OrderByDescending(f => f.Name.Length))
         {
             var path = SafePath(root, item.Name);
-            File.SetLastWriteTimeUtc(path, new DateTime(item.Written, DateTimeKind.Utc));
+            var written = new DateTime(item.Written, DateTimeKind.Utc);
+            if (item.Directory) Directory.SetLastWriteTimeUtc(path, written);
+            else File.SetLastWriteTimeUtc(path, written);
             File.SetAttributes(path, (FileAttributes)item.Attributes);
             restoreSecurity(path, item.Directory, item.Security);
         }

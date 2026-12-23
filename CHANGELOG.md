@@ -12,16 +12,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Disabling the blanket IPv6 block now applies the whitelist to IPv6 traffic. The firewall restores the saved setting before its first DNS lookup. The block remains on by default and in managed proxy mode. Upgrade older clients before disabling it or distributing IPv6 rules.
 - The firewall, server and editors support bracketed IPv6 rules with ports, priorities and exclusions. DNS learning, direct web inspection and pinned application exceptions now support IPv6.
 
-- Experimental direct filtering checks visible TLS SNI and plaintext HTTP Host against the destination’s DNS answers and current site rules. For ECH or GREASE, exact and suffix wildcard rules require a live DNS answer for the specific visible name. Administrators can reject all such offers with `reject_ech=1`. A genuinely encrypted inner name stays hidden.
+- Fresh client installations default to direct filtering. Existing installations retain their mode. Direct filtering checks visible TLS SNI and plaintext HTTP Host against the destination’s DNS answers and current site rules. For ECH or GREASE, exact and suffix wildcard rules require a live DNS answer for the specific visible name. Administrators can reject all such offers with `reject_ech=1`. A genuinely encrypted inner name stays hidden.
 - Direct inspection filters DNS queries on configured IPv4 and IPv6 resolvers using the active site rules and port priorities. This mitigates cross-host HTTP/2 connection reuse on fresh lookups. Reused encrypted requests remain outside the firewall’s visibility.
 
-- Client Setup can pause or continue network filtering offline and can install a managed HTTPS proxy for per-site enforcement. The proxy verifies upstream TLS certificates, and Setup removes its local trust and browser settings on disable or uninstall.
-- First enrollment requires an independently verified server certificate. Client update publication and execution verify a release signature using a separately provisioned machine public key.
+- Client Setup offers direct filtering, IP-only filtering and an optional managed HTTPS proxy for per-site enforcement. It can also pause or continue network filtering offline. The proxy verifies upstream TLS certificates, and Setup removes its local trust and browser settings on disable or uninstall.
+- First enrollment requires an independently verified server certificate. Client update publication and execution verify a release signature using the public key installed by Setup or an existing administrator override.
 - Direct filtering supports administrator-managed IPv4 and IPv6 TCP endpoint exceptions scoped to an installed executable path and SHA-256 digest.
 - Windows applications such as curl can use a private loopback socket pair while filtering is active. The firewall checks both endpoint owners.
 - The client retries an unacknowledged empty firewall policy. Full Client Setup cleans up matching orphaned legacy uninstall entries.
 
 ### Added
+
+- Members of the local BigBrother Operators group can run the server frontend without elevation, control the server service, read logs and manage signed client updates. Server Setup accepts an operator account and preserves existing membership on upgrade.
+
+- BigBrother Installer accepts a signed local update even when the client GUI or management connection is down. Selecting the installed version shows an informational status. Its dark theme matches the client. Administrators can change website filtering, offline filtering and notifications, reload unavailable settings and install, configure or remove declared companion services.
+- Each update carries its own installer and recovery code. Release builds support multiple signatures for planned key rotation.
+
+- Installer builds emit SHA256SUMS for GitHub Releases. Both Setup programs can optionally verify the release hashes. The server and client have separate dark-themed checkboxes for GitHub verification before publication and installation. The client saves changes made by mouse, keyboard or accessibility tools and checks before downloading. If GitHub is unreachable, a local administrator can skip that check once during manual installation. Automatic updates wait for access to return.
+
+- Administrators can opt in to automatic signed client updates from an approved network folder. The server warns that publication can trigger unattended installation. The open Updates tab shows the latest scheduled result.
+- Client updates manage companion services, close inventory-owned applications, migrate INI settings and queue changed WinDivert drivers for verification after restart.
 
 - A reversible [Windows administration script](docs/BROWSER-NAME-POLICY.md) can disable ECH for Chrome, Edge and Firefox. It can also disable browser DNS over HTTPS on those browsers and Yandex Browser for organizations.
 - The [Windows 10 browser tests](docs/qualification/direct-web-firewall.md) compare firewall decisions with independent DNS and web server logs. All 22 shared-IP cases passed across Edge, Chrome, Firefox, Opera, Yandex and standalone curl. Separate tests verify genuine ECH negotiation before and after browser management.
@@ -32,15 +42,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Publish a single signed `.bbupdate` file from the shared folder. The server publishes one signed update executable for clients starting at the stable baseline. Installer builds reuse a private signing key on the build machine.
+
 - The roadmap prioritizes accurate website allowlisting on shared IP addresses. Windows 10 qualification covers Edge and Chrome with HTTP/2, HTTP/3, ECH and connection reuse, alongside per-application network access.
 
 - The BigBrother Client service now coordinates client applications, handles the server connection and routes frontend and command-line requests. Each backend service start or restart starts the firewall, including while offline. The firewall stops if the backend stops or crashes. The frontend stays available for service controls.
-- A 2.2.0 client using an older single-package 3.0.0 publication requires full Client Setup to add the process monitor and migrate services. The routed publication offers the compatible 2.2.1 bridge before Setup instead.
-- Release packaging uses the local historical archive by default, verifies frontend provenance and historical packages, tests the complete candidate and promotes it atomically after native Windows qualification.
+- The first stable deployment requires fresh client and server installations. Builds no longer require historical beta packages. Qualification includes direct upgrades from the stable baseline.
 - Client Setup offers independent Windows startup settings for the backend and firewall services. Both default to Automatic. A separate **Start the client backend service now** checkbox is selected by default and also works with Manual startup.
 - Applications now live under `app/`, shared native code under `lib/common/`, build scripts under `scripts/`, and installer definitions under `installer/`. The client backend uses C++20. Native projects share formatting settings, Doxygen configuration and a documentation coverage check.
 
 ### Fixed
+
+- Whitelist imports preserve list priorities and accept plain rule files using the filename as the list name. The client filters raw rules and counts matching rules in both views.
+- Loading server settings leaves Save disabled until an edit. Reconnecting preserves unsaved fields.
+- Client update checks distinguish missing registration, server connectivity and rejected requests. Withdrawing or replacing an update leaves the client open for another check.
+- The installer reclaims staged packages, extracted files and backups after successful installation or rollback. Journals and pending recovery data stay available.
+
+- Windows client rollback now restores directory timestamps without failing with an access-denied error.
 
 - The network map formats its zoom percentage using the Windows regional settings.
 - Copying selected log rows retries briefly when the Windows clipboard is busy.

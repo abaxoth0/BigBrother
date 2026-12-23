@@ -5,7 +5,6 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
-using System.ServiceProcess;
 using System.Text.Json;
 
 namespace frontend.Services;
@@ -17,13 +16,21 @@ public sealed class UpdateTransaction
     public bool WasRunning { get; set; }
     public bool FirewallWasRunning { get; set; }
     public bool WebProxyWasRunning { get; set; }
+    public ServiceChanges? Companions { get; set; }
+    public string[]? Executables { get; set; }
+    public string? EngineHash { get; set; }
+    public string? DriverHash { get; set; }
+    public string? SourceVersion { get; set; }
+    public bool Managed { get; set; }
+    public GitHubReview? GitHub { get; set; }
     public int ParentPid { get; set; }
     public ClientUpdate Update { get; set; } = null!;
     public UpdateSnapshot? Snapshot { get; set; }
 }
 
-public static class ClientUpdates
+public static partial class ClientUpdates
 {
+    internal const string InstallerPath = "Installer/BigBrother Installer.exe";
     private const string PrivateAcl = "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
     public static string Root => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "BigBrotherClientUpdates");
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
@@ -109,27 +116,7 @@ public static class ClientUpdates
         new FileInfo(path).SetAccessControl(security);
     }
 
-    private static string ReadSecurity(string path, bool directory) => directory
-        ? new DirectoryInfo(path).GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access | AccessControlSections.Owner | AccessControlSections.Group)
-        : new FileInfo(path).GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access | AccessControlSections.Owner | AccessControlSections.Group);
-
-    private static void RestoreSecurity(string path, bool directory, string descriptor)
-    {
-        if (directory)
-        {
-            var security = new DirectorySecurity();
-            security.SetSecurityDescriptorSddlForm(descriptor);
-            new DirectoryInfo(path).SetAccessControl(security);
-        }
-        else
-        {
-            var security = new FileSecurity();
-            security.SetSecurityDescriptorSddlForm(descriptor);
-            new FileInfo(path).SetAccessControl(security);
-        }
-    }
-
-    private static string InstallDirectory => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."));
+    internal static string InstallDirectory => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."));
     public static string InstalledVersion => BuildVersion.Current;
 
     public static async Task<ClientUpdate?> CheckAsync(IpcService ipc)
@@ -138,21 +125,50 @@ public static class ClientUpdates
         if (string.IsNullOrEmpty(json)) return null;
         var update = JsonSerializer.Deserialize<ClientUpdate>(json) ?? throw new IOException("Отсутствуют сведения об обновлении.");
         update.Validate();
-        VerifyRelease(update);
+        VerifyRelease(update, InstallDirectory);
         return update;
     }
 
-    private static void VerifyRelease(ClientUpdate update)
+    private static void VerifyRelease(ClientUpdate update, string installDirectory)
     {
         if (update.File != $"BigBrother-{update.Version}-Client-Update.exe")
             throw new IOException("Expected a signed client update payload.");
-        using var key = ReleaseSignature.OpenTrustedKey();
+        using var key = ReleaseSignature.OpenTrustedKey(installDirectory);
         ReleaseSignature.Verify(key, update.Version, update.File, update.Size, update.Sha256, update.Signature);
     }
 
     private static string Journal(string work) => Path.Combine(work, "transaction.json");
 
-    public static string? PendingRecovery()
+    public static string? PendingRecovery() => PendingRecovery(false);
+
+    private static void ReclaimFinishedUpdates(string install)
+    {
+        try
+        {
+            using var updateLock = LockUpdates();
+            if (DriverUpdate.Pending) return;
+            foreach (var work in Directory.EnumerateDirectories(Root))
+            {
+                if (!Guid.TryParseExact(Path.GetFileName(work), "N", out _) || !File.Exists(Journal(work))) continue;
+                try
+                {
+                    AssertPrivate(work, true);
+                    AssertPrivate(Journal(work), false);
+                    UpdateCleanup.Reclaim(work, install, File.ReadAllBytes(Journal(work)));
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+                {
+                    Trace.TraceWarning("Update cleanup deferred for {0}: {1}", work, error.Message);
+                }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Trace.TraceWarning("Update cleanup deferred: {0}", error.Message);
+        }
+    }
+
+    private static string? PendingRecovery(bool preparing)
     {
         RequireAdmin();
         PrivateDirectory(Root);
@@ -175,23 +191,43 @@ public static class ClientUpdates
             if (ClientStartup.SupersededBySetup(Path.GetFileName(directory), contents, completed)) continue;
             using var stream = new MemoryStream(contents);
             var transaction = JsonSerializer.Deserialize<UpdateTransaction>(stream);
-            if (transaction?.Phase is ("backing-up" or "applying" or "restoring" or "legacy-backup" or "legacy-setup") &&
+            if (transaction?.Phase == "awaiting-reboot" && DriverUpdate.Waiting(directory))
+            {
+                if (preparing) throw new IOException(RestartMessage);
+                continue;
+            }
+            if (transaction?.Phase is ("backing-up" or "applying" or "restoring" or "awaiting-reboot" or "legacy-backup" or "legacy-setup") &&
                 string.Equals(Path.TrimEndingDirectorySeparator(transaction.Install), install, StringComparison.OrdinalIgnoreCase))
                 return directory;
         }
+        ReclaimFinishedUpdates(install);
         return null;
     }
 
-    public static async Task<string> PrepareAsync(IpcService ipc, ClientUpdate approved, Action<string> progress, Func<string, Task> authenticate)
+    internal static async Task<string> PrepareAsync(IpcService ipc, UpdateApproval approval, Action<string> progress, Func<string, Task> authenticate, bool managed = false)
     {
         RequireAdmin();
         RequireLocal(InstallDirectory);
+        var approved = approval.Package ?? throw new IOException("Нет подтверждённого пакета.");
         approved.Validate();
         var update = await CheckAsync(ipc);
         if (update == null || !approved.SamePackage(update))
             throw new IOException("Обновление на сервере изменилось. Проверьте обновления ещё раз.");
+        return await StageAsync(update, approval, progress, authenticate, managed);
+    }
+
+    internal static async Task<string> StageAsync(ClientUpdate update, UpdateApproval approval, Action<string> progress,
+        Func<string, Task> authenticate, bool managed)
+    {
+        RequireAdmin();
+        RequireLocal(InstallDirectory);
+        update.Validate();
+        VerifyRelease(update, InstallDirectory);
+        if (!approval.Package.SamePackage(update)) throw new IOException("The approved package changed.");
         if (!update.IsNewerThan(InstalledVersion)) throw new IOException("Установлена актуальная версия.");
-        if (PendingRecovery() != null) throw new IOException("Сначала необходимо восстановить прерванное обновление. Перезапустите клиент.");
+        GitHubReview.RequireMatch(approval.GitHub, update, ReleaseChecksums.Enabled(server: false), managed);
+        if (managed) ManagedUpdates.RequireApprovedLocation(update);
+        if (PendingRecovery(true) != null) throw new IOException("Сначала необходимо восстановить прерванное обновление. Перезапустите клиент.");
         PrivateDirectory(Root);
         var work = Path.Combine(Root, Guid.NewGuid().ToString("N"));
         PrivateDirectory(work);
@@ -219,16 +255,18 @@ public static class ClientUpdates
             PrivateFile(package);
             var runner = Path.Combine(work, "runner");
             PrivateDirectory(runner);
-            foreach (var file in Directory.EnumerateFiles(AppContext.BaseDirectory))
+            var source = UpdateSnapshot.SafePath(InstallDirectory, InstallerPath);
+            var target = Path.Combine(runner, Path.GetFileName(source));
+            using (var input = File.OpenRead(source))
+            using (var output = CreatePrivateFile(target))
             {
-                RequireLocal(file);
-                using (var input = System.IO.File.OpenRead(file))
-                using (var output = CreatePrivateFile(Path.Combine(runner, Path.GetFileName(file))))
-                { input.CopyTo(output); output.Flush(true); }
-                PrivateFile(Path.Combine(runner, Path.GetFileName(file)));
+                input.CopyTo(output);
+                output.Flush(true);
             }
+            PrivateFile(target);
             UpdateSnapshot.WriteJson(Journal(work), new UpdateTransaction {
-                Install = InstallDirectory, Update = update, ParentPid = Environment.ProcessId
+                Install = InstallDirectory, Update = update, ParentPid = Environment.ProcessId,
+                SourceVersion = InstalledVersion, Managed = managed, GitHub = approval.GitHub
             }, CreatePrivateFile);
             return work;
         }
@@ -239,268 +277,47 @@ public static class ClientUpdates
         }
     }
 
-    public static void Launch(string work)
+    public static void Launch(string work) => Launch(work, false);
+
+    internal static void Launch(string work, bool managed)
     {
         RequireAdmin();
         RequireLocal(work);
-        var executable = Path.Combine(work, "runner", "BigBrother Client.exe");
+        ReadTransaction(work);
+        var executable = Path.Combine(work, "runner", Path.GetFileName(InstallerPath));
         RequireLocal(executable);
         AssertPrivate(executable, false);
         _ = Process.Start(new ProcessStartInfo(executable) {
-            UseShellExecute = true, Verb = "runas", Arguments = $"--apply-update \"{work}\"", WorkingDirectory = work
+            UseShellExecute = !managed, Verb = managed ? "" : "runas", Arguments = $"--{(managed ? "apply-managed-update" : "apply-update")} \"{work}\"", WorkingDirectory = work
         }) ?? throw new IOException("Could not start the elevated updater.");
     }
 
-    private static void WaitForService(ServiceController service, ServiceControllerStatus status)
-        => service.WaitForStatus(status, TimeSpan.FromSeconds(45));
+    internal const string RestartMessage = "Для завершения замены драйвера перезагрузите компьютер.";
 
-    private static void StopService(ServiceController service)
-    {
-        service.Refresh();
-        if (service.Status == ServiceControllerStatus.Stopped) return;
-        if (service.Status != ServiceControllerStatus.StopPending) service.Stop();
-        WaitForService(service, ServiceControllerStatus.Stopped);
-    }
-
-    private static void RestoreServiceState(ServiceController service, bool running)
-    {
-        service.Refresh();
-        if (running && service.Status == ServiceControllerStatus.Running) return;
-        StopService(service);
-        if (running) { service.Start(); WaitForService(service, ServiceControllerStatus.Running); }
-    }
-
-    private static void CloseInstalledProcesses(string install)
-    {
-        foreach (var name in new[] { "BigBrother Client", "BigBrother Client Daemon", "BigBrother Firewall", "BigBrother Notifications" })
-        foreach (var process in Process.GetProcessesByName(name))
-        {
-            using (process)
-            {
-                if (process.Id == Environment.ProcessId) continue;
-                try
-                {
-                    var path = process.MainModule?.FileName;
-                    if (path == null || !Path.GetFullPath(path).StartsWith(install.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) continue;
-                    process.CloseMainWindow();
-                    if (!process.WaitForExit(30000)) throw new IOException("An installed client process is still running.");
-                }
-                catch (InvalidOperationException) { }
-            }
-        }
-    }
-
-    public static async Task ApplyAsync(string work, Action<string> progress)
+    internal static FileStream LockUpdates()
     {
         RequireAdmin();
-        RequireLocal(Environment.ProcessPath!);
-        RequireLocal(work);
-        if (!string.Equals(Path.GetDirectoryName(work), Root, StringComparison.OrdinalIgnoreCase))
-            throw new IOException("Invalid update staging directory.");
         PrivateDirectory(Root);
-        PrivateDirectory(work);
-        var lockPath = Path.Combine(Root, "update.lock");
-        RequireLocal(lockPath);
-        if (!System.IO.File.Exists(lockPath)) CreatePrivateFile(lockPath).Dispose();
-        AssertPrivate(lockPath, false);
-        using var updateLock = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        try { await ApplyTransactionAsync(work, progress); }
-        catch
-        {
-            var transaction = JsonSerializer.Deserialize<UpdateTransaction>(System.IO.File.ReadAllText(Journal(work)));
-            if (transaction?.Phase == "downloaded")
-            {
-                transaction.Phase = "failed";
-                UpdateSnapshot.WriteJson(Journal(work), transaction, CreatePrivateFile);
-            }
-            throw;
-        }
+        var path = Path.Combine(Root, "update.lock");
+        RequireLocal(path);
+        if (!File.Exists(path)) CreatePrivateFile(path).Dispose();
+        AssertPrivate(path, false);
+        return new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
     }
 
-    private static async Task ApplyTransactionAsync(string work, Action<string> progress)
+    private static UpdateTransaction ReadTransaction(string work)
     {
-        var transaction = JsonSerializer.Deserialize<UpdateTransaction>(System.IO.File.ReadAllText(Journal(work)))
-            ?? throw new IOException("Missing update transaction.");
-        transaction.Update.Validate();
-        RequireLocal(transaction.Install);
-        if ((Root + "\\").StartsWith(transaction.Install.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase) ||
-            (transaction.Install + "\\").StartsWith(Root.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
-            throw new IOException("Installation and update staging directories must not overlap.");
-        if (transaction.Phase == "downloaded" && !System.IO.File.Exists(Path.Combine(transaction.Install, "BigBrother Firewall.exe")))
-            throw new IOException("The client installation is missing.");
-        var backup = Path.Combine(work, "backup");
-        using var service = new ServiceController("BigBrother Client");
-        using var firewall = new ServiceController("BigBrother Firewall");
-        using var proxyKey = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\BigBrother Web Proxy");
-        using var webProxy = proxyKey == null ? null : new ServiceController("BigBrother Web Proxy");
+        RequireAdmin();
+        if (!Guid.TryParseExact(Path.GetFileName(work), "N", out _) ||
+            !UpdatePlan.Names.Equals(Path.GetDirectoryName(work), Root))
+            throw new IOException("Invalid update staging directory.");
+        AssertPrivate(Root, true);
+        AssertPrivate(work, true);
         AssertPrivate(Journal(work), false);
-        void Save() => UpdateSnapshot.WriteJson(Journal(work), transaction, CreatePrivateFile);
-        async Task WaitForBackend()
-        {
-            using var ipc = new IpcService();
-            var elapsed = Stopwatch.StartNew();
-            while (elapsed.Elapsed < TimeSpan.FromSeconds(90))
-            {
-                var status = await ipc.GetStatusAsync();
-                service.Refresh();
-                if (status.IsConnected && service.Status == ServiceControllerStatus.Running) return;
-                await Task.Delay(1000);
-            }
-            throw new IOException("The client backend did not become ready.");
-        }
-
-        async Task RestoreServices(bool justStarted = false)
-        {
-            service.Refresh();
-            bool starting = justStarted || service.Status != ServiceControllerStatus.Running;
-            await UpdateServiceState.ReconcileAsync(transaction.WasRunning, transaction.FirewallWasRunning,
-                running => RestoreServiceState(service, running), WaitForBackend, async running =>
-                {
-                    if (!transaction.WasRunning)
-                    {
-                        StopService(firewall);
-                        return;
-                    }
-                    // Shipped backends publish SCM_RUNNING before starting the firewall.
-                    if (starting && !running && firewall.StartType != ServiceStartMode.Disabled)
-                    {
-                        try { WaitForService(firewall, ServiceControllerStatus.Running); }
-                        catch (System.ServiceProcess.TimeoutException) { }
-                    }
-                    using var ipc = new IpcService();
-                    if (!await ipc.ControlFirewallAsync(running ? "start" : "stop"))
-                        throw new IOException("Could not restore the firewall state.");
-                },
-                () => {
-                    service.Refresh();
-                    firewall.Refresh();
-                    return (service.Status, firewall.Status) ==
-                        (transaction.WasRunning ? ServiceControllerStatus.Running : ServiceControllerStatus.Stopped,
-                        transaction.WasRunning && transaction.FirewallWasRunning ? ServiceControllerStatus.Running : ServiceControllerStatus.Stopped);
-                });
-            if (webProxy != null) RestoreServiceState(webProxy, transaction.WebProxyWasRunning);
-        }
-
-        async Task Restore()
-        {
-            if (transaction.Snapshot == null) throw new IOException("Missing update backup.");
-            progress("Восстановление предыдущей версии…");
-            transaction.Phase = "restoring";
-            Save();
-            if (webProxy != null) StopService(webProxy);
-            StopService(service);
-            StopService(firewall);
-            CloseInstalledProcesses(transaction.Install);
-            transaction.Snapshot.Restore(transaction.Install, backup, RestoreSecurity, CreatePrivateFile);
-            await RestoreServices();
-            transaction.Phase = "restored";
-            Save();
-        }
-        if (transaction.Phase == "backing-up")
-        {
-            await RestoreServices();
-            transaction.Phase = "restored";
-            Save();
-            return;
-        }
-        if (transaction.Phase is "applying" or "restoring") { await Restore(); return; }
-        if (transaction.Phase != "downloaded") throw new IOException("This update transaction has already finished.");
-        var package = Path.Combine(work, "package.exe");
-        RequireLocal(package);
-        VerifyRelease(transaction.Update);
-        using var verifiedPackage = new FileStream(package, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (verifiedPackage.Length != transaction.Update.Size ||
-            Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(verifiedPackage)) != transaction.Update.Sha256)
-            throw new IOException("Update package verification failed.");
-        var payload = Path.Combine(work, "payload");
-        PrivateDirectory(payload);
-        var temporary = Path.Combine(work, "temp");
-        PrivateDirectory(temporary);
-        progress("Подготовка обновления…");
-        using (var extraction = Process.Start(new ProcessStartInfo(package) {
-            UseShellExecute = false, WorkingDirectory = work,
-            Environment = { ["TEMP"] = temporary, ["TMP"] = temporary },
-            Arguments = $"/EXTRACTONLY=1 /PAYLOADFORMAT=2 /DIR=\"{payload}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG=\"{Path.Combine(work, "extract.log")}\""
-        }) ?? throw new IOException("Could not extract the update."))
-        {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
-            try { await extraction.WaitForExitAsync(timeout.Token); }
-            catch (OperationCanceledException) { extraction.Kill(true); extraction.WaitForExit(); throw new IOException("Update extraction timed out."); }
-            if (extraction.ExitCode != 0) throw new IOException("Update extraction failed: " + extraction.ExitCode);
-        }
-        var updatePayload = UpdatePayload.Read(payload, transaction.Update.Version, (path, directory) =>
-        {
-            AssertPrivate(path, directory, false);
-            if (directory)
-            {
-                var security = new DirectorySecurity();
-                security.SetSecurityDescriptorSddlForm(PrivateAcl);
-                new DirectoryInfo(path).SetAccessControl(security);
-            }
-            else PrivateFile(path);
-        });
-        updatePayload.ValidateDestination(transaction.Install);
-        if (transaction.ParentPid != 0)
-        {
-            try
-            {
-                using var parent = Process.GetProcessById(transaction.ParentPid);
-                if (!parent.WaitForExit(30000)) throw new IOException("Close the client before updating.");
-            }
-            catch (ArgumentException) { }
-        }
-        service.Refresh();
-        transaction.WebProxyWasRunning = webProxy != null && webProxy.Status != ServiceControllerStatus.Stopped;
-        transaction.WasRunning = service.Status != ServiceControllerStatus.Stopped;
-        firewall.Refresh();
-        transaction.FirewallWasRunning = firewall.Status != ServiceControllerStatus.Stopped;
-        try
-        {
-            progress("Создание резервной копии…");
-            transaction.Phase = "backing-up";
-            Save();
-            if (webProxy != null) StopService(webProxy);
-            StopService(service);
-            StopService(firewall);
-            CloseInstalledProcesses(transaction.Install);
-            PrivateDirectory(backup);
-            transaction.Snapshot = UpdateSnapshot.Capture(transaction.Install, backup, ReadSecurity, PrivateDirectory, CreatePrivateFile);
-            transaction.Snapshot.Verify(transaction.Install, backup);
-            updatePayload.ValidateDestination(transaction.Install);
-            updatePayload.RecordAddedPaths(transaction.Snapshot);
-            transaction.Phase = "applying";
-            Save();
-            progress("Установка обновления…");
-            updatePayload.Install(transaction.Install, transaction.Snapshot, CreatePrivateFile, (path, previous) =>
-            {
-                if (previous != null) RestoreSecurity(path, false, previous.Security);
-                else
-                {
-                    var security = new FileSecurity();
-                    security.SetSecurityDescriptorSddlForm("O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;BU)");
-                    new FileInfo(path).SetAccessControl(security);
-                }
-            });
-            progress("Проверка запуска…");
-            service.Start();
-            WaitForService(service, ServiceControllerStatus.Running);
-            if (!transaction.WasRunning) await WaitForBackend();
-            await RestoreServices(justStarted: true);
-            transaction.Phase = "complete";
-            Save();
-        }
-        catch (Exception failure)
-        {
-            if (transaction.Phase is "applying" or "restoring" or "complete")
-            {
-                try { await Restore(); }
-                catch (Exception restoreFailure) { throw new IOException($"Update failed: {failure.Message}\nRecovery remains pending: {restoreFailure.Message}\nBackup: {backup}"); }
-                throw new IOException("Update failed; the previous installation was restored.\n" + failure.Message);
-            }
-            await RestoreServices();
-            transaction.Phase = "restored";
-            Save();
-            throw;
-        }
+        var transaction = JsonSerializer.Deserialize<UpdateTransaction>(File.ReadAllBytes(Journal(work)))
+            ?? throw new IOException("Missing update transaction.");
+        RequireLocal(transaction.Install);
+        transaction.Update.Validate();
+        return transaction;
     }
 }

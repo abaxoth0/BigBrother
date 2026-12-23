@@ -10,14 +10,24 @@ namespace frontend.Services;
 
 internal sealed record ClientUpdatePublication(string Metadata, bool IsBundle)
 {
+    public const string FileFilter = "Обновление BigBrother (*.bbupdate)|*.bbupdate|Подписанный пакет старого формата (*.exe)|*.exe";
+
+    public static bool Supports(string path) =>
+        path.EndsWith(".bbupdate", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+
     public static ClientUpdatePublication Read(string location)
     {
         using var key = ReleaseSignature.OpenTrustedKey();
-        return Read(location, key);
+        return Read(location, key, ReleaseChecksums.Enabled(server: true)
+            ? version => ReleaseChecksums.FetchAsync(version).GetAwaiter().GetResult() : null);
     }
 
-    internal static ClientUpdatePublication Read(string location, RSA key)
+    internal static ClientUpdatePublication Read(string location, RSA key, Func<string, ReleaseChecksums>? fetch = null)
     {
+        var options = new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+        if (location.EndsWith(".bbupdate", StringComparison.OrdinalIgnoreCase))
+            return new(ClientUpdateBundle.Import(location, key, fetch).ToJsonString(options), true);
+
         var primary = ReadVerified(location, key);
         bool bundle = primary.ContainsKey("publication_format");
         if (bundle)
@@ -41,7 +51,13 @@ internal sealed record ClientUpdatePublication(string Metadata, bool IsBundle)
             throw new IOException("Выберите Client-Update. Установщик Client-Setup будет проверен вместе с ним.");
         }
 
-        return new(primary.ToJsonString(new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }), bundle);
+        if (fetch != null)
+        {
+            var sums = fetch(primary["version"]!.GetValue<string>());
+            foreach (var data in new[] { primary, primary["legacy_bridge"], primary["inventory_bridge"], primary["legacy_setup"] })
+                if (data != null) sums.Verify(data["file"]!.GetValue<string>(), data["sha256"]!.GetValue<string>());
+        }
+        return new(primary.ToJsonString(options), bundle);
     }
 
     private static JsonObject ReadVerified(string path, RSA key)
@@ -50,7 +66,8 @@ internal sealed record ClientUpdatePublication(string Metadata, bool IsBundle)
         if (!manifest.Exists || manifest.Length >= 128 * 1024)
             throw new IOException($"Манифест отсутствует или слишком велик: {manifest.Name}");
         if (JsonNode.Parse(File.ReadAllText(manifest.FullName)) is not JsonObject data ||
-            data.ContainsKey("legacy_bridge") || data.ContainsKey("legacy_setup") || data.ContainsKey("inventory_bridge"))
+            data.ContainsKey("legacy_bridge") || data.ContainsKey("legacy_setup") || data.ContainsKey("inventory_bridge") ||
+            data.ContainsKey("bundle_source"))
             throw new IOException($"Некорректный манифест: {manifest.Name}");
         using var package = File.OpenRead(path);
         if (package.Length != data["size"]?.GetValue<long>() ||

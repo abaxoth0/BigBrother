@@ -19,6 +19,27 @@ internal sealed class WhitelistDocuments(IpcService ipc)
             }, name, entries);
     }
 
+    internal static IEnumerable<(string Name, List<string> Entries)> ReadSections(string path)
+    {
+        const string header = "# Whitelist:";
+        var fallback = Path.GetFileNameWithoutExtension(path);
+        string? name = null;
+        var entries = new List<string>();
+        foreach (var raw in File.ReadLines(path))
+        {
+            var line = raw.Trim();
+            if (line.StartsWith(header, StringComparison.OrdinalIgnoreCase))
+            {
+                if (name != null || entries.Any(e => !e.StartsWith('#') && !e.StartsWith(';')))
+                    yield return (name ?? fallback, entries);
+                name = line[header.Length..].Trim();
+                entries = [];
+            }
+            else if (line.Length > 0) entries.Add(line);
+        }
+        yield return (name ?? fallback, entries);
+    }
+
     internal async Task ExportAsync(string destination, IEnumerable<string> names)
     {
         var lines = new List<string>();

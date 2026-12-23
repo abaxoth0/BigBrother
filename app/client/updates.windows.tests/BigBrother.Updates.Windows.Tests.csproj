@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.0" />
+    <EmbeddedResource Include="../../../installer/client-payload-v1.txt" LogicalName="BigBrother.Update.LegacyFiles" />
+    <Compile Include="../frontend/Services/UpdatePayload.cs" Link="UpdatePayload.cs" />
+    <Compile Include="../frontend/Services/CompanionManager.cs" Link="CompanionManager.cs" />
+    <Compile Include="../frontend/Services/UpdateSchedule.cs" Link="UpdateSchedule.cs" />
+    <Compile Include="../frontend/Services/UpdatePlan.cs" Link="UpdatePlan.cs" />
+    <Compile Include="../frontend/Services/UpdateFiles.cs" Link="UpdateFiles.cs" />
+    <Compile Include="../frontend/Services/UpdateMetadata.cs" Link="UpdateMetadata.cs" />
+  </ItemGroup>
+</Project>

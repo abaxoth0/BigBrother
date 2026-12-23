@@ -85,7 +85,11 @@ var notes = "{\"version\":\"1.4.0\",\"release_notes\":\"" + new string('я', 120
 foreach (var (reply, expected, fail) in new[] {
     ($"OK\n{Encoding.UTF8.GetByteCount(notes)}\n{notes}\n\n", notes, false),
     ("OK\n\n", "", false),
-    ("ERROR\n11\nserver down\n\n", "", true)
+    ("ERROR\n11\nserver down\n\n", "журнал", true),
+    ("ERROR\n26\nupdate enrollment required\n\n", "зарегистрируйте", true),
+    ("ERROR\n28\nupdate authentication failed\n\n", "одобрена", true),
+    ("ERROR\n25\nupdate server unavailable\n\n", "службу сервера", true),
+    ("ERROR\n23\nupdate request rejected\n\n", "отклонил", true)
 })
 {
     using var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
@@ -102,7 +106,7 @@ foreach (var (reply, expected, fail) in new[] {
         var result = await read;
         if (fail || result != expected) throw new Exception("Wrong update metadata result.");
     }
-    catch (IOException) when (fail) { }
+    catch (IOException error) when (fail && error.Message.Contains(expected)) { }
 }
 Console.WriteLine("Update pipe tests passed: long Unicode notes, no publication and server errors.");
 SettingsDraftTests.Run();

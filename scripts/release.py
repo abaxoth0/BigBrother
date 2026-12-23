@@ -32,16 +32,14 @@ MANUAL = (
     "notifications",
     "offline-profiles",
     "mixed-install",
-    "smb-2.1.0",
-    "smb-2.1.1",
-    "smb-2.2.0",
-    "smb-2.2.1",
-    "update-3.0.0",
-    "update-inventory",
-    "legacy-setup",
+    "baseline-to-latest",
+    "standalone-update",
+    "module-changes",
+    "update-rollback",
     "interrupted-recovery",
 )
 NATIVE = (
+    "release-public.pem",
     "BigBrother Web Proxy.exe",
     "BigBrother Firewall.exe",
     "BigBrother Notifications.exe",
@@ -82,6 +80,7 @@ def hashes(directory, names):
 
 
 def frontfiles():
+    yield "Installer/BigBrother Installer.exe"
     for product in ("Client", "Server"):
         for filename in (f"BigBrother {product}.exe", *DLLS):
             yield f"{product.lower()}-frontend/{filename}"
@@ -114,6 +113,11 @@ def frontends(payload):
                 check=True,
                 cwd=ROOT,
             )
+        subprocess.run([
+            "dotnet", "publish", ROOT / "app/client/installer", "-c", CONFIG,
+            "-r", "win-x64", "--self-contained", "true", "-p:PublishSingleFile=true",
+            "--artifacts-path", Path(work) / "engine", "-o", Path(work) / "Installer",
+        ], check=True, cwd=ROOT)
         for name in frontfiles():
             (payload / name).parent.mkdir(exist_ok=True)
             shutil.copyfile(Path(work) / name, payload / name)
@@ -166,18 +170,36 @@ def snapshot(payload, destination):
     (destination / "client-version.txt").write_text((ROOT / "VERSION").read_text().strip() + "\n")
 
 
+CHECKSUMS = "SHA256SUMS"
+
+
 def packages(version):
-    names = {f"BigBrother-{version}-Server-Setup.exe"}
+    names = {f"BigBrother-{version}-Server-Setup.exe", f"BigBrother-{version}-Client-Update.bbupdate"}
     for stem in {
-        *(f"BigBrother-{v}-Client-Update" for v in (*HISTORICAL, version)),
+        f"BigBrother-{version}-Client-Update",
         f"BigBrother-{version}-Client-Setup",
     }:
         names.update((stem + ".exe", stem + ".manifest.json"))
-    return names
+    return names | {CHECKSUMS}
+
+
+def checksum_text(sums):
+    return "".join(f"{sums[name]}  {name}\n" for name in sorted(sums)
+                   if name.endswith((".exe", ".bbupdate")))
+
+
+def checksums(directory):
+    version = (ROOT / "VERSION").read_text().strip()
+    data = checksum_text(hashes(directory, packages(version) - {CHECKSUMS}))
+    (directory / CHECKSUMS).write_bytes(data.encode("ascii"))
+    print(f"Publish {directory / CHECKSUMS} as a release asset for v{version}")
+    print(data, end="")
 
 
 def check_packages(directory, version):
     sums = hashes(directory, packages(version))
+    if (directory / CHECKSUMS).read_bytes() != checksum_text(sums).encode("ascii"):
+        raise ValueError("SHA256SUMS does not match the release artifacts")
     for name in sums:
         if name.endswith(".manifest.json"):
             manifest = json.loads((directory / name).read_text(encoding="utf-8-sig"))
@@ -305,21 +327,20 @@ def portable(release=False):
     )
     if not release:
         return python_tests(["*_test.py"], False)
-    required = ("update_compatibility_test.py", "installer_service_startup_test.py")
-    others = [p.name for p in (ROOT / "scripts/tests").glob("*_test.py") if p.name not in required]
+    required = ("standalone_update_test.py", "installer_service_startup_test.py")
+    others = [p.name for p in (ROOT / "scripts/tests").glob("*_test.py") if p.name not in (*required, "update_compatibility_test.py")]
     return {"package": python_tests(required, True), "portable": python_tests(others, False)}
 
 
-def package_suite(candidate, payload, old):
+def package_suite(candidate, payload):
     version = (ROOT / "VERSION").read_text().strip()
-    verify_archive(old, candidate)
     files = check_packages(candidate, version)
     build = verify_frontends(payload)
     os.environ.update(
-        BB_COMPAT_BRIDGE_UPDATE=str(candidate / "BigBrother-2.2.1-Client-Update.exe"),
-        BB_COMPAT_FIXED_UPDATE=str(candidate / "BigBrother-3.0.1-Client-Update.exe"),
-        BB_COMPAT_MODERN_UPDATE=str(candidate / f"BigBrother-{version}-Client-Update.exe"),
+        BB_STANDALONE_UPDATE=str(candidate / f"BigBrother-{version}-Client-Update.exe"),
         BB_CLIENT_SETUP=str(candidate / f"BigBrother-{version}-Client-Setup.exe"),
+        BB_TEST_BUNDLE=str(candidate / f"BigBrother-{version}-Client-Update.bbupdate"),
+        BB_TEST_PUBLIC_KEY=str(payload / "release-public.pem"),
     )
     results = portable(release=True)
     if files != check_packages(candidate, version):
@@ -385,6 +406,11 @@ def windows(candidate, manual):
             raise ValueError(f"Invalid evidence path for {case}")
         checks[case] = {"status": "passed", "evidence": item["evidence"], "sha256": digest(log)}
     managed(["lib/cs/BigBrother.Frontend.Wpf.Tests", "app/server/frontend.wpf.tests"])
+    with tempfile.TemporaryDirectory() as temp:
+        subprocess.run(["dotnet", "publish", ROOT / "app/client/updates.windows.tests", "-c", CONFIG,
+                        "-r", "win-x64", "--self-contained", "true", "-p:PublishSingleFile=true",
+                        "-o", temp], check=True, cwd=ROOT)
+        subprocess.run([Path(temp) / "BigBrother.Updates.Windows.Tests.exe", "--test"], check=True)
     subprocess.run(["go", "test", "-count=1", "./..."], cwd=ROOT / "app/server/backend", check=True)
     subprocess.run([sys.executable, ROOT / "app/client/backend/tests/run_tests.py"], check=True)
     for exe in (
@@ -447,8 +473,8 @@ def exchange_candidate(candidate, output):
         or p.is_symlink()
         or not (
             p.name.startswith("BigBrother-")
-            and p.suffix in {".exe", ".json"}
-            or p.name in {"candidate.json", "windows.json"}
+            and p.suffix in {".exe", ".json", ".bbupdate"}
+            or p.name in {"candidate.json", "windows.json", CHECKSUMS}
         )
         for p in output.iterdir()
     ):
@@ -473,7 +499,8 @@ def main():
         "verify-frontends": (verify_frontends, ["payload"]),
         "snapshot": (snapshot, ["payload", "destination"]),
         "archive": (archive, ["source", "destination"]),
-        "packages": (package_suite, ["candidate", "payload", "archive"]),
+        "checksums": (checksums, ["directory"]),
+        "packages": (package_suite, ["candidate", "payload"]),
         "portable": (portable, []),
         "windows-template": (windows_template, ["candidate", "output"]),
         "windows": (windows, ["candidate", "manual_results"]),

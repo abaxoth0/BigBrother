@@ -60,6 +60,10 @@ internal static partial class Program
         public string CertificateStatus => "";
         public string ClientUpdateLocation { get; set; } = "";
         public string ClientUpdateStatus => "";
+        public object PublicationVerification => new
+        {
+            Name = "Сверять SHA-256 с GitHub перед публикацией", IsOn = true, ToggleCommand = Action
+        };
         private ICommand Action { get; } = new RelayCommand(_ => { });
         public ICommand RegisterCommand => Action;
         public ICommand ChangeServerCommand => Action;
@@ -157,6 +161,8 @@ internal static partial class Program
                 "Pending backend edits must be saveable directly from the category overview");
             if (server)
             {
+                Open("Обновления");
+                CheckVerificationStyle(SettingsVisuals<CheckBox>(browser).Single(box => box.IsVisible));
                 Open("Сеть");
                 var publicNetwork = SettingsVisuals<CheckBox>(browser).Single(box => box.IsVisible);
                 Check(publicNetwork.IsEnabled && publicNetwork.IsChecked == true,
@@ -269,6 +275,11 @@ internal static partial class Program
                 SaveSettingsScreenshot(view, screenshot);
                 Open("Сервер");
                 SaveSettingsScreenshot(view, System.IO.Path.ChangeExtension(screenshot, "server.png"));
+                if (server)
+                {
+                    Open("Обновления");
+                    SaveSettingsScreenshot(view, System.IO.Path.ChangeExtension(screenshot, "updates.png"));
+                }
             }
             Console.WriteLine("PASS: settings category mappings, back/Escape/reentry, cross-category drafts, saving, disconnect and font scaling");
         }
@@ -279,6 +290,17 @@ internal static partial class Program
             AppearanceSettings.Current.TextFontSize = previousTextSize;
             if (System.IO.Directory.Exists(appearanceDirectory)) System.IO.Directory.Delete(appearanceDirectory, recursive: true);
         }
+    }
+
+    private static void CheckVerificationStyle(CheckBox box)
+    {
+        var label = SettingsVisuals<TextBlock>(box).SingleOrDefault(text => text.Text == (string)box.Content);
+        Check(label != null && label.Foreground == box.FindResource("TitleBarText") &&
+              label.TextWrapping == TextWrapping.Wrap && label.FontSize == AppearanceSettings.Current.InterfaceFontSize,
+            "GitHub verification needs a readable, wrapping label at the interface font size");
+        Check(box.Template.FindName("Check", box) is System.Windows.Shapes.Path mark &&
+              mark.Stroke == box.FindResource("AccentText") && mark.IsVisible == (box.IsChecked == true),
+            "GitHub verification must show the app's accent checkmark only when selected");
     }
 
     private static void SettingsLayout(Window window)

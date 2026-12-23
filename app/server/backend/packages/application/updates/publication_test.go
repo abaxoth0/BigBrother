@@ -133,3 +133,56 @@ func TestSinglePublicationRoutesAndSetupGuard(t *testing.T) {
 		}
 	}
 }
+
+func TestBundleSourceOnlyBelongsToAdminPublication(t *testing.T) {
+	p := releasePublication("3.0.4")
+	p.BundleSource = `\\school\updates\release.bbupdate`
+	for _, pkg := range []*Package{&p.Package, p.LegacyBridge, p.LegacySetup, p.InventoryBridge} {
+		pkg.Location = `\\school\updates\BB-0123456789abcdef01234567\` + pkg.File
+	}
+	data, _ := json.Marshal(p)
+	got, err := ParsePublication(string(data))
+	if err != nil || got.BundleSource != p.BundleSource {
+		t.Fatalf("missing bundle source: %v", err)
+	}
+	client, _ := json.Marshal(got.Select("GET_CLIENT_UPDATE_V2", true))
+	if strings.Contains(string(client), "bundle_source") || !strings.Contains(string(client), p.File) {
+		t.Fatal("client should receive the selected executable only")
+	}
+	for _, source := range []string{`\\other\updates\release.bbupdate`, `\\school\updates\..\file.bbupdate`, `C:\local.bbupdate`, `\\school\updates\file.exe`, "\\\\school\n.bbupdate", `\\?\C:\file.bbupdate`} {
+		p.BundleSource = source
+		data, _ := json.Marshal(p)
+		if _, err := ParsePublication(string(data)); err == nil {
+			t.Errorf("accepted invalid source %q", source)
+		}
+	}
+}
+
+func TestStandalonePublication(t *testing.T) {
+	pkg := releasePackage("5.0.0", "Update", "a")
+	pkg.PublicationFormat = 3
+	pkg.Location = `\\school\updates\BB-0123456789abcdef01234567\` + pkg.File
+	pkg.Signature = "signature"
+	p := Publication{Package: *pkg, BundleSource: `\\school\updates\new.bbupdate`}
+	parse := func() error {
+		data, _ := json.Marshal(p)
+		_, err := ParsePublication(string(data))
+		return err
+	}
+	if err := parse(); err != nil {
+		t.Fatal(err)
+	}
+	if p.Select("GET_CLIENT_UPDATE_V2", true) != &p.Manifest ||
+		p.Select("GET_CLIENT_SETUP_UPDATE", false) != nil || p.Select("GET_CLIENT_UPDATE", true) != nil {
+		t.Fatal("incorrect standalone routing")
+	}
+	p.LegacySetup = pkg
+	if parse() == nil {
+		t.Fatal("accepted extra package")
+	}
+	p.LegacySetup = nil
+	p.Location = `\\other\share\` + p.File
+	if parse() == nil {
+		t.Fatal("accepted wrong staging directory")
+	}
+}

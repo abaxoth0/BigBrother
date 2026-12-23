@@ -2,8 +2,25 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using System.Text;
 using frontend.Services;
+using frontend.Validation;
+
+if (OperatingSystem.IsWindows() && args is ["--check-access", "operator" or "outsider", var report])
+{
+    try
+    {
+        await OperatorAccess.CheckAsync(args[1] == "operator");
+        File.WriteAllText(report, "PASS");
+    }
+    catch (Exception error)
+    {
+        File.WriteAllText(report, error.ToString());
+        Environment.ExitCode = 1;
+    }
+    return;
+}
 
 ClientUpdatePublicationTests.Run();
+ClientUpdateBundleTests.Run();
 
 static void Check(bool condition, string message)
 {
@@ -177,8 +194,26 @@ try
     {
         await new WhitelistDocuments(service).ExportAsync(export, ["main"]);
         return true;
-    }, ["GET_WHITELIST", "4", "main"], ["example.com"]);
-    Check(File.ReadAllLines(export).SequenceEqual(["# Whitelist: main", "example.com", ""]), "Export retry failed");
+    }, ["GET_WHITELIST", "4", "main"], ["[3]", "example.com", "[0]!other.com"]);
+    Check(File.ReadAllLines(export).SequenceEqual(["# Whitelist: main", "[3]", "example.com", "[0]!other.com", ""]), "Export retry failed");
+    var (section, entries) = WhitelistDocuments.ReadSections(export).Single();
+    var rules = WhitelistRules.Analyze(string.Join("\n", entries));
+    Check(section == "main" && !rules.HasErrors && rules.Rules.Select(r => r.Priority).SequenceEqual([3, 0]),
+        "Export and import changed the priority of an inherited or explicit rule");
+    var combined = WhitelistRules.Analyze(string.Join("\n", entries) + "\n[2]!example.com", allowConflicts: true);
+    Check(WhitelistRules.Test(combined, "example.com:443").Contains("Разрешён правилами (приоритет 3)"),
+        "Imported list priority no longer wins against the lower priority exclusion");
+    File.WriteAllLines(export, ["; comment", "[0]", "example.com:443"]);
+    var plain = WhitelistDocuments.ReadSections(export).Single();
+    Check(plain.Name == Path.GetFileNameWithoutExtension(export) &&
+        plain.Entries.SequenceEqual(["; comment", "[0]", "example.com:443"]), "Plain import lost the file name or rules");
+    File.WriteAllLines(export, ["# comment", "# Whitelist: first", "[10]", "*.example.com", "# Whitelist: empty",
+        "# whitelist: invalid", "bad:65536", "# Whitelist: last", "sample.test"]);
+    var sections = WhitelistDocuments.ReadSections(export).ToList();
+    Check(sections.Select(s => s.Name).SequenceEqual(["first", "empty", "invalid", "last"]) &&
+        sections[0].Entries[0] == "[10]" && sections[1].Entries.Count == 0 &&
+        WhitelistRules.Analyze(string.Join("\n", sections[2].Entries)).HasErrors &&
+        sections[3].Entries.Single() == "sample.test", "Section boundaries or validation changed during import");
 }
 finally { File.Delete(export); }
 
@@ -207,6 +242,15 @@ using (var bounded = new IpcService(name, commandTimeoutMs: 200))
 foreach (var enabled in new[] { false, true })
 {
     var valueText = enabled ? "1" : "0";
+    var verification = await WhitelistReply(name, service => service.GetPublicationVerificationAsync(),
+        ["GET_PUBLICATION_VERIFICATION"], [valueText]);
+    Check(verification == enabled, "Incorrect publication verification state");
+    await WhitelistReply(name, async service =>
+    {
+        await service.SetPublicationVerificationAsync(enabled);
+        return true;
+    }, ["SET_PUBLICATION_VERIFICATION", "1", valueText], []);
+
     var state = await WhitelistReply(name, service => service.GetProcessBlacklistEnabledAsync(),
         ["GET_PROCESS_BLACKLIST_ENABLED"], [valueText]);
     Check(state == enabled, "Incorrect global blacklist state");

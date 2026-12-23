@@ -284,7 +284,16 @@ public class IpcService : IDisposable
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
                 var (status, data) = await SendCommandAsync("GET_CLIENT_UPDATE", Array.Empty<string>(), timeout.Token);
-                if (status != "OK") throw new IOException(string.IsNullOrEmpty(_lastError) ? "Не удалось получить обновление с сервера." : _lastError);
+                if (status != "OK") throw new IOException(_lastError switch
+                {
+                    "update enrollment required" => "Укажите сервер и зарегистрируйте клиент в настройках.",
+                    "update authentication failed" => "Сервер не подтвердил регистрацию. Проверьте, одобрена ли заявка клиента.",
+                    "update request rejected" => "Сервер отклонил запрос обновления. Проверьте журнал сервера.",
+                    "Command timed out" => "Сервер не ответил вовремя. Проверьте подключение и повторите попытку.",
+                    "update server unavailable" or "could not fetch client update" =>
+                        "Нет связи с сервером обновлений. Проверьте службу сервера, адрес, порт и сертификат.",
+                    _ => "Не удалось получить сведения об обновлении. Проверьте журнал клиента."
+                });
                 return data.Count > 0 ? data[0] : "";
             }
             finally { Disconnect(); }
@@ -987,26 +996,19 @@ public class IpcService : IDisposable
             throw new IOException(string.IsNullOrEmpty(error) ? "Клиентская служба не ответила." : error);
     }
 
-    public async Task<bool> GetFiltrationAutoDisableAsync()
+    public async Task<bool> GetFiltrationAutoDisableAsync() => await ReadOfflinePauseAsync() ?? false;
+
+    internal Task<bool?> ReadOfflinePauseAsync() => ReadFlagAsync("GET_FILTRATION_AUTO_DISABLE");
+
+    internal Task<bool?> ReadWebInspectionAsync() => ReadFlagAsync("GET_WEB_INSPECTION");
+
+    internal async Task<bool> SetWebInspectionAsync(bool enabled)
+        => (await CertificateCommandAsync("SET_WEB_INSPECTION", enabled ? "1" : "0")).status == "OK";
+
+    private async Task<bool?> ReadFlagAsync(string command)
     {
-        await _connectionLock.WaitAsync();
-        try
-        {
-            if (!await ConnectAsync()) return false;
-            try
-            {
-                var (status, data) = await SendCommandWithTimeoutAsync("GET_FILTRATION_AUTO_DISABLE", ReadTimeoutMs);
-                return status == "OK" && data.Count > 0 && data[0] == "1";
-            }
-            finally
-            {
-                Disconnect();
-            }
-        }
-        finally
-        {
-            _connectionLock.Release();
-        }
+        var (status, data, _) = await CertificateCommandAsync(command);
+        return status == "OK" && data.Count > 0 && data[0] is "0" or "1" ? data[0] == "1" : null;
     }
 
     public async Task<bool> SetFiltrationAutoDisableAsync(bool enabled)
@@ -1076,28 +1078,7 @@ public class IpcService : IDisposable
         }
     }
 
-    public async Task<bool?> GetWindowsNotificationsAsync()
-    {
-        await _connectionLock.WaitAsync();
-        try
-        {
-            if (!await ConnectAsync()) return null;
-            try
-            {
-                var (status, data) = await SendCommandWithTimeoutAsync("GET_WINDOWS_NOTIFICATIONS", ReadTimeoutMs);
-                return status == "OK" && data.Count > 0 && (data[0] == "0" || data[0] == "1")
-                    ? data[0] == "1" : null;
-            }
-            finally
-            {
-                Disconnect();
-            }
-        }
-        finally
-        {
-            _connectionLock.Release();
-        }
-    }
+    public Task<bool?> GetWindowsNotificationsAsync() => ReadFlagAsync("GET_WINDOWS_NOTIFICATIONS");
 
     public async Task<bool> SetWindowsNotificationsAsync(bool enabled)
     {

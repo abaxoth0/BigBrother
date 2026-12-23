@@ -54,7 +54,7 @@ public class MainViewModel : ViewModelBase
     private int _connectedClientsCount;
     private int _pendingCount;
     private bool _isConnected;
-    private bool _hasSettingsChanges;
+    private readonly HashSet<string> _editedSettings = new();
 
     private string _serviceStatus = "Проверка...";
     private readonly WhitelistActivationDraft _whitelistActivation = new();
@@ -234,6 +234,8 @@ public class MainViewModel : ViewModelBase
         ClearClientUpdateCommand = new RelayCommand(async _ => await ClearClientUpdateAsync(), _ => IsConnected);
         SaveServerSettingsCommand = new RelayCommand(async _ => await SaveAllServerSettingsAsync());
         CopyCertificateFingerprintCommand = new RelayCommand(_ => Clipboard.SetText(CertificateFingerprint), _ => IsConnected && CertificateFingerprint.Length == 64);
+        PublicationVerification = new ServerPolicySwitch("Сверять SHA-256 с GitHub перед публикацией",
+            _ipcService.GetPublicationVerificationAsync, _ipcService.SetPublicationVerificationAsync, AddLog);
         Filtration = new ServerPolicySwitch("Сетевая фильтрация", _ipcService.GetFiltrationEnabledAsync,
             _ipcService.SetFiltrationEnabledAsync, AddLog);
         BlacklistSwitch = new ServerPolicySwitch("Чёрный список приложений", _ipcService.GetProcessBlacklistEnabledAsync,
@@ -250,8 +252,7 @@ public class MainViewModel : ViewModelBase
         _ipcService.Resubscribed += OnEventResubscribed;
         _ipcService.StartEventSubscription();
         _ = RefreshAllAsync();
-        _ = LoadServerNameAsync();
-        _ = LoadServerPortAsync();
+        _ = LoadServerEndpointAsync();
         _ = LoadWindowsNotificationsAsync();
         _ = LoadFirewallPublicAsync();
         _ = LoadTemporaryWhitelistSettingsAsync();
@@ -375,6 +376,7 @@ public class MainViewModel : ViewModelBase
                 {
                     Filtration.Disconnect();
                     BlacklistSwitch.Disconnect();
+                    PublicationVerification.Disconnect();
                     SelectedSection = NavigationSection.Main;
                 }
                 OnPropertyChanged(nameof(NotConnectedVisibility));
@@ -439,11 +441,7 @@ public class MainViewModel : ViewModelBase
         }
     }
 
-    public bool HasSettingsChanges
-    {
-        get => _hasSettingsChanges;
-        set => SetProperty(ref _hasSettingsChanges, value);
-    }
+    public bool HasSettingsChanges => _editedSettings.Count != 0;
 
     private bool _saveTemporaryWhitelistState;
     public bool SaveTemporaryWhitelistState
@@ -476,10 +474,16 @@ public class MainViewModel : ViewModelBase
         }
     }
 
-    private void MarkSettingsChanged()
+    private void MarkSettingsChanged([System.Runtime.CompilerServices.CallerMemberName] string name = "")
     {
-        if (!_hasSettingsChanges)
-            HasSettingsChanges = true;
+        if (_editedSettings.Add(name) && _editedSettings.Count == 1)
+            OnPropertyChanged(nameof(HasSettingsChanges));
+    }
+
+    private void LoadSetting<T>(ref T field, T value, string name)
+    {
+        if (!_disposed && !_editedSettings.Contains(name))
+            SetProperty(ref field, value, name);
     }
 
     public bool IsAllSelected
@@ -582,7 +586,7 @@ public class MainViewModel : ViewModelBase
         {
             var dialog = new Microsoft.Win32.OpenFileDialog {
                 Title = "Выберите пакет обновления клиента",
-                Filter = "Пакет обновления (*.exe)|*.exe",
+                Filter = ClientUpdatePublication.FileFilter,
                 CheckFileExists = true,
                 Multiselect = false
             };
@@ -620,7 +624,7 @@ public class MainViewModel : ViewModelBase
         {
             var data = await _ipcService.ClientUpdateAsync();
             var manifest = string.IsNullOrEmpty(data) ? null : JsonNode.Parse(data);
-            ClientUpdateLocation = manifest?["location"]?.GetValue<string>() ?? "";
+            ClientUpdateLocation = (manifest?["bundle_source"] ?? manifest?["location"])?.GetValue<string>() ?? "";
             ClientUpdateStatus = manifest == null ? "Обновление не опубликовано" : "Опубликована версия " + manifest["version"]?.GetValue<string>();
         }
         catch (Exception ex) { ClientUpdateStatus = ex.Message; }
@@ -632,14 +636,15 @@ public class MainViewModel : ViewModelBase
         {
             var location = NetworkShareAccess.ToUnc(ClientUpdateLocation);
             ClientUpdateLocation = location;
-            if (!location.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-                throw new IOException("Укажите сетевой путь к файлу обновления.");
-            ClientUpdateStatus = "Проверка пакета…";
+            if (!ClientUpdatePublication.Supports(location))
+                throw new IOException("Выберите файл .bbupdate из общей папки.");
+            ClientUpdateStatus = "Проверка и подготовка обновления…";
             var publication = await NetworkShareAccess.ReadAsync(location,
                 () => ClientUpdatePublication.Read(location), NetworkShareDialog.ConnectAsync);
             await _ipcService.ClientUpdateAsync(publication.Metadata, publication.IsBundle);
             await LoadClientUpdateAsync();
         }
+        catch (UnauthorizedAccessException) { ClientUpdateStatus = "Нет доступа к пакету. Для публикации нужны права на чтение и запись в общей папке."; }
         catch (Exception ex) { ClientUpdateStatus = "Ошибка публикации: " + ex.Message; }
     }
 
@@ -651,6 +656,7 @@ public class MainViewModel : ViewModelBase
 
     public ICommand SaveServerSettingsCommand { get; }
     public ICommand CopyCertificateFingerprintCommand { get; }
+    public ServerPolicySwitch PublicationVerification { get; }
     public ServerPolicySwitch Filtration { get; }
     public ServerPolicySwitch BlacklistSwitch { get; }
     public ICommand StartServiceCommand { get; }
@@ -720,7 +726,7 @@ public class MainViewModel : ViewModelBase
 
     private Task RefreshPolicyControlsAsync() =>
         Application.Current.Dispatcher.InvokeAsync(() => IsConnected && !_disposed
-            ? Task.WhenAll(Filtration.RefreshAsync(), BlacklistSwitch.RefreshAsync())
+            ? Task.WhenAll(Filtration.RefreshAsync(), BlacklistSwitch.RefreshAsync(), PublicationVerification.RefreshAsync())
             : Task.CompletedTask).Task.Unwrap();
 
     private async Task LoadLogPathAsync()
@@ -867,23 +873,23 @@ public class MainViewModel : ViewModelBase
         });
     }
 
-    private async Task LoadServerNameAsync()
+    private async Task LoadServerEndpointAsync()
     {
         var name = await _ipcService.GetServerNameAsync();
-        await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
+        if (_disposed) return;
+        var port = await _ipcService.GetServerPortAsync();
+        await Application.Current.Dispatcher.InvokeAsync(() =>
         {
-            ServerName = name;
+            if (_disposed) return;
+            LoadServerEndpoint(name, port);
             NetworkScheme.SetServer(name, ServerNetworkAddresses.GetLocalIpv4Address());
         });
     }
 
-    private async Task LoadServerPortAsync()
+    internal void LoadServerEndpoint(string name, string port)
     {
-        var port = await _ipcService.GetServerPortAsync();
-        await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
-        {
-            ServerPort = port;
-        });
+        LoadSetting(ref _serverName, name, nameof(ServerName));
+        LoadSetting(ref _serverPort, port, nameof(ServerPort));
     }
 
     private async Task SaveServerNameAsync()
@@ -929,7 +935,8 @@ public class MainViewModel : ViewModelBase
             await _ipcService.TemporaryWhitelistCommandAsync("SET_SAVE_TEMPORARY_WHITELIST_STATE", SaveTemporaryWhitelistState ? "1" : "0");
         }
         catch (Exception ex) { AddLog("ERROR", $"Ошибка сохранения временных списков: {ex.Message}"); return; }
-        HasSettingsChanges = false;
+        _editedSettings.Clear();
+        OnPropertyChanged(nameof(HasSettingsChanges));
     }
 
     private async Task LoadTemporaryWhitelistSettingsAsync()
@@ -938,8 +945,7 @@ public class MainViewModel : ViewModelBase
         {
             var data = await _ipcService.TemporaryWhitelistCommandAsync("GET_SAVE_TEMPORARY_WHITELIST_STATE");
             if (_disposed) return;
-            _saveTemporaryWhitelistState = data.FirstOrDefault() == "1";
-            OnPropertyChanged(nameof(SaveTemporaryWhitelistState));
+            LoadSetting(ref _saveTemporaryWhitelistState, data.FirstOrDefault() == "1", nameof(SaveTemporaryWhitelistState));
         }
         catch (Exception ex) { if (!_disposed) AddLog("ERROR", $"Ошибка загрузки настройки временных списков: {ex.Message}"); }
     }
@@ -952,8 +958,7 @@ public class MainViewModel : ViewModelBase
             if (_disposed) return;
             if (enabled.HasValue)
             {
-                _firewallPublicEnabled = enabled.Value;
-                OnPropertyChanged(nameof(FirewallPublicEnabled));
+                LoadSetting(ref _firewallPublicEnabled, enabled.Value, nameof(FirewallPublicEnabled));
             }
             FirewallPublicLoaded = enabled.HasValue;
             if (!enabled.HasValue) AddLog("ERROR", "Не удалось загрузить настройку доступа в общедоступных сетях");
@@ -967,8 +972,7 @@ public class MainViewModel : ViewModelBase
         {
             if (!_disposed && enabled.HasValue)
             {
-                _windowsNotificationsEnabled = enabled.Value;
-                OnPropertyChanged(nameof(WindowsNotificationsEnabled));
+                LoadSetting(ref _windowsNotificationsEnabled, enabled.Value, nameof(WindowsNotificationsEnabled));
             }
         });
     }
@@ -1009,8 +1013,7 @@ public class MainViewModel : ViewModelBase
             if (reconnected && !_disposed)
             {
                 _ = RefreshAllAsync();
-                _ = LoadServerNameAsync();
-                _ = LoadServerPortAsync();
+                _ = LoadServerEndpointAsync();
                 _ = LoadWindowsNotificationsAsync();
                 _ = LoadFirewallPublicAsync();
                 _ = LoadTemporaryWhitelistSettingsAsync();
@@ -1656,32 +1659,12 @@ public class MainViewModel : ViewModelBase
         {
             try
             {
-                var lines = File.ReadAllLines(filePath);
-                string? currentName = null;
-                var currentEntries = new List<string>();
-
-                foreach (var rawLine in lines)
+                foreach (var (name, entries) in WhitelistDocuments.ReadSections(filePath))
                 {
-                    var line = rawLine.Trim();
-                    if (line.Length == 0 || line.StartsWith('#'))
-                    {
-                        if (line.StartsWith("# Whitelist:", StringComparison.OrdinalIgnoreCase))
-                        {
-                            if (currentName != null)
-                            {
-                                await SaveWhitelistFromImport(currentName, currentEntries, existingNames, imported, errors, temporary);
-                            }
-                            currentName = line.Substring("# Whitelist:".Length).Trim();
-                            currentEntries = new List<string>();
-                        }
-                        continue;
-                    }
-                    currentEntries.Add(line);
-                }
-
-                if (currentName != null)
-                {
-                    await SaveWhitelistFromImport(currentName, currentEntries, existingNames, imported, errors, temporary);
+                    if (name.Length == 0)
+                        errors.Add($"{Path.GetFileName(filePath)}: не задано имя списка");
+                    else
+                        await SaveWhitelistFromImport(name, entries, existingNames, imported, errors, temporary);
                 }
             }
             catch (Exception ex)
@@ -1737,7 +1720,6 @@ public class MainViewModel : ViewModelBase
                 errors.Add($"{name}: {string.Join("\n", analysis.Issues)}");
                 return;
             }
-            entries = analysis.Rules.Select(r => r.Text).ToList();
             if (existingNames.Contains(name))
             {
                 errors.Add($"{name}: список с таким именем уже существует");
@@ -1809,6 +1791,7 @@ public class MainViewModel : ViewModelBase
         _disposed = true;
         Filtration.Disconnect();
         BlacklistSwitch.Disconnect();
+        PublicationVerification.Disconnect();
         NetworkScheme.SaveLayout();
         _countdownTimer.Stop();
         foreach (var user in AllUsers) user.Dispose();

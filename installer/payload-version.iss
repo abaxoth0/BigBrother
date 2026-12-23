@@ -2,6 +2,9 @@
   #error Notification helper version does not match VERSION; rebuild it before packaging
 #endif
 #if Product == "Client"
+  #if GetStringFileInfo(PayloadDir + "\Installer\BigBrother Installer.exe", "ProductVersion") != ProductVersion
+    #error Installer version does not match VERSION
+  #endif
   #if GetStringFileInfo(PayloadDir + "\BigBrother Web Proxy.exe", "ProductVersion") != ProductVersion
     #error Web proxy version does not match VERSION; rebuild it before packaging
   #endif

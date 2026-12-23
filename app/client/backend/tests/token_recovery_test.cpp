@@ -53,6 +53,9 @@ static void reset(void) {
 }
 
 static void test_update_negotiation() {
+    assert(SaveUserName("") == 0);
+    char missing[128] = {};
+    assert(ServerGetUpdate(missing, sizeof(missing)) == UPDATE_NO_USERNAME);
     assert(SaveUserName("alice") == 0);
     reset();
 

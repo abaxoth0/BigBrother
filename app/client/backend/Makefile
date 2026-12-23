@@ -119,6 +119,7 @@ notifications-test-build: $(MBED_A) $(NOTIFY_A) $(SHARED_OBJECTS)
 whitelist-test-build: $(MBED_A) $(NOTIFY_A) $(SHARED_OBJECTS)
 	mkdir -p build/whitelist-test
 	$(CXX) $(COMMON_FLAGS) $(DEBUG_FLAGS) -std=c++20 -static-libgcc -static-libstdc++ -o "build/whitelist-test/BigBrother Client.exe" tests/whitelist_test.cpp $(filter %.cpp,$(filter-out src/main.cpp,$(t-units))) $(SHARED_OBJECTS) $(CLIENT_LIBS)
+	cp "build/whitelist-test/BigBrother Client.exe" "build/whitelist-test/BigBrother Installer.exe"
 
 .PHONY: whitelist-test-build
 

@@ -309,6 +309,13 @@ internal static partial class Program
         {
             window = new MainWindow { WindowState = WindowState.Normal, Width = 1180, Height = 800 };
             var model = (MainViewModel)window.DataContext;
+            model.LoadServerEndpoint("Initial", "1985");
+            Check(!model.HasSettingsChanges && model.ServerPort == "1985" && model.ServerName == "Initial",
+                "Initial server settings must load without enabling Save");
+            model.ServerName = "Draft";
+            model.LoadServerEndpoint("Reloaded", "1986");
+            Check(model.HasSettingsChanges && model.ServerName == "Draft" && model.ServerPort == "1986",
+                "A reconnect must refresh untouched settings and preserve edits");
             model.Dispose();
             window.Show();
             FlushLayout(window);

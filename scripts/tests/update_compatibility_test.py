@@ -143,43 +143,8 @@ class UpdateRouteLayoutTests(unittest.TestCase):
         check_route_layout(["old", "gui/client"], ["new/deep/helper", "GUI/CLIENT"])
 
 
-@unittest.skipUnless(shutil.which("dotnet"), "requires the .NET SDK")
-class UpdateCompatibilityTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.work = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(cls.work.cleanup)
-        cls.validators, cls.layouts = build_validators(Path(cls.work.name))
-
-    def check_client(self, version, payload, accepted):
-        result = subprocess.run(["dotnet", str(self.validators), version, str(payload)], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0 if accepted else 1, result.stderr)
-        if not accepted:
-            self.assertEqual(result.stderr.strip(), FILE_ERROR)
-
-    def test_shipped_validators_detect_the_original_2x_to_3x_failure(self):
-        legacy = self.layouts["2.2.0"]
-        current = self.layouts["3.0.0"]
-        self.assertEqual(len(legacy), 12)
-        self.assertEqual(legacy | {"BigBrother Process Monitor.exe"}, current)
-        for version in ("2.1.0", "2.1.1"):
-            self.assertEqual(self.layouts[version], legacy)
-        with tempfile.TemporaryDirectory() as root:
-            for version in RELEASES:
-                for label, layout, accepted in [
-                    ("legacy", legacy, version != "3.0.0"),
-                    ("monitor", current, version == "3.0.0"),
-                    ("missing", self.layouts[version] - {"GUI/BigBrother Client.exe"}, False),
-                    ("replaced", (self.layouts[version] - {"WinDivert.dll"}) | {"extra.dll"}, False),
-                ]:
-                    with self.subTest(client=version, package=label):
-                        directory = Path(root) / version / label
-                        write_layout(directory, layout)
-                        self.check_client(version, directory, accepted)
-
-    @unittest.skipUnless(any(os.environ.get(key) for key, *_ in PACKAGE_CASES),
-                         "requires a built Client Update package and Wine")
-    def test_published_packages(self):
+class PackageChecks:
+    def check_packages(self, cases):
         with tempfile.TemporaryDirectory() as folder:
             prefix = Path(folder) / "wine"
             prefix.mkdir()
@@ -205,7 +170,7 @@ class UpdateCompatibilityTests(unittest.TestCase):
             try:
                 run("wineserver", "-p")
                 run("wine", "winecfg", "-v", "win11")
-                for variable, name, package_version, layout in PACKAGE_CASES:
+                for variable, name, package_version, layout in cases:
                     if not os.environ.get(variable):
                         continue
                     with self.subTest(package=name):
@@ -246,6 +211,103 @@ class UpdateCompatibilityTests(unittest.TestCase):
             finally:
                 subprocess.run(["wineserver", "-k"], env=env, check=False)
                 subprocess.run(["wineserver", "-w"], env=env, check=False, timeout=30)
+
+    def read_inventory(self, inventory):
+        hashes = {}
+        for line in inventory.read_text(encoding="utf-8-sig").splitlines():
+            digest, name = line.split("\t")
+            self.assertNotIn(name, hashes)
+            hashes[name] = digest
+        return hashes
+
+    def check_inventory(self, payload, installed=False):
+        if os.environ.get("BB_TEST_PUBLIC_KEY"):
+            self.assertEqual((payload / "release-public.pem").read_bytes(),
+                             Path(os.environ["BB_TEST_PUBLIC_KEY"]).read_bytes())
+        inventory = payload / "client-payload-v2.txt"
+        hashes = self.read_inventory(inventory)
+        self.assertTrue({"GUI/BigBrother Client.exe", "BigBrother Client Daemon.exe", "client-version.txt"} <= hashes.keys())
+        for name, digest in hashes.items():
+            with (payload / name).open("rb") as stream:
+                self.assertEqual(hashlib.file_digest(stream, "sha256").hexdigest(), digest, name)
+        if not installed:
+            actual = {path.relative_to(payload).as_posix() for path in payload.rglob("*")
+                      if path.is_file() and path != inventory}
+            self.assertEqual(hashes.keys(), actual)
+        return hashes
+
+    def check_evolved_package(self, extracted, version, run, extract):
+        # Keep the release binaries; change only the installer's file declarations and compiler inputs.
+        drive = extracted.parent
+        source = drive / "future-source"
+        scripts = shutil.copytree(ROOT / "installer", source / "installer")
+        (source / "VERSION").write_text(version + "\n")
+        inputs = drive / "future-input"
+        shutil.copytree(extracted, inputs, copy_function=os.link)
+        (inputs / "GUI").rename(inputs / "client-frontend")
+        extra = Path("apps") / "Extra.exe"
+        (inputs / extra.parent).mkdir(exist_ok=True)
+        (inputs / extra).write_bytes(b"Future release component fixture")
+        with (scripts / "client-payload-files.iss").open("a") as rules:
+            rules.write('\n#emit PayloadFile("apps", "Extra.exe")\n')
+
+        user_data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+        compiler_prefix = Path(os.environ.get("INNO_WINEPREFIX", user_data / "bigbrother/inno-setup/wine"))
+        compiler = Path(os.environ.get("INNO_ISCC", compiler_prefix / "drive_c/InnoSetup/ISCC.exe"))
+        (drive / "future-output").mkdir()
+        run("wine", str(compiler.resolve(strict=True)), "--quiet-progress", "--define=BuildJobs=2",
+            r"--define=PayloadDir=C:\future-input", r"--output-dir=C:\future-output",
+            r"C:\future-source\installer\BigBrother-Client-Update.iss")
+        evolved = drive / "future-output" / f"BigBrother-{version}-Client-Update.exe"
+        extract(evolved, "legacy-refusal", accepted=False)
+        updated = extract(evolved, "future", "/PAYLOADFORMAT=2")
+        self.assertEqual((updated / extra).read_bytes(), (inputs / extra).read_bytes())
+        self.check_inventory(updated)
+        self.check_first_inventory_reader(updated, version)
+        subprocess.run([
+            "dotnet", "run", "--project", str(ROOT / "app/client/updates.tests"),
+            "-p:NuGetAudit=false", "--", "--verify-payload", str(updated), version,
+        ], cwd=ROOT, check=True, timeout=120)
+
+
+@unittest.skipUnless(shutil.which("dotnet"), "requires the .NET SDK")
+class UpdateCompatibilityTests(PackageChecks, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.work = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.work.cleanup)
+        cls.validators, cls.layouts = build_validators(Path(cls.work.name))
+
+    def check_client(self, version, payload, accepted):
+        result = subprocess.run(["dotnet", str(self.validators), version, str(payload)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0 if accepted else 1, result.stderr)
+        if not accepted:
+            self.assertEqual(result.stderr.strip(), FILE_ERROR)
+
+    def test_shipped_validators_detect_the_original_2x_to_3x_failure(self):
+        legacy = self.layouts["2.2.0"]
+        current = self.layouts["3.0.0"]
+        self.assertEqual(len(legacy), 12)
+        self.assertEqual(legacy | {"BigBrother Process Monitor.exe"}, current)
+        for version in ("2.1.0", "2.1.1"):
+            self.assertEqual(self.layouts[version], legacy)
+        with tempfile.TemporaryDirectory() as root:
+            for version in RELEASES:
+                for label, layout, accepted in [
+                    ("legacy", legacy, version != "3.0.0"),
+                    ("monitor", current, version == "3.0.0"),
+                    ("missing", self.layouts[version] - {"GUI/BigBrother Client.exe"}, False),
+                    ("replaced", (self.layouts[version] - {"WinDivert.dll"}) | {"extra.dll"}, False),
+                ]:
+                    with self.subTest(client=version, package=label):
+                        directory = Path(root) / version / label
+                        write_layout(directory, layout)
+                        self.check_client(version, directory, accepted)
+
+    @unittest.skipUnless(any(os.environ.get(key) for key, *_ in PACKAGE_CASES),
+                         "requires a built Client Update package and Wine")
+    def test_published_packages(self):
+        self.check_packages(PACKAGE_CASES)
 
     def check_first_inventory_reader(self, payload, version):
         subprocess.run(["dotnet", str(self.validators), "3.0.1", str(payload), version], check=True)
@@ -303,57 +365,3 @@ class UpdateCompatibilityTests(unittest.TestCase):
             self.assertIn(("C:\\bridge\\" + executable).encode(), image.stdout)
             mode = run("wine", "reg", "query", key, "/v", "Start", capture=True)
             self.assertRegex(mode.stdout, rb"REG_DWORD\s+0x3\b")
-
-    def read_inventory(self, inventory):
-        hashes = {}
-        for line in inventory.read_text(encoding="utf-8-sig").splitlines():
-            digest, name = line.split("\t")
-            self.assertNotIn(name, hashes)
-            hashes[name] = digest
-        return hashes
-
-    def check_inventory(self, payload, installed=False):
-        inventory = payload / "client-payload-v2.txt"
-        hashes = self.read_inventory(inventory)
-        self.assertTrue({"GUI/BigBrother Client.exe", "BigBrother Client Daemon.exe", "client-version.txt"} <= hashes.keys())
-        for name, digest in hashes.items():
-            with (payload / name).open("rb") as stream:
-                self.assertEqual(hashlib.file_digest(stream, "sha256").hexdigest(), digest, name)
-        if not installed:
-            actual = {path.relative_to(payload).as_posix() for path in payload.rglob("*")
-                      if path.is_file() and path != inventory}
-            self.assertEqual(hashes.keys(), actual)
-        return hashes
-
-    def check_evolved_package(self, extracted, version, run, extract):
-        # Keep the release binaries; change only the installer's file declarations and compiler inputs.
-        drive = extracted.parent
-        source = drive / "future-source"
-        scripts = shutil.copytree(ROOT / "installer", source / "installer")
-        (source / "VERSION").write_text(version + "\n")
-        inputs = drive / "future-input"
-        shutil.copytree(extracted, inputs, copy_function=os.link)
-        (inputs / "GUI").rename(inputs / "client-frontend")
-        extra = Path("apps") / "Extra.exe"
-        (inputs / extra.parent).mkdir(exist_ok=True)
-        (inputs / extra).write_bytes(b"Future release component fixture")
-        with (scripts / "client-payload-files.iss").open("a") as rules:
-            rules.write('\n#emit PayloadFile("apps", "Extra.exe")\n')
-
-        user_data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
-        compiler_prefix = Path(os.environ.get("INNO_WINEPREFIX", user_data / "bigbrother/inno-setup/wine"))
-        compiler = Path(os.environ.get("INNO_ISCC", compiler_prefix / "drive_c/InnoSetup/ISCC.exe"))
-        (drive / "future-output").mkdir()
-        run("wine", str(compiler.resolve(strict=True)), "--quiet-progress", "--define=BuildJobs=2",
-            r"--define=PayloadDir=C:\future-input", r"--output-dir=C:\future-output",
-            r"C:\future-source\installer\BigBrother-Client-Update.iss")
-        evolved = drive / "future-output" / f"BigBrother-{version}-Client-Update.exe"
-        extract(evolved, "legacy-refusal", accepted=False)
-        updated = extract(evolved, "future", "/PAYLOADFORMAT=2")
-        self.assertEqual((updated / extra).read_bytes(), (inputs / extra).read_bytes())
-        self.check_inventory(updated)
-        self.check_first_inventory_reader(updated, version)
-        subprocess.run([
-            "dotnet", "run", "--project", str(ROOT / "app/client/updates.tests"),
-            "-p:NuGetAudit=false", "--", "--verify-payload", str(updated), version,
-        ], cwd=ROOT, check=True, timeout=120)

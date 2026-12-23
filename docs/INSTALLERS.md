@@ -1,6 +1,6 @@
 # Building Windows installers on Linux
 
-Install Wine with 64-bit Windows support, Python 3, curl, and coreutils. For a headless
+Install Wine with 64-bit Windows support, Python 3.11+, OpenSSL 3+, curl and coreutils. For a headless
 machine, also install Xvfb (`xvfb-run`). Then install the pinned Inno Setup 7.1.0
 compiler:
 
@@ -79,19 +79,17 @@ The WinDivert development library is not installed on target machines.
 
 ## Qualifying and promoting a release
 
-Use a clean checkout of the candidate revision with Python 3.11+, Go, MinGW, .NET 10, Wine, Xvfb, Inno Setup and the historical Git objects. On Linux, run the portable suites independently with `python3 scripts/release.py portable`. Optional tests print their skip reason. The package suite requires the historical validators and the Setup installation fixture to execute.
-
-The default archive is `dist/historical-archive`. On the first build, place the originally distributed 2.2.1 and 3.0.1 Client Updates and their manifests in `dist/installers`. Release packaging verifies the pairs and creates the archive with its hash index and historical validators. Later builds reuse and verify that archive. Keep a read-only backup and assign each new release its own version.
+Use a clean checkout with Python 3.11+, Go, MinGW, .NET 10, Wine, Xvfb and Inno Setup. Release packaging needs no beta binaries or historical archive. Run `python3 scripts/release.py portable` separately for development tests, including historical regression fixtures in a full checkout.
 
 ```sh
 scripts/publish.sh Release
 ```
 
-To use an external archive, create it once with `python3 scripts/release.py archive /path/to/shipped-installers /path/to/historical-archive` and set `BB_UPDATE_BRIDGES` to that archive for the build.
+Release builds publish both self-contained WPF applications and the standalone BigBrother Installer application from the checked-out revision. The frontend build record includes the .NET SDK, configuration and SHA-256 of every application and required native DLL. To supply Windows-built frontends, run `py -3 scripts/release.py frontends <payload>` from the same revision on Windows and copy both frontend directories, `Installer` and `frontend-build.json` together. Build the native payload with `scripts/build.sh Release <payload>`, then run `scripts/build-installers.sh Release <payload> <output>`. Debug accepts the existing Visual Studio folder-publish outputs.
 
-Release builds publish both self-contained WPF applications from the checked-out revision. The frontend build record includes the .NET SDK, configuration and SHA-256 of every application and required native DLL. To supply Windows-built frontends, run `py -3 scripts/release.py frontends <payload>` from the same revision on Windows and copy both frontend directories and `frontend-build.json` together. Build the native payload with `scripts/build.sh Release <payload>`, then run `scripts/build-installers.sh Release <payload> <output>`. Debug accepts the existing Visual Studio folder-publish outputs.
+The build writes `SHA256SUMS` beside the installers. Publish that file as a separate asset on the corresponding GitHub release to enable [optional verification](CLIENT-UPDATES.md#optional-github-verification). Publish the exact qualified bytes. Rebuilding the same version produces different hashes.
 
-The builder stages private payload files and compiles a fresh candidate beside the requested installer output directory. Its path is printed. The package and portable tests run against these exact bytes. `candidate.json` records hashes, tool versions, revision and results. The candidate contains both Setup executables, the current Client Update, the historical Client Updates, and the corresponding client manifests. A failed build leaves the previously promoted directory usable. A candidate with passing Linux and Wine tests can be copied immediately to a test VM.
+The builder stages private payload files and compiles a fresh candidate beside the requested installer output directory. Its path is printed. The package and portable tests run against these exact bytes. `candidate.json` records hashes, tool versions, revision and results. The candidate contains the signed `BigBrother-<version>-Client-Update.bbupdate` publication, both Setup executables, the current Client Update and the current manifests. Copy only the `.bbupdate` to the updates share. The builder automatically creates a signing identity and installs the public key with both products. [Back up the private key](CLIENT-UPDATES.md#release-signatures) to keep future releases compatible. A failed build leaves the previously promoted directory usable. A candidate with passing Linux and Wine tests can be copied immediately to a test VM.
 
 ### Native Windows acceptance
 
@@ -107,9 +105,9 @@ Use a clean VM snapshot for each route. Record SCM binary paths, start modes and
 | --- | --- |
 | services, interrupted-recovery, mixed-install | Verify service settings and active policy after a successful update, forced failure and repeated recovery. Install/uninstall both products in either order. The remaining product's services and scoped firewall rules still work. |
 | ntfs, driver | Exercise actual owner/access checks as administrator and ordinary user, and representative allowed and blocked flows through WinDivert. |
+| baseline-to-latest, standalone-update | Test the archived first stable client directly against the candidate over SMB and via the local picker. For the first baseline, qualify a signed forward test release. Verify identity, policy, key rotation, skipped migrations and a second update. |
+| module-changes, update-rollback | Add and remove a companion, change its startup mode, verify persistence, then force a failed health check and verify restored files, settings and services. |
 | rdp, notifications, offline-profiles | Check supervised processes through disconnect/reconnect of two sessions, visible notification delivery and registration cleanup after an offline profile is reloaded. |
-| smb-2.1.0, smb-2.1.1, smb-2.2.0, smb-2.2.1 | From the historical clients, approve each routed step from a disposable SMB share. Compare identity, saved policy, service state and the installed version. Use the existing Windows migration runner. [Migration exercise](../scripts/tests/update-compatibility/README.md) |
-| update-3.0.0, update-inventory, legacy-setup | Exercise the 3.0.1 bridge, compatible inventory update and full Setup for a pre-Updates-tab client. Confirm reconnection to the pinned server. |
 
 Run the Windows suites in the test checkout with the privileges required by the native fixtures. The result binds the native environment and evidence hashes to the candidate hash.
 
@@ -226,12 +224,22 @@ either startup type. The firewall requires a running backend and stops when the
 backend stops or crashes. If setup leaves the backend stopped, use
 **Клиентская служба → Старт** or Windows Services to start both.
 See [client backend architecture](CLIENT-BACKEND.md).
-Clients with the old firewall-owned backend can migrate through the Updates tab
-using the 2.2.1 transition release, or by running Client Setup directly.
+Use fresh Setup installations for the first stable deployment.
 
 Client Setup also offers two independent network policy choices. **Offline network filtering** defaults to preserving the configured preference. On a new installation filtering pauses until an authenticated server session exists. Choose **Continue network filtering while disconnected** for offline enforcement. The existing fallback whitelist setting determines which destinations are available offline. Use `/OFFLINEFILTERING=keep|pause|enforce` for unattended deployment.
 
-**Managed HTTPS filtering** enables per-site HTTP and HTTPS policy on shared IPv4 addresses. Select it during full Client Setup or pass `/WEBPROXY=enable`. Its default is `keep`, with the feature off on a fresh install. Setup creates a unique local certificate authority under the protected client configuration directory, trusts its public certificate in the local machine root store, starts **BigBrother Web Proxy**, and sets Edge and Chrome machine proxy policies to `127.0.0.1:28194`. Setup reports conflicting enterprise proxy policies. Configure other compatible applications to use the same explicit HTTP proxy and the machine trust store. The Edge policy uses the documented fixed-server configuration. [Microsoft Edge proxy policy](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-browser-policies/proxysettings)
+**Website filtering** controls how the firewall handles sites on a shared IP address. Client Setup accepts `/WEBFILTERING=keep|direct|ip|proxy`.
+
+| Mode | Behavior |
+| --- | --- |
+| `keep` (default) | Preserve an existing installation. Use direct filtering on a fresh installation. |
+| `direct` | Check DNS, visible TLS SNI and plaintext HTTP Host across browsers and standalone apps without a local certificate or browser configuration. |
+| `ip` | Use IP and port rules alone. A grant can cover unrelated sites on the same address. |
+| `proxy` | Enable the managed HTTPS proxy and trust its local certificate authority. |
+
+Selecting `direct` or `ip` removes managed proxy settings and trust. The older switches `/WEBPROXY=enable` and `/WEBPROXY=disable` select `proxy` and `direct`, respectively. Use only one switch. Changing the website mode does not itself activate network filtering. [Direct filtering limits](CLIENT-BACKEND.md#direct-web-hostname-inspection) include encrypted names, HTTP/2 connection reuse and unsupported HTTP methods. This mode denies HTTP/3 for hostname rules.
+
+**Managed HTTPS filtering** enables per-site HTTP and HTTPS policy on shared IPv4 addresses. Setup creates a unique local certificate authority under the protected client configuration directory, trusts its public certificate in the local machine root store, starts **BigBrother Web Proxy**, and sets Edge and Chrome machine proxy policies to `127.0.0.1:28194`. Setup reports conflicting enterprise proxy policies. Manually configure Firefox, Opera, Yandex Browser and other compatible applications to use the same explicit HTTP proxy and the machine trust store. The Edge policy uses the documented fixed-server configuration. [Microsoft Edge proxy policy](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-browser-policies/proxysettings)
 
 The proxy verifies the upstream certificate and checks the requested authority against the firewall rules for the resolved IPv4 address and destination port. HTTPS connections terminate locally. The proxy handles HTTP/1.1 and does not record page contents. Applications requiring certificate pinning, client certificates, WebSockets or raw CONNECT tunnels need a separate deployment decision. With filtering active, direct web connections and IPv6 are blocked in managed mode. If policy cannot be read, the proxy denies the request. Republish proxy settings after coordinating with any enterprise GPO. To disable the feature, use `/WEBPROXY=disable` in Client Setup. Disable and uninstall revoke the local root trust and remove browser policies installed by Setup. Each PC needs its own CA. Keep its private configuration protected when making backups.
 
@@ -278,6 +286,25 @@ Inno Setup compiler and download documentation:
 [downloads](https://jrsoftware.org/isdl.php),
 [download verification](https://jrsoftware.org/isdl-verify.php), and
 [compiler options](https://jrsoftware.org/ishelp/topic_compilercmdline.htm).
+
+## Server operators
+
+Starting with 3.0.9, run **Server Setup** once as an administrator to install the frontend and backend together. On **Server operators**, specify the Windows user who will manage BigBrother. On the first interactive installation the suggested account is the one running Setup. Replace it if you entered a different administrator's credentials for UAC. Use a local username or `DOMAIN\user`. Leave the field empty to keep current membership. For unattended installation pass `/OPERATOR="DOMAIN\user"`. Silent Setup adds nobody unless you specify the account.
+
+New members must sign out of Windows and sign back in before opening **BigBrother Server** normally. Elevated administrators retain access. The client frontend, installation, upgrades and removal still require elevation. An administrator can add or remove users later in **Computer Management → Local Users and Groups → Groups → BigBrother Operators**. End the affected user's Windows sessions when revoking access.
+
+Only assign trusted operators. Every process running as an operator can manage clients and policies, publish signed updates, change the server's GitHub verification preference, read server logs and start, stop or restart the server. Operators need separate write access to the publication share. Membership grants no service configuration rights or direct access to the private database and TLS key. The backend keeps its Windows service identity.
+
+Setup records the local group's SID. Repairs preserve membership and refuse to adopt an unrelated group of the same name. Uninstall removes the group that Setup created. Use the group exclusively for BigBrother.
+
+### Test standard user access
+
+On a disposable Windows VM, install Server Setup and leave the service stopped. From an elevated PowerShell prompt in the repository, run the following checks. The script creates two temporary standard accounts, exercises service control, the management connection, event subscription, log access, publication settings and GUI launch, then checks that an unrelated user cannot stop the service or connect. It restores the original verification preference and removes the test accounts.
+
+```powershell
+dotnet publish app/server/frontend.tests -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o build\operator-tests
+.\scripts\tests\Test-ServerOperators.ps1 -TestExecutable .\build\operator-tests\BigBrother.Server.Connectivity.Tests.exe
+```
 
 ## Server TLS identity recovery and rotation
 

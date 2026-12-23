@@ -8,13 +8,18 @@
   <ItemGroup>
     <EmbeddedResource Include="../../../installer/client-payload-v1.txt" LogicalName="BigBrother.Update.LegacyFiles" />
     <Compile Include="../frontend/Services/ClientStartup.cs" Link="ClientStartup.cs" />
+    <Compile Include="../frontend/Services/UpdateCleanup.cs" Link="UpdateCleanup.cs" />
     <Compile Include="../frontend/Services/UpdatePayload.cs" Link="UpdatePayload.cs" />
+    <Compile Include="../frontend/Services/UpdatePlan.cs" Link="UpdatePlan.cs" />
     <Compile Include="../frontend/Services/UpdateServiceState.cs" Link="UpdateServiceState.cs" />
     <Compile Include="../frontend/Services/UpdateFiles.cs" Link="UpdateFiles.cs" />
     <Compile Include="../frontend/Services/UpdateMetadata.cs" Link="UpdateMetadata.cs" />
+    <Compile Include="../frontend/Services/UpdateApproval.cs" Link="UpdateApproval.cs" />
     <Compile Include="../frontend/ViewModels/UpdatesViewModel.cs" Link="UpdatesViewModel.cs" />
     <Compile Include="../../../lib/cs/BigBrother.Frontend.Shared/ViewModels/ViewModelBase.cs" Link="ViewModelBase.cs" />
     <Compile Include="../../../lib/cs/BigBrother.Frontend.Shared/ViewModels/RelayCommand.cs" Link="RelayCommand.cs" />
+    <Compile Include="../../../lib/cs/BigBrother.Frontend.Shared/Lib/ReleaseSignature.cs" Link="ReleaseSignature.cs" />
+    <Compile Include="../../../lib/cs/BigBrother.Frontend.Shared/Lib/ReleaseChecksums.cs" Link="ReleaseChecksums.cs" />
     <Compile Include="../../../lib/cs/BigBrother.Frontend.Shared/BuildVersion.cs" Link="BuildVersion.cs" />
     <Compile Include="../../../lib/cs/BigBrother.Frontend.Shared/Services/NetworkShareAccess.cs" Link="NetworkShareAccess.cs" />
     <None Include="../../../VERSION" Link="expected-version.txt" CopyToOutputDirectory="PreserveNewest" />

@@ -20,10 +20,6 @@ if [[ ! -f "$PAYLOAD_DIR/build-configuration.txt" ]] || \
     echo "Payload configuration does not match $BUILD_CONFIGURATION; run build.sh $BUILD_CONFIGURATION for this payload first." >&2
     exit 1
 fi
-if [[ "$BUILD_CONFIGURATION" == Release ]]; then
-    BB_UPDATE_BRIDGES="$(python3 "$SCRIPT_DIR/release.py" resolve-archive)"
-    export BB_UPDATE_BRIDGES
-fi
 source "$SCRIPT_DIR/inno-env.sh"
 INSTALLER_OUTPUT_DIR="${3:-$REPO_ROOT/dist/installers}"
 VERSION="$(python3 "$SCRIPT_DIR/version.py")"
@@ -51,6 +47,12 @@ for frontend in client-frontend server-frontend; do
         fi
     done
 done
+python3 "$SCRIPT_DIR/update_bundle.py" "$BUILD_CONFIGURATION" "$PAYLOAD_DIR"
+if [[ "$BUILD_CONFIGURATION" == Debug ]]; then
+    dotnet publish "$REPO_ROOT/app/client/installer" -c Debug -r win-x64 --self-contained true \
+        -p:PublishSingleFile=true -o "$PAYLOAD_DIR/Installer"
+fi
+cp "$REPO_ROOT/installer/client-components.json" "$PAYLOAD_DIR/client-components.json"
 if [[ "$BUILD_CONFIGURATION" == Release ]]; then
     python3 "$SCRIPT_DIR/release.py" verify-frontends "$PAYLOAD_DIR"
     release_destination="$(realpath -m "$INSTALLER_OUTPUT_DIR")"
@@ -76,14 +78,15 @@ for product in Client Server Client-Update; do
         "--output-dir=$OUTPUT_WINDOWS" "$SCRIPT_WINDOWS"
 done
 python3 "$SCRIPT_DIR/update-manifest.py" --changelog "$CHANGELOG_FILE" \
-    --package "$INSTALLER_OUTPUT_DIR/BigBrother-$VERSION-Client-Update.exe" --routed
+    --package "$INSTALLER_OUTPUT_DIR/BigBrother-$VERSION-Client-Update.exe" --standalone
 python3 "$SCRIPT_DIR/update-manifest.py" --changelog "$CHANGELOG_FILE" \
     --package "$INSTALLER_OUTPUT_DIR/BigBrother-$VERSION-Client-Setup.exe"
-python3 "$SCRIPT_DIR/stage-update-bridges.py" "$INSTALLER_OUTPUT_DIR"
+python3 "$SCRIPT_DIR/update_bundle.py" "$BUILD_CONFIGURATION" "$PAYLOAD_DIR" --bundle "$INSTALLER_OUTPUT_DIR"
+python3 "$SCRIPT_DIR/release.py" checksums "$INSTALLER_OUTPUT_DIR"
 if [[ "$BUILD_CONFIGURATION" == Release ]]; then
     test_runner=(python3)
     if [[ -z "${DISPLAY:-}" ]]; then test_runner=(xvfb-run -a python3); fi
-    "${test_runner[@]}" "$SCRIPT_DIR/release.py" packages "$INSTALLER_OUTPUT_DIR" "$PAYLOAD_DIR" "$BB_UPDATE_BRIDGES"
+    "${test_runner[@]}" "$SCRIPT_DIR/release.py" packages "$INSTALLER_OUTPUT_DIR" "$PAYLOAD_DIR"
     echo "Candidate ready for Windows qualification at $INSTALLER_OUTPUT_DIR"
     echo "Promote the qualified candidate with release.py promote to $release_destination"
 

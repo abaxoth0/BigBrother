@@ -297,12 +297,12 @@ static int read_tlv_request(HANDLE pipe, char* command, size_t capacity,
 }
 
 /**
- * @brief Check the peer executable basename against the client GUI and daemon names.
+ * @brief Identify local client peers and restrict the installer to its own commands.
  * Comparison is case-insensitive and permits development paths; this is a basename
  * filter layered over the pipe DACL, not proof of executable authenticity.
  * @return 1 for a matching peer, 0 on mismatch or process-inspection failure.
  */
-static int peer_is_client_gui(HANDLE pipe) {
+static int known_client_peer(HANDLE pipe, bool& installer) {
     ULONG pid = 0;
     if (!GetNamedPipeClientProcessId(pipe, &pid) || pid == 0) return 0;
 
@@ -320,8 +320,18 @@ static int peer_is_client_gui(HANDLE pipe) {
     size_t cut = len;
     while (cut > 0 && path[cut - 1] != L'\\' && path[cut - 1] != L'/') cut--;
     const wchar_t* name = path + cut;
-    return _wcsicmp(name, L"BigBrother Client.exe") == 0 ||
+    installer = _wcsicmp(name, L"BigBrother Installer.exe") == 0;
+    return installer || _wcsicmp(name, L"BigBrother Client.exe") == 0 ||
         _wcsicmp(name, L"BigBrother Client Daemon.exe") == 0;
+}
+
+/** @brief Limit installer operations to update checks, service control and component preferences. */
+static bool installer_command(std::string_view command) {
+    return command == "GET_CLIENT_UPDATE" || command == "GET_STATUS" ||
+           command == "START_FIREWALL" || command == "STOP_FIREWALL" || command == "RESTART_FIREWALL" ||
+           command == "GET_FILTRATION_AUTO_DISABLE" || command == "SET_FILTRATION_AUTO_DISABLE" ||
+           command == "GET_WEB_INSPECTION" || command == "SET_WEB_INSPECTION" ||
+           command == "GET_WINDOWS_NOTIFICATIONS" || command == "SET_WINDOWS_NOTIFICATIONS";
 }
 
 /**
@@ -335,7 +345,8 @@ static DWORD handle_client(LPVOID param) {
     char buffer[CLIENT_PIPE_BUFFER_SIZE];
 
     // Reject unknown peer processes (defense-in-depth on top of the DACL).
-    if (!peer_is_client_gui(pipe)) {
+    bool installer = false;
+    if (!known_client_peer(pipe, installer)) {
         return 1;
     }
 
@@ -349,6 +360,11 @@ static DWORD handle_client(LPVOID param) {
 
     if (arg_count < 0) {
         write_error_tlv(pipe, "failed to parse request");
+        return 1;
+    }
+
+    if (installer && !installer_command(buffer)) {
+        write_error_tlv(pipe, "unsupported installer command");
         return 1;
     }
 
@@ -366,8 +382,17 @@ static DWORD handle_client(LPVOID param) {
     } else if (strcmp(buffer, "GET_CLIENT_UPDATE") == 0) {
         size_t capacity = 128 * 1024;
         char* response = static_cast<char*>(calloc(1, capacity));
-        if (!response || arg_count != 0 || ServerGetUpdate(response, capacity) != 0) {
-            write_error_tlv(pipe, "could not fetch client update");
+        const int result = response && arg_count == 0 ? ServerGetUpdate(response, capacity) : -1;
+        if (!response || arg_count != 0) {
+            write_error_tlv(pipe, "update request failed");
+        } else if (result == UPDATE_NO_USERNAME || (result && !HasServerIp())) {
+            write_error_tlv(pipe, "update enrollment required");
+        } else if (result != 0) {
+            if (strcmp(response, "invalid token") == 0) {
+                write_error_tlv(pipe, "update authentication failed");
+            } else {
+                write_error_tlv(pipe, response[0] ? "update request rejected" : "update server unavailable");
+            }
         } else if (!response[0]) {
             write_ok(pipe);
         } else {
