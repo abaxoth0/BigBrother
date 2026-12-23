@@ -217,11 +217,9 @@ bool FirewallModule::control(FirewallAction action) {
     if (action != FirewallAction::stop && !service_.start()) {
         return false;
     }
-    if (action != FirewallAction::stop) {
-        ResetFirewallSync();
-    }
+    bool ready = action == FirewallAction::stop || ResetFirewallSync();
     NotifyStateChanged();
-    return true;
+    return ready;
 }
 
 std::optional<Reply> FirewallModule::dispatch(std::string_view command, Arguments args, HANDLE) {

@@ -23,8 +23,8 @@
 extern uint32_t g_whitelist_revision;
 extern HANDLE g_ServiceStopEvent;
 
-/** @brief Invalidate cached firewall policy state so the next sync reapplies it. */
-void ResetFirewallSync(void);
+/** @brief Restore the session policy before reporting a replacement worker ready. */
+bool ResetFirewallSync(void);
 
 /**
  * @brief Connect to the daemon and get status.

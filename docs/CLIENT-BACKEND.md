@@ -68,8 +68,8 @@ cannot start. Check the Windows Application log for controller warnings.
 
 SCM Running describes the controller. Check the firewall through client status,
 which pings the packet worker. It signals readiness after initializing its local
-pipe and WinDivert driver. The backend detects a replacement worker and requests
-policy synchronization again. A missing worker cannot filter traffic.
+pipe and WinDivert driver. On a worker replacement the backend restores the
+latest authenticated session rules and schedules another server check. A missing worker cannot filter traffic.
 
 ## Packet policy
 
@@ -83,8 +83,10 @@ For HTTPS clients that check certificate revocation online, add the hostname and
 
 When the managed web proxy is enabled and filtration is active, domain rules apply to the hostname and IPv4 endpoint supplied by the proxy for each request. The firewall checks the proxy worker that owns each upstream TCP flow. Ordinary applications reach the proxy at `127.0.0.1:28194`. Direct network exceptions require a numeric IPv4 rule with an explicit destination port. Direct connections to ports 80 and 443 and outbound IPv6 are blocked in this mode. The verified proxy worker may only use the firewall pipe's read-only `CHECK_WEB_DESTINATION` request.
 
-Starting or restarting the firewall invalidates its cached policy state. When
-offline with fallback disabled, the backend reapplies the empty whitelist before
+The backend keeps the current session's rules in memory even if a packet
+worker is stopped. Start and Restart wait for the worker to accept those rules,
+including an intentionally empty list. The backend drops that copy on disconnect.
+When offline with fallback disabled, it reapplies the empty whitelist before
 refreshing filtration. Shutdown cancels unfinished pipe requests and unread
 responses before joining their handlers.
 
@@ -166,6 +168,9 @@ The MinGW x64 build uses the default `mbedtls_config.h` and every `library/*.c` 
 Rebuild both client configurations, run `certificate-test-build`, then run the certificate-state executable and `tests/certificate_probe_test.py` against local TLS fixtures. Exercise old and new peers before publication. Qualify the 4.1 LTS migration before 3.6 support ends on 28 March 2027. [Upstream support window](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8)
 
 ## Verification
+
+See the [Windows 10 controller and updater test results](qualification/client-controllers.md)
+for the installed-service checks and remaining compatibility limits.
 
 ~~~sh
 make -C app/process-monitor debug test-build

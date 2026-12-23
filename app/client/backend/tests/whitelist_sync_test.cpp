@@ -54,6 +54,14 @@ static const struct { const char* command; const char* response; } requests[] = 
     {"SET_WHITELIST\n", "OK\n"},
     {"SET_WHITELIST\n", "ERROR\nunavailable\n"},
     {"SET_WHITELIST\n", "OK\n"},
+    {"SET_WHITELIST\nexample.com", "ERROR\nunavailable\n"},
+    {"SET_WHITELIST\nexample.com", "OK\n"},
+    {"GET_IPV6_BLOCK\n", "1\n"},
+    {"GET_FILTRATION\n", "1\n"},
+    {"SET_WHITELIST\n", "OK\n"},
+    {"SET_WHITELIST\n", "OK\n"},
+    {"GET_IPV6_BLOCK\n", "1\n"},
+    {"GET_FILTRATION\n", "1\n"},
 };
 
 static HANDLE new_pipe(void) {
@@ -224,6 +232,17 @@ int main(void) {
     assert(g_whitelist_sync_pending && !wl_last_equals(server_rules));
     sync_whitelist_from_server("alice");
     assert(!g_whitelist_sync_pending && wl_last_equals(server_rules));
+    SetServerSessionActive(1);
+    server_rules = "example.com";
+    sync_whitelist_from_server("alice");
+    assert(g_whitelist_sync_pending);
+    int before_restart = fetches;
+    assert(ResetFirewallSync() && wl_last_equals(server_rules) && fetches == before_restart);
+    server_rules = "";
+    sync_whitelist_from_server("alice");
+    assert(ResetFirewallSync() && wl_last_equals(""));
+    SetServerSessionActive(0);
+    assert(!g_session_rules && !wl_last_equals(""));
     assert(WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0);
     CloseHandle(thread);
     CloseHandle(ready);

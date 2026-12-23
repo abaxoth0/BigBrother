@@ -75,6 +75,9 @@ static std::atomic<int> g_filtration_enabled{1};
 static int apply_filtration_sync(void);
 
 static std::mutex g_whitelist_mutex;
+static std::mutex g_policy_delivery;
+static std::optional<std::string> g_session_rules;
+static DWORD g_restored_worker = 0;
 static std::optional<std::string> g_last_whitelist;
 static std::atomic<int> g_blocked_all_pushed{0};
 static std::atomic<bool> g_whitelist_sync_pending{true};
@@ -98,14 +101,6 @@ static int wl_last_equals(const char* value) {
     return g_last_whitelist && *g_last_whitelist == value;
 }
 
-void ResetFirewallSync(void) {
-    wl_last_clear();
-    g_blocked_all_pushed = 0;
-    g_whitelist_sync_pending = true;
-    if (!IsServerSessionActive()) block_all_if_no_fallback();
-    RefreshFiltrationEffective();
-}
-
 int IsWindowsNotificationsEnabled(void) {
     char value[8] = {};
     return !ini_get_string("notifications", "enabled", value, sizeof(value)) || strcmp(value, "0") != 0;
@@ -127,6 +122,11 @@ void SetServerSessionActive(int active) {
     active = active ? 1 : 0;
     if (active && InterlockedCompareExchange(&g_server_connection_paused, 0, 0)) active = 0;
     if (InterlockedExchange(&g_server_session_active, active) != active) {
+        if (!active) {
+            std::lock_guard guard(g_policy_delivery);
+            g_session_rules.reset();
+            wl_last_clear();
+        }
         if (notify_windows("Соединение с сервером", active ? "Подключено к серверу" : "Соединение с сервером потеряно") != 0)
             LOGF("[Notifications] Could not launch connection notification");
         NotifyStateChanged();
@@ -1466,12 +1466,79 @@ static bool sync_process_blacklist(const char* username, std::uint64_t revision)
     return monitors.publish(revision, enabled, response);
 }
 
+/** @brief Apply rules or the server's disabled marker while holding the delivery lock. */
+static void apply_server_whitelist(const char* response) {
+    g_whitelist_sync_pending = true;
+    // Server whitelist sync disabled
+    if (strcmp(response, "SYNC_DISABLED") == 0) {
+        if (!wl_last_equals("SYNC_DISABLED")) {
+            if (g_fallback_whitelist_enabled) {
+                LOGF("[Daemon] Server whitelist sync is disabled, keeping local whitelist");
+            } else {
+                LOGF("[Daemon] Server whitelist sync is disabled, fallback off - blocking all traffic");
+                char ok_buf[16];
+                if (DaemonSetWhitelist("", 0, ok_buf, sizeof(ok_buf)) != 0) {
+                    return;
+                }
+                g_whitelist_revision++;
+                g_blocked_all_pushed = 1;
+                NotifyStateChanged();
+            }
+            wl_last_set("SYNC_DISABLED");
+        }
+        g_whitelist_sync_pending = 0;
+        return;
+    }
+
+    if (g_blocked_all_pushed) {
+        g_blocked_all_pushed = 0;
+        wl_last_clear();
+    }
+    if (wl_last_equals(response)) {
+        g_whitelist_sync_pending = 0;
+        return;
+    }
+    char ok_buf[16];
+    if (DaemonSetWhitelist(response, strlen(response), ok_buf, sizeof(ok_buf)) != 0) {
+        LOGF("[Daemon] Failed to set whitelist on daemon");
+    } else {
+        wl_last_set(response);
+        g_whitelist_sync_pending = 0;
+        LOGF("[Daemon] Whitelist updated");
+        g_whitelist_revision++;
+        NotifyStateChanged();
+    }
+}
+
+bool ResetFirewallSync(void) {
+    std::lock_guard guard(g_policy_delivery);
+    DWORD worker = bb_network_worker(L"BigBrother Firewall");
+    if (worker && worker == g_restored_worker) return true;
+
+    wl_last_clear();
+    g_blocked_all_pushed = 0;
+    g_whitelist_sync_pending = true;
+    bool ready = true;
+    if (!IsServerSessionActive()) {
+        block_all_if_no_fallback();
+        ready = g_fallback_whitelist_enabled || g_blocked_all_pushed;
+    } else if (g_session_rules) {
+        apply_server_whitelist(g_session_rules->c_str());
+        ready = !g_whitelist_sync_pending;
+        g_whitelist_sync_pending = true;
+    }
+    RefreshFiltrationEffective();
+    g_restored_worker = ready ? worker : 0;
+    return ready;
+}
+
 /**
  * @brief Download authenticated rules and apply changed content to the local firewall.
  * Honors SYNC_DISABLED and the fallback preference; leaves synchronization pending
  * after download/apply failure so the subscription loop can retry.
  */
 static void sync_whitelist_from_server(const char* username) {
+    const LONG connection = InterlockedCompareExchange(&g_server_connection_revision, 0, 0);
     g_whitelist_sync_pending = 1;
     char token[256] = {};
     get_client_token(token, sizeof(token));
@@ -1491,47 +1558,10 @@ static void sync_whitelist_from_server(const char* username) {
         return;
     }
 
-    // Server whitelist sync disabled
-    if (strcmp(response, "SYNC_DISABLED") == 0) {
-        if (!wl_last_equals("SYNC_DISABLED")) {
-            if (g_fallback_whitelist_enabled) {
-                LOGF("[Daemon] Server whitelist sync is disabled, keeping local whitelist");
-            } else {
-                LOGF("[Daemon] Server whitelist sync is disabled, fallback off - blocking all traffic");
-                char ok_buf[16];
-                if (DaemonSetWhitelist("", 0, ok_buf, sizeof(ok_buf)) != 0) {
-                    free(response);
-                    return;
-                }
-                g_whitelist_revision++;
-                g_blocked_all_pushed = 1;
-                NotifyStateChanged();
-            }
-            wl_last_set("SYNC_DISABLED");
-        }
-        g_whitelist_sync_pending = 0;
-        free(response);
-        return;
-    }
-
-    if (g_blocked_all_pushed) {
-        g_blocked_all_pushed = 0;
-        wl_last_clear();
-    }
-    if (wl_last_equals(response)) {
-        g_whitelist_sync_pending = 0;
-        free(response);
-        return;
-    }
-    char ok_buf[16];
-    if (DaemonSetWhitelist(response, strlen(response), ok_buf, sizeof(ok_buf)) != 0) {
-        LOGF("[Daemon] Failed to set whitelist on daemon");
-    } else {
-        wl_last_set(response);
-        g_whitelist_sync_pending = 0;
-        LOGF("[Daemon] Whitelist updated");
-        g_whitelist_revision++;
-        NotifyStateChanged();
+    std::lock_guard guard(g_policy_delivery);
+    if (connection == InterlockedCompareExchange(&g_server_connection_revision, 0, 0)) {
+        if (IsServerSessionActive()) g_session_rules = response;
+        apply_server_whitelist(response);
     }
     free(response);
 }
@@ -2081,8 +2111,7 @@ static DWORD WINAPI notification_monitor(LPVOID context) {
             next_check = GetTickCount64() + 5000;
         }
         DWORD current = bb_network_worker(L"BigBrother Firewall");
-        if (current && current != previous && PingDaemon() == 0) {
-            ResetFirewallSync();
+        if (current && current != previous && PingDaemon() == 0 && ResetFirewallSync()) {
             previous = current;
         }
         if (!current) previous = 0;
