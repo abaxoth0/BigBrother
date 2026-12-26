@@ -2,6 +2,7 @@
 #include "../include/ipc_client.h"
 #include "backend_client.h"
 #include "process_monitors.h"
+#include "resource.h"
 #include "runtime.h"
 #include <assert.h>
 #include <filesystem>

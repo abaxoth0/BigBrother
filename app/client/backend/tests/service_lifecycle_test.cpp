@@ -2,19 +2,14 @@
 #include <shellapi.h>
 #include "resource.h"
 #include "backend_lifetime.h"
+#include "worker_identity.h"
 #include <cassert>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <string>
 
-static SERVICE_STATUS service_status{};
-static SERVICE_STATUS_HANDLE service_handle;
 static HANDLE stop_event;
-
-static void WINAPI control(DWORD code) {
-    if (code == SERVICE_CONTROL_STOP) SetEvent(stop_event);
-}
 
 static DWORD WINAPI serve_firewall(void*) {
     while (WaitForSingleObject(stop_event, 0) != WAIT_OBJECT_0) {
@@ -34,25 +29,6 @@ static DWORD WINAPI serve_firewall(void*) {
         DisconnectNamedPipe(pipe.get());
     }
     return 0;
-}
-
-static void WINAPI firewall_service(DWORD, LPWSTR*) {
-    service_handle = RegisterServiceCtrlHandlerW(L"BigBrother Firewall", control);
-    assert(service_handle);
-    stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    service_status.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
-    service_status.dwCurrentState = SERVICE_RUNNING;
-    service_status.dwControlsAccepted = SERVICE_ACCEPT_STOP;
-    assert(SetServiceStatus(service_handle, &service_status));
-    client::Handle watcher(CreateThread(nullptr, 0, bb_watch_backend, stop_event, 0, nullptr));
-    client::Handle listener(CreateThread(nullptr, 0, serve_firewall, nullptr, 0, nullptr));
-    WaitForSingleObject(stop_event, INFINITE);
-    CancelSynchronousIo(listener.get());
-    WaitForSingleObject(listener.get(), 5000);
-    WaitForSingleObject(watcher.get(), 5000);
-    service_status.dwCurrentState = SERVICE_STOPPED;
-    service_status.dwControlsAccepted = 0;
-    SetServiceStatus(service_handle, &service_status);
 }
 
 static DWORD state(SC_HANDLE service) {
@@ -101,6 +77,21 @@ static void stop_service(SC_HANDLE service) {
     wait_state(service, SERVICE_STOPPED);
 }
 
+static DWORD restart_failed_worker(const wchar_t* service) {
+    auto first = bb_network_worker(service);
+    assert(first);
+    client::Handle failed(OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, first));
+    assert(failed && TerminateProcess(failed.get(), 1));
+    auto recovery = GetTickCount64() + 12000;
+    DWORD next = 0;
+    do {
+        Sleep(100);
+        next = bb_network_worker(service);
+    } while ((!next || next == first) && GetTickCount64() < recovery);
+    assert(next && next != first);
+    return next;
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::string_view(argv[1]) == "--apply-update") {
         client::Handle done(OpenEventW(SYNCHRONIZE, FALSE, L"Local\\BigBrother.UpdateLifecycle.Done"));
@@ -112,7 +103,8 @@ int main(int argc, char** argv) {
         assert(GetModuleFileNameW(nullptr, path, MAX_PATH));
         auto directory = std::filesystem::path(path).parent_path();
         { std::ofstream file(directory / "approval.txt"); file << approval; }
-        SHELLEXECUTEINFOW launch{sizeof(launch)};
+        SHELLEXECUTEINFOW launch{};
+        launch.cbSize = sizeof(launch);
         launch.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
         launch.lpVerb = L"runas";
         launch.lpFile = path;
@@ -125,17 +117,25 @@ int main(int argc, char** argv) {
         bb_watch_backend(stop.get());
         return 0;
     }
-    if (argc == 2) {
-        SERVICE_TABLE_ENTRYW table[] = {
-            {const_cast<wchar_t*>(L"BigBrother Firewall"), firewall_service}, {nullptr, nullptr}
-        };
-        return StartServiceCtrlDispatcherW(table) ? 0 : 1;
+    if (argc == 4 && std::string_view(argv[1]) == "--worker") {
+        HANDLE ready = (HANDLE)strtoull(argv[2], nullptr, 10);
+        stop_event = (HANDLE)strtoull(argv[3], nullptr, 10);
+        if (std::filesystem::path(argv[0]).filename() == "BigBrother Web Proxy Worker.exe") {
+            assert(SetEvent(ready));
+            return WaitForSingleObject(stop_event, INFINITE) == WAIT_OBJECT_0 ? 0 : 1;
+        }
+        client::Handle listener(CreateThread(nullptr, 0, serve_firewall, nullptr, 0, nullptr));
+        assert(listener && SetEvent(ready));
+        WaitForSingleObject(stop_event, INFINITE);
+        CancelSynchronousIo(listener.get());
+        return 0;
     }
     wchar_t executable[MAX_PATH]{};
     assert(GetModuleFileNameW(nullptr, executable, MAX_PATH));
     auto directory = std::filesystem::path(executable).parent_path();
     std::wstring backend_command = L"\"" + (directory / "BigBrother Client Daemon.exe").wstring() + L"\"";
-    std::wstring firewall_command = L"\"" + std::wstring(executable) + L"\" --firewall-service";
+    std::wstring firewall_command = L"\"" + (directory / "BigBrother Firewall.exe").wstring() + L"\"";
+    std::wstring proxy_command = L"\"" + (directory / "BigBrother Web Proxy.exe").wstring() + L"\"";
     client::ServiceHandle manager(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_ALL_ACCESS));
     assert(manager);
     client::ServiceHandle backend(CreateServiceW(manager.get(), L"BigBrother Client", L"Backend lifecycle test",
@@ -146,11 +146,33 @@ int main(int argc, char** argv) {
         SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL,
         firewall_command.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr));
     assert(firewall);
+    client::ServiceHandle proxy(CreateServiceW(manager.get(), L"BigBrother Web Proxy", L"Proxy lifecycle test",
+        SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL,
+        proxy_command.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr));
+    assert(proxy && StartServiceW(proxy.get(), 0, nullptr));
+    wait_state(proxy.get(), SERVICE_RUNNING);
+    auto proxy_worker = restart_failed_worker(L"BigBrother Web Proxy");
     assert(StartServiceW(backend.get(), 0, nullptr));
     wait_state(backend.get(), SERVICE_RUNNING);
     wait_state(firewall.get(), SERVICE_RUNNING);
+    assert(request("GET_FIREWALL_REQUESTED\n\n") == "OK\n1\n1\n\n");
+    assert(bb_network_worker(L"BigBrother Firewall") != proxy_worker);
+    restart_failed_worker(L"BigBrother Firewall");
     assert(request("STOP_FIREWALL\n\n") == "OK\n\n");
-    wait_state(firewall.get(), SERVICE_STOPPED);
+    assert(!bb_network_worker(L"BigBrother Firewall"));
+    assert(request("GET_FIREWALL_REQUESTED\n\n") == "OK\n1\n0\n\n");
+    auto owner = bb_service_pid(L"BigBrother Firewall");
+    client::Handle lost(OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, owner));
+    assert(lost && TerminateProcess(lost.get(), 1));
+    assert(WaitForSingleObject(lost.get(), 5000) == WAIT_OBJECT_0);
+    auto recovery = GetTickCount64() + 15000;
+    while (GetTickCount64() < recovery) {
+        auto replacement = bb_service_pid(L"BigBrother Firewall");
+        if (replacement && replacement != owner) break;
+        Sleep(100);
+    }
+    assert(bb_service_pid(L"BigBrother Firewall") && bb_service_pid(L"BigBrother Firewall") != owner);
+    assert(!bb_network_worker(L"BigBrother Firewall"));
     assert(request("PING\n\n") == "OK\n\n");
     assert(request("SET_FILTRATION\n1\n1\n\n") == "OK\n\n");
     assert(request("GET_PROCESS_BLACKLIST\n\n").starts_with("ERROR\n"));
@@ -165,13 +187,13 @@ int main(int argc, char** argv) {
 
     assert(request("SET_PROCESS_BLACKLIST_ENABLED\n1\n0\n\n") == "OK\n\n");
     assert(request("GET_STATUS\n\n").ends_with("1\n0\n7\nunknown\n\n"));
-    assert(state(firewall.get()) == SERVICE_STOPPED);
+    assert(state(firewall.get()) == SERVICE_RUNNING && !bb_network_worker(L"BigBrother Firewall"));
     assert(request("START_FIREWALL\n\n") == "OK\n\n");
     wait_state(firewall.get(), SERVICE_RUNNING);
     assert(request("STOP_FIREWALL\n\n") == "OK\n\n");
-    wait_state(firewall.get(), SERVICE_STOPPED);
+    assert(!bb_network_worker(L"BigBrother Firewall"));
     Sleep(1000);
-    assert(state(firewall.get()) == SERVICE_STOPPED);
+    assert(state(firewall.get()) == SERVICE_RUNNING && !bb_network_worker(L"BigBrother Firewall"));
     assert(request("RESTART_FIREWALL\n\n") == "OK\n\n");
     wait_state(firewall.get(), SERVICE_RUNNING);
     assert(request("GET_APPROVED_UPDATE\n\n").starts_with("ERROR\n"));
@@ -217,14 +239,18 @@ int main(int argc, char** argv) {
     DWORD runner_exit;
     assert(WaitForSingleObject(runner.get(), 5000) == WAIT_OBJECT_0 &&
            GetExitCodeProcess(runner.get(), &runner_exit) && runner_exit == 0);
-    assert(StartServiceW(backend.get(), 0, nullptr));
+    const wchar_t* paused[] = {L"--firewall-stopped"};
+    assert(StartServiceW(backend.get(), 1, paused));
     wait_state(backend.get(), SERVICE_RUNNING);
+    wait_state(firewall.get(), SERVICE_RUNNING);
+    assert(request("GET_FIREWALL_REQUESTED\n\n") == "OK\n1\n0\n\n");
+    assert(!bb_network_worker(L"BigBrother Firewall"));
     assert(request("GET_STATUS\n\n").ends_with("1\n0\n7\nunknown\n\n"));
     assert(request("SET_PROCESS_BLACKLIST_ENABLED\n1\n1\n\n") == "OK\n\n");
     assert(request("GET_STATUS\n\n").ends_with("1\n1\n7\nunknown\n\n"));
     wait_state(firewall.get(), SERVICE_RUNNING);
     assert(request("STOP_FIREWALL\n\n") == "OK\n\n");
-    wait_state(firewall.get(), SERVICE_STOPPED);
+    assert(!bb_network_worker(L"BigBrother Firewall"));
     SERVICE_STATUS_PROCESS before_restart{};
     DWORD restart_bytes;
     assert(QueryServiceStatusEx(backend.get(), SC_STATUS_PROCESS_INFO, reinterpret_cast<BYTE*>(&before_restart), sizeof(before_restart), &restart_bytes));
@@ -242,7 +268,12 @@ int main(int argc, char** argv) {
     assert(WaitForSingleObject(process.get(), 10000) == WAIT_OBJECT_0);
     wait_state(firewall.get(), SERVICE_STOPPED);
     wait_state(backend.get(), SERVICE_STOPPED);
+    assert(bb_network_worker(L"BigBrother Web Proxy") == proxy_worker);
+    client::Handle remaining(OpenProcess(SYNCHRONIZE, FALSE, proxy_worker));
+    stop_service(proxy.get());
+    assert(remaining && WaitForSingleObject(remaining.get(), 5000) == WAIT_OBJECT_0);
+    assert(DeleteService(proxy.get()));
     assert(DeleteService(firewall.get()));
     assert(DeleteService(backend.get()));
-    puts("PASS: real backend lifecycle, worker approval/lifetime, restart, shutdown with unfinished requests/unread replies and crash cascade");
+    puts("PASS: independent controller lifetimes, worker recovery, paused startup, update approval and crash cascade");
 }

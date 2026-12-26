@@ -41,7 +41,8 @@ internal static class UpdatePayloadTests
     {
         Directory.CreateDirectory(root);
         var modern = Path.Combine(root, "modern");
-        var names = UpdatePayload.LegacyFiles.Concat([Helper, "themes.json", "locales/ru/report.json"]).ToArray();
+        var names = UpdatePayload.LegacyFiles.Concat([Helper, "themes.json", "locales/ru/report.json",
+            "BigBrother Web Proxy.exe", UpdateServiceState.FirewallWorker, UpdateServiceState.ProxyWorker]).ToArray();
         var manifest = Path.Combine(modern, UpdatePayload.InventoryName);
         MakePayload(modern, names);
 
@@ -129,8 +130,10 @@ internal static class UpdatePayloadTests
         var backup = Path.Combine(root, "backup");
         var snapshot = UpdateSnapshot.Capture(initial, backup, (_, _) => "");
         var upgrade = UpdatePayload.Read(modern, Version);
+        UpdateServiceState.RequireWorkers(upgrade.NamesInPackage);
         upgrade.RecordAddedPaths(snapshot);
         upgrade.Install(initial, snapshot);
+        UpdateServiceState.RequireWorkers(UpdatePayload.InstalledFiles(initial).Keys);
         Assert(File.Exists(Path.Combine(initial, Helper)), "New component missing after direct upgrade.");
         Assert(File.ReadAllText(data) == "credentials", "User configuration changed.");
         Write(initial, "locales/new-user-data", "new user data");
@@ -143,6 +146,10 @@ internal static class UpdatePayloadTests
         Assert(!File.Exists(Path.Combine(initial, Helper)) && !Directory.Exists(Path.Combine(initial, "apps")),
             "Rollback left a new component installed.");
         Assert(File.Exists(Path.Combine(initial, Monitor)), "Rollback lost an original component.");
+        Assert(!File.Exists(Path.Combine(initial, UpdateServiceState.FirewallWorker)) &&
+            !File.Exists(Path.Combine(initial, UpdateServiceState.ProxyWorker)) &&
+            !UpdatePayload.InstalledFiles(initial).ContainsKey(UpdateServiceState.FirewallWorker),
+            "Rollback did not restore the prior service layout.");
 
         var reduced = Path.Combine(root, "reduced");
         MakePayload(reduced, names.Where(name => name != Monitor).Reverse().ToArray());

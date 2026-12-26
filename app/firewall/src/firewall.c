@@ -28,12 +28,8 @@
 #include "../include/ipc.h"
 #include "log/log.h"
 #include "version.h"
-#include "backend_lifetime.h"
 
-SERVICE_STATUS g_ServiceStatus = {0};
-SERVICE_STATUS_HANDLE g_StatusHandle = NULL;
 HANDLE g_ServiceStopEvent = NULL;
-static SRWLOCK service_status_lock = SRWLOCK_INIT;
 static HANDLE resolve_policy_event;
 
 Whitelist g_Whitelist = {0};
@@ -878,145 +874,63 @@ DWORD WINAPI FirewallServiceThread(LPVOID lpParam) {
     return STATUS_OK;
 }
 
-/**
- * @brief Service control handler for Windows Service.
- *
- * Handles service control messages (primarily stop request).
- *
- * @param[in] CtrlCode Control code from service manager.
- */
-void WINAPI ServiceControlHandler(DWORD CtrlCode) {
-    if (CtrlCode != SERVICE_CONTROL_STOP) return;
-    AcquireSRWLockExclusive(&service_status_lock);
-    if (g_ServiceStatus.dwCurrentState == SERVICE_RUNNING) {
-        g_ServiceStatus.dwControlsAccepted = 0;
-        g_ServiceStatus.dwCurrentState = SERVICE_STOP_PENDING;
-        g_ServiceStatus.dwWaitHint = 5000;
-        SetServiceStatus(g_StatusHandle, &g_ServiceStatus);
-        SetEvent(g_ServiceStopEvent);
-    }
-    ReleaseSRWLockExclusive(&service_status_lock);
-}
-
-#define SERVICE_NAME "BigBrother Firewall"
-#define UpdateServiceStatus() SetServiceStatus(g_StatusHandle, &g_ServiceStatus)
-
-/**
- * @brief Starts service.
- *
- * Initializes the Windows service, loads whitelist, and starts
- * the firewall service thread.
- *
- * @param[in] argc Argument count.
- * @param[in] argv Argument vector.
- */
-void WINAPI ServiceMain(DWORD argc, LPTSTR *argv) {
-    DLOGF("[ServiceMain] Starting");
-    g_StatusHandle = RegisterServiceCtrlHandler(SERVICE_NAME, ServiceControlHandler);
-    if (!g_StatusHandle) {
-        DLOGF("[ServiceMain] RegisterServiceCtrlHandler failed");
-        return;
-    }
-
-    DLOGF("[ServiceMain] Handler registered");
-    g_ServiceStatus.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
-    g_ServiceStatus.dwCurrentState = SERVICE_START_PENDING;
-    g_ServiceStatus.dwControlsAccepted = 0;
-    g_ServiceStatus.dwWin32ExitCode = NO_ERROR;
-    g_ServiceStatus.dwServiceSpecificExitCode = 0;
-    g_ServiceStatus.dwCheckPoint = 1;
-    g_ServiceStatus.dwWaitHint = 5000;
-    UpdateServiceStatus();
-
-    DWORD error = ERROR_SERVICE_SPECIFIC_ERROR;
-    HANDLE monitor = NULL;
+/** @brief Run the packet and IPC workers with inherited controller events. */
+static DWORD run_firewall(HANDLE started, HANDLE stop) {
+    DWORD error = STATUS_INITIALIZATION_FAILED;
     HANDLE packet = NULL;
     HANDLE ready = CreateEvent(NULL, TRUE, FALSE, NULL);
-    g_ServiceStopEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
+    g_ServiceStopEvent = stop;
     resolve_policy_event = CreateEvent(NULL, TRUE, TRUE, NULL);
-    if (!ready || !g_ServiceStopEvent || !resolve_policy_event) goto stopped;
+    if (!ready || !resolve_policy_event) goto stopped;
     if (load_initial_policy() != STATUS_OK) {
-        g_ServiceStatus.dwServiceSpecificExitCode = STATUS_FAILED_TO_READ_WHITELIST;
+        error = STATUS_FAILED_TO_READ_WHITELIST;
         goto stopped;
     }
-
-    monitor = CreateThread(NULL, 0, bb_watch_backend, g_ServiceStopEvent, 0, NULL);
-    if (!monitor || IpcStart(g_ServiceStopEvent) != 0) goto stopped;
+    if (IpcStart(stop) != 0) goto stopped;
     packet = CreateThread(NULL, 0, FirewallServiceThread, ready, 0, NULL);
     if (!packet) goto stopped;
-    HANDLE init[] = {g_ServiceStopEvent, packet, ready};
-    DWORD state = WaitForMultipleObjects(3, init, FALSE, INFINITE);
-    if (state != WAIT_OBJECT_0 + 2) goto stopped;
-
-    AcquireSRWLockExclusive(&service_status_lock);
-    g_ServiceStatus.dwControlsAccepted = SERVICE_ACCEPT_STOP;
-    g_ServiceStatus.dwCurrentState = SERVICE_RUNNING;
-    g_ServiceStatus.dwCheckPoint = 0;
-    g_ServiceStatus.dwWaitHint = 0;
-    UpdateServiceStatus();
-    ReleaseSRWLockExclusive(&service_status_lock);
+    HANDLE init[] = {stop, packet, ready};
+    if (WaitForMultipleObjects(3, init, FALSE, INFINITE) != WAIT_OBJECT_0 + 2 || !SetEvent(started))
+        goto stopped;
     HANDLE work[] = {packet, resolve_policy_event};
     while (WaitForMultipleObjects(2, work, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
         ResetEvent(resolve_policy_event);
         resolve_policy(false);
     }
-    WaitForSingleObject(packet, INFINITE);
     GetExitCodeThread(packet, &error);
-
 stopped:
-    if (g_ServiceStopEvent) SetEvent(g_ServiceStopEvent);
+    SetEvent(stop);
     DWORD ipc_error = IpcStop();
     if (ipc_error != ERROR_SUCCESS) error = ipc_error;
     if (packet) {
         WaitForSingleObject(packet, INFINITE);
         CloseHandle(packet);
     }
-    if (monitor) {
-        WaitForSingleObject(monitor, INFINITE);
-        CloseHandle(monitor);
-    }
     if (resolve_policy_event) CloseHandle(resolve_policy_event);
-    resolve_policy_event = NULL;
     if (ready) CloseHandle(ready);
-    AcquireSRWLockExclusive(&service_status_lock);
-    g_ServiceStatus.dwControlsAccepted = 0;
-    g_ServiceStatus.dwCurrentState = SERVICE_STOPPED;
-    g_ServiceStatus.dwWin32ExitCode = error;
-    if (error == ERROR_SERVICE_SPECIFIC_ERROR && !g_ServiceStatus.dwServiceSpecificExitCode)
-        g_ServiceStatus.dwServiceSpecificExitCode = STATUS_INITIALIZATION_FAILED;
-    if (g_ServiceStopEvent) CloseHandle(g_ServiceStopEvent);
-    g_ServiceStopEvent = NULL;
-    UpdateServiceStatus();
-    ReleaseSRWLockExclusive(&service_status_lock);
+    return error;
 }
 
-/**
- * @brief App entry point.
- *
- * @return Exit code.
- */
+/** @brief Accept only a supervised launch with two distinct inherited events. */
 int main(int argc, char** argv) {
     if (argc == 2 && strcmp(argv[1], "--version") == 0) {
-        printf("BigBrother Firewall %s\n", BB_VERSION);
+        printf("BigBrother Firewall Worker %s\n", BB_VERSION);
         return 0;
     }
+    if (argc != 4 || strcmp(argv[1], "--worker")) return ERROR_INVALID_PARAMETER;
+    HANDLE started = (HANDLE)(uintptr_t)strtoull(argv[2], NULL, 10);
+    HANDLE stop = (HANDLE)(uintptr_t)strtoull(argv[3], NULL, 10);
+    if (started == stop || !ResetEvent(started) || WaitForSingleObject(stop, 0) != WAIT_TIMEOUT)
+        return ERROR_INVALID_HANDLE;
     init_paths();
     log_init_async(LOG_BUFFER_SIZE);
     init_logging();
-    
     LOGF("[Firewall] Started, version %s", BB_VERSION);
-    
-    SERVICE_TABLE_ENTRY serviceTable[] = {
-        {SERVICE_NAME, ServiceMain},
-        {NULL, NULL}
-    };
-
-    StartServiceCtrlDispatcher(serviceTable);
+    DWORD result = run_firewall(started, stop);
     log_shutdown();
-
     WhitelistFree(&g_Whitelist);
     WhitelistFree(&g_Blacklist);
     IpAllowlistFree(&g_IpAllowlist);
     IpAllowlistFree(&g_IpBlocklist);
-    return 0;
+    return (int)result;
 }

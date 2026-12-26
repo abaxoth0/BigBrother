@@ -22,13 +22,16 @@ if "--lifecycle-only" in sys.argv:
     with tempfile.TemporaryDirectory(prefix="bb-lifecycle-") as temporary:
         runtime = Path(temporary)
         (runtime / "GUI").mkdir()
-        for name in ("BigBrother Client.exe", "BigBrother Client Daemon.exe", "GUI/BigBrother Client.exe"):
+        for name in ("BigBrother Firewall.exe", "BigBrother Firewall Worker.exe",
+                     "BigBrother Web Proxy.exe", "BigBrother Web Proxy Worker.exe",
+                     "BigBrother Client.exe", "BigBrother Client Daemon.exe", "GUI/BigBrother Client.exe"):
             shutil.copy2(fixture / name, runtime / name)
         subprocess.run(["wine", str(runtime / "BigBrother Client.exe")], cwd=runtime,
                        env=env, check=True, timeout=180)
     raise SystemExit(0)
 
 cases = [
+    ("build/controller-test/test.exe",),
     ("build/ipv6-setting-test/test.exe", "--write"),
     ("build/ipv6-setting-test/test.exe", "--read"),
     ("build/token-recovery-test/test.exe",),

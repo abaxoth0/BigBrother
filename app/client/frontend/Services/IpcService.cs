@@ -1118,6 +1118,10 @@ public class IpcService : IDisposable
         finally { _connectionLock.Release(); }
     }
 
+    internal async Task<bool> GetFirewallRequestedAsync() =>
+        await ReadFlagAsync("GET_FIREWALL_REQUESTED") ??
+        throw new IOException("Could not read the requested firewall worker state.");
+
     public async Task<bool> ControlFirewallAsync(string action)
     {
         var command = action switch {

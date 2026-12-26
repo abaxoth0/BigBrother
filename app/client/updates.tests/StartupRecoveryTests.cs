@@ -62,6 +62,26 @@ internal static class StartupRecoveryTests
             throw new Exception("Update worker ignored its unavailable backend.");
         }
         catch (IOException) { }
+        string[] components = ["BigBrother Client Daemon.exe", "BigBrother Firewall.exe", "BigBrother Web Proxy.exe",
+            "BigBrother Process Monitor.exe", UpdateServiceState.FirewallWorker, UpdateServiceState.ProxyWorker];
+        UpdateServiceState.RequireWorkers(components);
+        foreach (var missing in components)
+        {
+            try
+            {
+                UpdateServiceState.RequireWorkers(components.Where(name => name != missing));
+                throw new Exception("An incomplete controller migration was accepted.");
+            }
+            catch (IOException) { }
+        }
+        if (!UpdateServiceState.StartArguments(true, false).SequenceEqual(["--firewall-stopped"]) ||
+            UpdateServiceState.StartArguments(false, false).Length != 0 ||
+            UpdateServiceState.StartArguments(true, true).Length != 0)
+            throw new Exception("Incompatible service arguments during update or rollback.");
+        if (!UpdateServiceState.ControllerRunning(true, true, false) ||
+            UpdateServiceState.ControllerRunning(false, true, false) ||
+            UpdateServiceState.ControllerRunning(true, false, true))
+            throw new Exception("Controller recovery confused a paused worker with a stopped service.");
         foreach (var (backendWanted, firewallWanted) in new[] { (true, false), (true, true), (false, false) })
         {
             bool backend = false, firewall = false, startupCompleted = false;

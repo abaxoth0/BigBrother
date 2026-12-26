@@ -8,6 +8,19 @@ if (args is ["--verify-payload", var payload, var version])
     return;
 }
 
+foreach (var (error, expected) in new[] {
+    ("Update failed; the previous installation was restored.\nAccess denied.\r\nFile locked.",
+     "Update failed; the previous installation was restored. Access denied. File locked."),
+    ("Update failed: access denied.\rRecovery remains pending: file locked.\nBackup: C:\\backup",
+     "Update failed: access denied. Recovery remains pending: file locked. Backup: C:\\backup")
+})
+{
+    using var output = new StringWriter();
+    EngineOutput.WriteFailure(output, new IOException(error));
+    using var lines = new StringReader(output.ToString());
+    Assert(lines.ReadLine() == expected && lines.ReadLine() == null, "The v1 launcher lost update failure details.");
+}
+
 await ReleaseChecksumsTests.Run();
 await UpdateApprovalTests.Run();
 await ManualUpdateTests.RunAsync();

@@ -13,7 +13,23 @@ import (
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"golang.org/x/crypto/ocsp"
 )
+
+func checkStaple(t *testing.T, issuer, leaf *x509.Certificate, staple []byte) {
+	t.Helper()
+	status, err := ocsp.ParseResponseForCert(staple, leaf, issuer)
+	if err != nil {
+		t.Fatalf("invalid OCSP staple for %s: %v", leaf.SerialNumber, err)
+	}
+	now := time.Now()
+	if status.Status != ocsp.Good || status.ThisUpdate.After(now) || !now.Before(status.NextUpdate) ||
+		status.ThisUpdate.Before(leaf.NotBefore) || status.NextUpdate.After(leaf.NotAfter) {
+		t.Fatalf("invalid status %d or validity interval %s to %s", status.Status, status.ThisUpdate, status.NextUpdate)
+	}
+}
 
 func TestManagedHTTPS(t *testing.T) {
 	// Bind the origin to a local interface address because the production
@@ -76,6 +92,7 @@ func TestManagedHTTPS(t *testing.T) {
 			return "", 0, err
 		}
 		defer resp.Body.Close()
+		checkStaple(t, localCA.cert, resp.TLS.PeerCertificates[0], resp.TLS.OCSPResponse)
 		data, err := io.ReadAll(resp.Body)
 		return string(data), resp.StatusCode, err
 	}
@@ -106,6 +123,17 @@ func TestAuthorityPersistence(t *testing.T) {
 	reloaded, err := decodeAuthority(data)
 	if err != nil || !reloaded.cert.Equal(ca.cert) {
 		t.Fatal("could not reopen machine identity", err)
+	}
+	for _, host := range []string{"allowed.test", "192.0.2.1"} {
+		pair, err := reloaded.leaf(host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf, err := x509.ParseCertificate(pair.Certificate[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkStaple(t, ca.cert, leaf, pair.OCSPStaple)
 	}
 	if _, err := decodeAuthority([]byte("invalid")); err == nil {
 		t.Fatal("invalid CA was accepted")

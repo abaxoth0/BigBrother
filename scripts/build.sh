@@ -30,6 +30,7 @@ OUTPUT_DIR="$(realpath -e "$OUTPUT_DIR")"
 echo "Building firewall daemon..."
 make -C "$REPO_ROOT/app/firewall" -j"$BUILD_JOBS" "$BUILD_MODE"
 cp "$REPO_ROOT/app/firewall/build/BigBrother Firewall.exe" "$OUTPUT_DIR/"
+cp "$REPO_ROOT/app/firewall/build/BigBrother Firewall Worker.exe" "$OUTPUT_DIR/"
 
 echo "Building notification helper..."
 make -C "$REPO_ROOT/app/notifications" -j"$BUILD_JOBS" "$BUILD_MODE"
@@ -41,6 +42,7 @@ cp "$REPO_ROOT/app/process-monitor/build/BigBrother Process Monitor.exe" "$OUTPU
 
 make -C "$REPO_ROOT/app/client/web-proxy" "$BUILD_MODE"
 cp "$REPO_ROOT/app/client/web-proxy/build/BigBrother Web Proxy.exe" "$OUTPUT_DIR/"
+cp "$REPO_ROOT/app/client/web-proxy/build/BigBrother Web Proxy Worker.exe" "$OUTPUT_DIR/"
 
 echo "Building client backend..."
 make -C "$REPO_ROOT/app/client/backend" -j"$BUILD_JOBS" "$BUILD_MODE"

@@ -1,46 +1,79 @@
 # Client backend
 
-BigBrother Client is the Windows service for BigBrother Client Daemon.exe and
-the hub for client applications. It owns the server session, settings, policy delivery,
-notifications, firewall controls, log access and update preparation.
+The Control Center (`BigBrother Client Daemon.exe`) owns the server session,
+settings, policy delivery, notifications, local controls, log access and update preparation.
+Windows Service Control Manager (SCM) starts each controller in its own process.
+
+| Role | Windows service | Supervised programs |
+| --- | --- | --- |
+| Control Center | `BigBrother Client` | Notification helper and update preparation |
+| Enforcement | `BigBrother Firewall` | `BigBrother Firewall Worker.exe` and per-session `BigBrother Process Monitor.exe` |
+| Infrastructure | `BigBrother Web Proxy` | `BigBrother Web Proxy Worker.exe` when managed HTTPS is configured |
 
 ~~~mermaid
 flowchart LR
-    GUI[Client frontend] <--> Hub[Client backend service]
-    CLI[Client command line] <--> Hub
+    GUI[Frontend and CLI] <--> Hub[Control Center]
     Hub <--> Server[Server backend]
-    Hub --> Firewall[Firewall service]
-    Hub --> Monitor[Process monitor per interactive session]
+    Hub -->|desired state| Enforcement
+    Enforcement --> Firewall[Packet worker]
+    Enforcement --> Monitor[Process monitors]
+    Hub <-->|policy and status| Firewall
+    Setup[Client Setup] -->|managed HTTPS| Infrastructure
+    Infrastructure --> Proxy[Web proxy worker]
+    Proxy -->|destination check| Firewall
     Hub --> Notifications[Notification helper]
     Hub --> Updates[Update preparation worker]
-    Hub --> Logs[Client and firewall logs]
 ~~~
+
+Service names and image paths stay stable across upgrades. The common service loop
+lives in `app/client/controllers`. Infrastructure follows the existing managed HTTPS
+installation settings and stays independent of backend restarts. DNS learning and
+direct web inspection remain part of the packet worker. This layout adds no separate
+DNS server, device controls or monitoring services.
+
+## Startup and recovery
 
 The frontend opens without starting or requiring the backend service. It shows
 the disconnected state while the backend is stopped or unavailable and reconnects
 when the backend becomes available. The main control panel has separate
 Start/Stop/Restart controls for **Клиентская служба** (`BigBrother Client`) and
 **Firewall**. Backend controls use Windows Service Control Manager and remain
-available without IPC; firewall controls send requests through the running
+available without IPC. Firewall controls send requests through the running
 backend. Operations disable conflicting controls until completion and status
 refresh, with errors shown in the log. Command-line operations require a running
-backend and use its pipe. Every time the backend service starts, it starts the
-firewall and synchronizes its policy, including while offline. A manual firewall
-stop lasts until the next firewall Start/Restart request or backend service start.
+backend and use its pipe. An ordinary backend start synchronizes firewall policy
+even while offline. A manual stop lasts until a firewall Start/Restart request or
+the next ordinary backend start. Signed updates preserve the manual stop.
 
-Client Setup defaults both services to Automatic at Windows boot and lets the
-user select Manual independently for each. A separate checkbox, selected by
-default, starts the backend when installation finishes. The firewall watches
-the backend service state and holds a handle to that backend process. It exits on
-backend stop or crash, even if the backend has already restarted. There is no SCM
-dependency, so Windows can deliver a backend Stop request while the firewall is
-running. The update preparation worker follows the same lifetime rule; the normal
-frontend stays open and displays the disconnected state. Backend shutdown
-explicitly stops the firewall and cancels and joins IPC handlers. Notification
-processes belong to backend-owned jobs, and notification children watch their
-parent. Restarting the backend starts a firewall instance bound to the new backend process.
+Client Setup defaults the backend and Enforcement to Automatic and permits Manual
+startup for either. Each normal backend start requests the packet worker. Using
+**Firewall → Stop** leaves Enforcement and the process monitors running. Use
+the client controls for a lasting stop within the current backend session. The
+Control Center checks for a lost Enforcement service every five seconds and
+restarts it with the current preferences. Enforcement watches that specific
+backend process and releases its workers on shutdown or a crash. The frontend
+can stay open. Notification and update preparation processes follow the backend.
 
-The firewall initializes its local pipe and WinDivert driver before reporting Running. A failed reload of `whitelist.txt` preserves the previously loaded rules and DNS caches. Restore file access and retry Reload. Saving an intentionally empty file and reloading clears the rules.
+The Control Center creates a restricted, versioned shared memory mapping scoped
+to its process ID before reporting Running. It writes the desired packet worker
+state and effective process policy. Enforcement acknowledges packet readiness
+and the applied policy revision separately. Session reconciliation runs on its
+own thread so a slow packet worker cannot delay an application policy change.
+
+Each controller starts its network worker in a single-process Windows job.
+Closing the job terminates the child if the controller dies. Each launch gets
+private readiness and stop events. A failed worker is retried with exponential
+backoff from 500 ms to 30 seconds. Initial proxy startup fails if the listener
+cannot start. Check the Windows Application log for controller warnings.
+
+SCM Running describes the controller. Check the firewall through client status,
+which pings the packet worker. It signals readiness after initializing its local
+pipe and WinDivert driver. On a worker replacement the backend restores the
+latest authenticated session rules and schedules another server check. A missing worker cannot filter traffic.
+
+## Packet policy
+
+A failed reload of `whitelist.txt` preserves the previously loaded rules and DNS caches. Restore file access and retry Reload. Saving an intentionally empty file and reloading clears the rules.
 
 The firewall applies IPv4 destination policy to the LAN and internet. Bootstrap traffic includes DHCP broadcasts and renewals to the adapter's DHCP server, DNS on the adapter's configured resolvers, and BigBrother discovery on the local link. Applications that use TCP socket pairs for internal communication can connect over `127.0.0.1` or, when IPv6 whitelist mode is enabled, `::1` when Windows identifies the same owner at both ends. The backend can connect to its configured management endpoint. SCM identity and the Windows TCP endpoint table authenticate the management flow. Add a numeric IPv4 address and destination port for each additional LAN service, including SMB update shares.
 
@@ -48,16 +81,18 @@ Activation imports exact domain rules from the Windows DNS cache. If a name has 
 
 For HTTPS clients that check certificate revocation online, add the hostname and port of the certificate issuer’s CRL or OCSP endpoint to the direct-mode policy.
 
-When the managed web proxy is enabled and filtration is active, domain rules apply to the hostname and IPv4 endpoint supplied by the proxy for each request. The firewall checks the service process behind each upstream TCP flow. Ordinary applications reach the proxy at `127.0.0.1:28194`. Direct network exceptions require a numeric IPv4 rule with an explicit destination port. Direct connections to ports 80 and 443 and outbound IPv6 are blocked in this mode. The verified proxy service may only use the firewall pipe's read-only `CHECK_WEB_DESTINATION` request.
+When the managed web proxy is enabled and filtration is active, domain rules apply to the hostname and IPv4 endpoint supplied by the proxy for each request. The firewall checks the proxy worker that owns each upstream TCP flow. Ordinary applications reach the proxy at `127.0.0.1:28194`. Direct network exceptions require a numeric IPv4 rule with an explicit destination port. Direct connections to ports 80 and 443 and outbound IPv6 are blocked in this mode. The verified proxy worker may only use the firewall pipe's read-only `CHECK_WEB_DESTINATION` request.
 
-Starting or restarting the firewall invalidates its cached policy state. When
-offline with fallback disabled, the backend reapplies the empty whitelist before
+The backend keeps the current session's rules in memory even if a packet
+worker is stopped. Start and Restart wait for the worker to accept those rules,
+including an intentionally empty list. The backend drops that copy on disconnect.
+When offline with fallback disabled, it reapplies the empty whitelist before
 refreshing filtration. Shutdown cancels unfinished pipe requests and unread
 responses before joining their handlers.
 
 The separately staged updater runs independently so it can stop and replace the
 backend itself. It restores the previous backend running state after installation
-or rollback. Starting the updated backend also starts its firewall.
+or rollback. A one-time service argument preserves an intentionally stopped packet worker.
 Normal frontend startup checks for an interrupted update before opening the main
 window, so recovery also works when the backend cannot start.
 
@@ -77,13 +112,13 @@ switches are enabled and the connected server supplies matching rules.
 An empty list disables enforcement. Ending the subscription or stopping the
 backend releases its monitors. Reconnection starts with a fresh policy.
 
-When both switches are on, the backend publishes the rules to a subscription-scoped
-shared memory channel. Each running monitor opens a read-only view, validates the UTF-8
+When both switches are on, Enforcement forwards the effective rules through a
+read-only channel for interactive users. Each running monitor opens a read-only view, validates the UTF-8
 rules and switches to the new blacklist before its next scan. Invalid updates
 leave the monitor's last valid rules in use. A nonempty update reaches existing
 instances without restarting them.
 
-The installed LocalSystem service launches `BigBrother Process Monitor.exe`
+Enforcement runs as LocalSystem and launches `BigBrother Process Monitor.exe`
 with the interactive user's non-elevated token and a separate Windows job for
 each active console or RDP session. The monitor scans once a second and checks
 the opened process's executable name, user, session, elevation and critical
@@ -113,7 +148,9 @@ Server/session and configuration operations remain behind the backend pipe.
 A future client application needs its adapter and command handler added as a
 module in Hub. Its frontend should know only backend commands. There is no
 generic application registration or plugin protocol. The firewall pipe accepts
-only the current backend service process. The backend pipe retains its
+the current backend and a restricted destination check from the managed proxy worker.
+Peers identify network workers by the running SCM controller and membership in
+its private job. The backend pipe retains its
 privileged DACL and GUI/command-line executable checks.
 
 The existing status, whitelist, reload, set, register, connect, disconnect,
@@ -131,6 +168,9 @@ The MinGW x64 build uses the default `mbedtls_config.h` and every `library/*.c` 
 Rebuild both client configurations, run `certificate-test-build`, then run the certificate-state executable and `tests/certificate_probe_test.py` against local TLS fixtures. Exercise old and new peers before publication. Qualify the 4.1 LTS migration before 3.6 support ends on 28 March 2027. [Upstream support window](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8)
 
 ## Verification
+
+See the [Windows 10 controller and updater test results](qualification/client-controllers.md)
+for the installed-service checks and remaining compatibility limits.
 
 ~~~sh
 make -C app/process-monitor debug test-build
@@ -151,11 +191,11 @@ Under Wine, use `enforcement-test.exe --updates-only` to run the live-update
 fixture with both test processes exempt. Full enforcement uses a Windows
 critical-process query unavailable in Wine.
 
-The lifecycle fixture creates services named BigBrother Client and BigBrother
-Firewall. Run it only in an isolated Wine prefix with neither service already
-installed. The default prefix is /tmp/bigbrother-client-tests-wine; WINEPREFIX
-overrides it. It runs the real backend with a simulated firewall service,
-verifies automatic firewall startup, exercises explicit controls and backend restart,
+The lifecycle fixture creates all three client services. Run it only in an
+isolated Wine prefix without an installed client. The default prefix is /tmp/bigbrother-client-tests-wine; WINEPREFIX
+overrides it. It runs the real backend and both controllers with simulated network
+workers, checks independent proxy lifetime and crash recovery, exercises normal
+and paused startup, explicit controls and backend restart,
 then checks normal-stop and process-termination cascades. Packet and TLS tests
 remain separate. Actual WinDivert driver operation requires Windows.
 

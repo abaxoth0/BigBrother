@@ -13,6 +13,7 @@
 #include "log/log.h"
 #include "version.h"
 #include "firewall.h"
+#include "process_monitors.h"
 #include "resource.h"
 #include "runtime.h"
 #include "backend_client.h"
@@ -49,10 +50,11 @@ void WINAPI ServiceControlHandler(DWORD control) {
 /**
  * @brief Own the single-instance guard, logger, stop event and IPC lifetime around DaemonRun().
  * @param server_ip Optional address override persisted before entering the connection loop.
+ * @param paused Start Enforcement with the packet worker stopped for update recovery.
  * @return Daemon result or a Windows error code if startup fails.
  * On normal exit, stops the firewall and joins IPC workers before closing shared resources.
  */
-static int run_backend(const char* server_ip) {
+static int run_backend(const char* server_ip, bool paused = false) {
     client::Handle instance(CreateMutexW(nullptr, FALSE, L"Global\\BigBrother.Client.Instance"));
     if (!instance || GetLastError() == ERROR_ALREADY_EXISTS) return ERROR_SERVICE_ALREADY_RUNNING;
 
@@ -62,6 +64,11 @@ static int run_backend(const char* server_ip) {
     g_ServiceStopEvent = stop.get();
     LoadFallbackWhitelistPreference();
     backend_startup_complete = !g_StatusHandle;
+    if (g_StatusHandle) {
+        auto& channel = client::enforcement_channel();
+        if (!channel.open(GetCurrentProcessId(), true)) return ERROR_OPEN_FAILED;
+        if (paused) InterlockedExchange(&channel.get()->firewall, 0);
+    }
     if (StartClientServer() != 0) return ERROR_OPEN_FAILED;
 
     if (g_StatusHandle) {
@@ -69,8 +76,9 @@ static int run_backend(const char* server_ip) {
         g_ServiceStatus.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN;
         SetServiceStatus(g_StatusHandle, &g_ServiceStatus);
 
-        // A firewall left over from a crash still watches the previous backend process.
-        if (!client::firewall().control(client::FirewallAction::restart)) {
+        if (paused) {
+            client::reconcile_enforcement();
+        } else if (!client::firewall().control(client::FirewallAction::start)) {
             LOGE("[Daemon] Could not start the firewall during client service startup");
         }
         backend_startup_complete = true;
@@ -99,7 +107,7 @@ void WINAPI ServiceMain(DWORD argc, LPTSTR* argv) {
     const char* server_ip = "";
     for (DWORD i = 1; i + 1 < argc; ++i)
         if (strcmp(argv[i], "-d") == 0) { server_ip = argv[i + 1]; break; }
-    g_ServiceStatus.dwWin32ExitCode = run_backend(server_ip);
+    g_ServiceStatus.dwWin32ExitCode = run_backend(server_ip, argc == 2 && !strcmp(argv[1], "--firewall-stopped"));
     g_ServiceStatus.dwCurrentState = SERVICE_STOPPED;
     g_ServiceStatus.dwControlsAccepted = 0;
     SetServiceStatus(g_StatusHandle, &g_ServiceStatus);

@@ -5,7 +5,9 @@
 
 #include "firewall.h"
 #include "resource.h"
-#include "service_identity.h"
+#include "worker_identity.h"
+#include "log/log.h"
+#include "process_monitors.h"
 #include "ipc_daemon.h"
 #include "ipc_client.h"
 #include <cstring>
@@ -34,40 +36,49 @@ bool wait_for_service(SC_HANDLE service, DWORD state) {
     return false;
 }
 
+/** @brief Restore the controller without changing worker preferences. */
+bool start_controller() {
+    ServiceHandle manager(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT));
+    if (!manager) {
+        return false;
+    }
+    ServiceHandle service(
+        OpenServiceW(manager.get(), L"BigBrother Firewall", SERVICE_START | SERVICE_QUERY_STATUS));
+    if (!service) {
+        return false;
+    }
+
+    SERVICE_STATUS status{};
+    if (!QueryServiceStatus(service.get(), &status)) {
+        return false;
+    }
+    if (status.dwCurrentState == SERVICE_STOP_PENDING && !wait_for_service(service.get(), SERVICE_STOPPED)) {
+        return false;
+    }
+
+    if (!StartServiceW(service.get(), 0, nullptr) && GetLastError() != ERROR_SERVICE_ALREADY_RUNNING) {
+        return false;
+    }
+    return wait_for_service(service.get(), SERVICE_RUNNING);
+}
+
 /** @brief SCM implementation that also waits for the firewall IPC endpoint to answer. */
 class WindowsFirewallService final : public FirewallService {
 public:
     /** @brief Start the service, wait up to 30 seconds for RUNNING and 10 seconds for IPC readiness. */
     bool start() override {
-        ServiceHandle manager(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT));
-        if (!manager) {
+        auto* state = enforcement_channel().get();
+        if (!state) {
             return false;
         }
-        ServiceHandle service(
-            OpenServiceW(manager.get(), L"BigBrother Firewall", SERVICE_START | SERVICE_QUERY_STATUS));
-        if (!service) {
-            return false;
-        }
-
-        SERVICE_STATUS status{};
-        if (!QueryServiceStatus(service.get(), &status)) {
-            return false;
-        }
-        if (status.dwCurrentState == SERVICE_STOP_PENDING &&
-            !wait_for_service(service.get(), SERVICE_STOPPED)) {
-            return false;
-        }
-
-        if (!StartServiceW(service.get(), 0, nullptr) && GetLastError() != ERROR_SERVICE_ALREADY_RUNNING) {
-            return false;
-        }
-        if (!wait_for_service(service.get(), SERVICE_RUNNING)) {
+        InterlockedExchange(&state->firewall, 1);
+        if (!start_controller()) {
             return false;
         }
 
         const auto deadline = GetTickCount64() + 10000;
         do {
-            if (PingDaemon() == 0) {
+            if (InterlockedCompareExchange(&state->applied, 0, 0) && PingDaemon() == 0) {
                 return true;
             }
             Sleep(100);
@@ -75,8 +86,33 @@ public:
         return false;
     }
 
-    /** @brief Stop and wait up to 30 seconds; an absent or already stopped service counts as success. */
+    /** @brief Pause packet filtering independently of the session workers. */
     bool stop() override {
+        auto* state = enforcement_channel().get();
+        if (!state) {
+            return false;
+        }
+        InterlockedExchange(&state->firewall, 0);
+        if (g_ServiceStopEvent != INVALID_HANDLE_VALUE &&
+            WaitForSingleObject(g_ServiceStopEvent, 0) == WAIT_OBJECT_0) {
+            return shutdown();
+        }
+        const auto deadline = GetTickCount64() + 15000;
+        while (InterlockedCompareExchange(&state->applied, 0, 0) ||
+               bb_network_worker(L"BigBrother Firewall")) {
+            if (!bb_service_pid(L"BigBrother Firewall")) {
+                return true;
+            }
+            if (GetTickCount64() >= deadline) {
+                return false;
+            }
+            Sleep(25);
+        }
+        return true;
+    }
+
+    /** @brief Drain the entire subsystem only when the Control Center exits. */
+    bool shutdown() {
         ServiceHandle manager(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT));
         if (!manager) {
             return false;
@@ -153,6 +189,16 @@ bool transfer(HANDLE pipe, bool writing, void* buffer, DWORD length, DWORD& tran
 
 }
 
+void reconcile_enforcement() {
+    if (!enforcement_channel().get() || bb_service_pid(L"BigBrother Firewall") ||
+        WaitForSingleObject(g_ServiceStopEvent, 0) != WAIT_TIMEOUT) {
+        return;
+    }
+    if (!start_controller()) {
+        LOGE("[Control Center] Enforcement unavailable (%lu)", GetLastError());
+    }
+}
+
 FirewallModule& firewall() {
     static WindowsFirewallService service;
     static FirewallModule module(service);
@@ -171,14 +217,20 @@ bool FirewallModule::control(FirewallAction action) {
     if (action != FirewallAction::stop && !service_.start()) {
         return false;
     }
-    if (action != FirewallAction::stop) {
-        ResetFirewallSync();
-    }
+    bool ready = action == FirewallAction::stop || ResetFirewallSync();
     NotifyStateChanged();
-    return true;
+    return ready;
 }
 
 std::optional<Reply> FirewallModule::dispatch(std::string_view command, Arguments args, HANDLE) {
+
+    if (command == "GET_FIREWALL_REQUESTED") {
+        auto* state = enforcement_channel().get();
+        if (!state || !args.empty()) {
+            return Reply::error("enforcement state unavailable");
+        }
+        return Reply{true, {InterlockedCompareExchange(&state->firewall, 0, 0) ? "1" : "0"}};
+    }
 
     if (command == "SET_WHITELIST") {
         if (args.size() != 1) {
@@ -295,7 +347,7 @@ int FirewallModule::request(const char* command, const char** args, size_t count
                             OPEN_EXISTING, FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr));
     ULONG pid = 0;
     if (!pipe || !GetNamedPipeServerProcessId(pipe.get(), &pid) || !pid ||
-        (pid != GetCurrentProcessId() && pid != bb_service_pid(L"BigBrother Firewall"))) {
+        (pid != GetCurrentProcessId() && pid != bb_network_worker(L"BigBrother Firewall"))) {
         return -1;
     }
 

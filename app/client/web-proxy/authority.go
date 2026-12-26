@@ -12,6 +12,8 @@ import (
 	"math/big"
 	"net"
 	"time"
+
+	"golang.org/x/crypto/ocsp"
 )
 
 type authority struct {
@@ -63,7 +65,14 @@ func (a *authority) leaf(host string) (*tls.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
+	// Only attest to the fresh, single-tunnel leaf signed above.
+	status, err := ocsp.CreateResponse(a.cert, a.cert, ocsp.Response{
+		SerialNumber: serial, Status: ocsp.Good, ThisUpdate: t.NotBefore, NextUpdate: expires,
+	}, a.key)
+	if err != nil {
+		return nil, err
+	}
+	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, OCSPStaple: status}, nil
 }
 
 func (a *authority) encode() ([]byte, error) {

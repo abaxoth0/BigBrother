@@ -40,12 +40,16 @@ public static partial class ClientUpdates
         WaitForService(service, ServiceControllerStatus.Stopped);
     }
 
-    private static void RestoreServiceState(ServiceController service, bool running)
+    private static void RestoreServiceState(ServiceController service, bool running, params string[] args)
     {
         service.Refresh();
         if (running && service.Status == ServiceControllerStatus.Running) return;
         StopService(service);
-        if (running) { service.Start(); WaitForService(service, ServiceControllerStatus.Running); }
+        if (running)
+        {
+            service.Start(args);
+            WaitForService(service, ServiceControllerStatus.Running);
+        }
     }
 
     private static void CloseInstalledProcesses(UpdateTransaction transaction)
@@ -113,9 +117,12 @@ public static partial class ClientUpdates
         async Task RestoreServices(bool justStarted = false)
         {
             service.Refresh();
+            bool supervised = UpdatePayload.InstalledFiles(transaction.Install).ContainsKey(UpdateServiceState.FirewallWorker);
             bool starting = justStarted || service.Status != ServiceControllerStatus.Running;
             await UpdateServiceState.ReconcileAsync(transaction.WasRunning, transaction.FirewallWasRunning,
-                running => RestoreServiceState(service, running), WaitForBackend, async running =>
+                running => RestoreServiceState(service, running,
+                    UpdateServiceState.StartArguments(supervised, transaction.FirewallWasRunning)),
+                WaitForBackend, async running =>
                 {
                     if (!transaction.WasRunning)
                     {
@@ -123,7 +130,7 @@ public static partial class ClientUpdates
                         return;
                     }
                     // Shipped backends publish SCM_RUNNING before starting the firewall.
-                    if (starting && !running && firewall.StartType != ServiceStartMode.Disabled)
+                    if (!supervised && starting && !running && firewall.StartType != ServiceStartMode.Disabled)
                     {
                         try { WaitForService(firewall, ServiceControllerStatus.Running); }
                         catch (System.ServiceProcess.TimeoutException) { }
@@ -131,13 +138,21 @@ public static partial class ClientUpdates
                     using var ipc = new IpcService();
                     if (!await ipc.ControlFirewallAsync(running ? "start" : "stop"))
                         throw new IOException("Could not restore the firewall state.");
+                    if (supervised)
+                    {
+                        var status = await ipc.GetStatusAsync();
+                        if (!status.IsConnected || (status.DaemonStatus == "RUNNING") != running ||
+                            await ipc.GetFirewallRequestedAsync() != running)
+                            throw new IOException("The firewall worker did not reach its saved state.");
+                    }
                 },
                 () => {
                     service.Refresh();
                     firewall.Refresh();
                     return (service.Status, firewall.Status) ==
                         (transaction.WasRunning ? ServiceControllerStatus.Running : ServiceControllerStatus.Stopped,
-                        transaction.WasRunning && transaction.FirewallWasRunning ? ServiceControllerStatus.Running : ServiceControllerStatus.Stopped);
+                        UpdateServiceState.ControllerRunning(supervised, transaction.WasRunning, transaction.FirewallWasRunning)
+                            ? ServiceControllerStatus.Running : ServiceControllerStatus.Stopped);
                 });
             if (webProxy != null) RestoreServiceState(webProxy, transaction.WebProxyWasRunning);
         }
@@ -198,6 +213,7 @@ public static partial class ClientUpdates
             }
             else PrivateFile(path);
         });
+        UpdateServiceState.RequireWorkers(updatePayload.NamesInPackage);
         updatePayload.ValidateDestination(transaction.Install);
         if (!updatePayload.NamesInPackage.Contains(InstallerPath, UpdatePlan.Names))
             throw new IOException("The release is missing BigBrother Installer.");
@@ -224,6 +240,11 @@ public static partial class ClientUpdates
         transaction.WasRunning = service.Status != ServiceControllerStatus.Stopped;
         firewall.Refresh();
         transaction.FirewallWasRunning = firewall.Status != ServiceControllerStatus.Stopped;
+        if (transaction.WasRunning && installed.ContainsKey(UpdateServiceState.FirewallWorker))
+        {
+            using var ipc = new IpcService();
+            transaction.FirewallWasRunning = await ipc.GetFirewallRequestedAsync();
+        }
         try
         {
             progress("Создание резервной копии…");
@@ -270,7 +291,7 @@ public static partial class ClientUpdates
             progress("Проверка запуска…");
             if (UpdateSnapshot.Hash(UpdateSnapshot.SafePath(transaction.Install, InstallerPath)) != transaction.EngineHash)
                 throw new IOException("The installed copy of BigBrother Installer failed verification.");
-            service.Start();
+            service.Start(UpdateServiceState.StartArguments(true, transaction.FirewallWasRunning));
             WaitForService(service, ServiceControllerStatus.Running);
             if (!transaction.WasRunning) await WaitForBackend();
             await RestoreServices(justStarted: true);

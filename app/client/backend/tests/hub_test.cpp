@@ -6,6 +6,7 @@
 #include "firewall.h"
 #include "logs.h"
 #include "process_monitors.h"
+#include "../../controllers/session_workers.h"
 #include "ipc_daemon.h"
 #include <cassert>
 #include <cstdio>

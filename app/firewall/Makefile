@@ -20,16 +20,16 @@ t-units = src/firewall.c src/web_flow.c src/web_identity.c src/network_policy.c 
 	$(CURDIR)/../../lib/common/log/log.c
 OBJECTS = $(addprefix build/$(BUILD_MODE)/,$(patsubst %.c,%.o,$(patsubst $(CURDIR)/../../lib/%,%,$(t-units))))
 
-FW_NAME = BigBrother Firewall
-FW_EXE = build/$(BUILD_MODE)/BigBrother\ Firewall.exe
+FW_NAME = BigBrother Firewall Worker
+FW_EXE = build/$(BUILD_MODE)/BigBrother\ Firewall\ Worker.exe
 all: $(BUILD_MODE)
 
 debug: CFLAGS = $(COMMON_FLAGS) $(DEBUG_FLAGS)
-debug: $(FW_EXE)
+debug: $(FW_EXE) controller
 	cp "$<" "build/$(FW_NAME).exe"
 
 release: CFLAGS = $(COMMON_FLAGS) $(RELEASE_FLAGS)
-release: $(FW_EXE)
+release: $(FW_EXE) controller
 	cp "$<" "build/$(FW_NAME).exe"
 
 build/$(BUILD_MODE)/src/%.o: src/%.c $(BB_VERSION_DEPS) $(BB_BUILD_DEPS)
@@ -74,3 +74,7 @@ lifetime-test-build:
 	$(CC) $(COMMON_FLAGS) $(DEBUG_FLAGS) -o build/backend_lifetime_test.exe tests/backend_lifetime_test.c -ladvapi32 -static
 
 .PHONY: lifetime-test-build
+
+.PHONY: controller
+controller: $(ICON_OBJ)
+	x86_64-w64-mingw32-g++ $(COMMON_FLAGS) $(if $(filter release,$(BUILD_MODE)),$(RELEASE_FLAGS),$(DEBUG_FLAGS)) -std=c++20 -static -o "build/BigBrother Firewall.exe" ../client/controllers/controller.cpp ../client/controllers/session_workers.cpp $^ -lwtsapi32 -luserenv -lole32 -ladvapi32

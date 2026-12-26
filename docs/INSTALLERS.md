@@ -58,8 +58,8 @@ See [VERSIONING.md](VERSIONING.md) for the release workflow.
 
 The payload must contain:
 
-- `BigBrother Process Monitor.exe` and `BigBrother Web Proxy.exe`
-- `BigBrother Firewall.exe`, `WinDivert.dll`, and `WinDivert64.sys`
+- `BigBrother Process Monitor.exe`, `BigBrother Web Proxy.exe` and `BigBrother Web Proxy Worker.exe`
+- `BigBrother Firewall.exe`, `BigBrother Firewall Worker.exe`, `WinDivert.dll`, and `WinDivert64.sys`
 - `BigBrother Client Daemon.exe` and `BigBrother Server Daemon.exe`
 - `BigBrother Notifications.exe` (built by `make -C app/notifications`)
 - `client-frontend/BigBrother Client.exe` (prebuilt self-contained single file)
@@ -218,7 +218,9 @@ works with Manual startup. Subsequent installs remember the selected tasks.
 A fresh Server Setup defaults to Manual. Upgrading a running server restarts it.
 
 Client Setup also preselects **Start BigBrother Firewall automatically when Windows
-starts**. Clearing this checkbox sets the firewall's Windows startup type to Manual.
+starts**. This setting controls the Enforcement service. Clearing it selects Manual.
+The service runs the packet worker and supervises desktop process monitors.
+Stopping the firewall in the client leaves the service and desktop workers running.
 The backend service starts the firewall on every backend start or restart with
 either startup type. The firewall requires a running backend and stops when the
 backend stops or crashes. If setup leaves the backend stopped, use
@@ -240,6 +242,8 @@ Client Setup also offers two independent network policy choices. **Offline netwo
 Selecting `direct` or `ip` removes managed proxy settings and trust. The older switches `/WEBPROXY=enable` and `/WEBPROXY=disable` select `proxy` and `direct`, respectively. Use only one switch. Changing the website mode does not itself activate network filtering. [Direct filtering limits](CLIENT-BACKEND.md#direct-web-hostname-inspection) include encrypted names, HTTP/2 connection reuse and unsupported HTTP methods. This mode denies HTTP/3 for hostname rules.
 
 **Managed HTTPS filtering** enables per-site HTTP and HTTPS policy on shared IPv4 addresses. Setup creates a unique local certificate authority under the protected client configuration directory, trusts its public certificate in the local machine root store, starts **BigBrother Web Proxy**, and sets Edge and Chrome machine proxy policies to `127.0.0.1:28194`. Setup reports conflicting enterprise proxy policies. Manually configure Firefox, Opera, Yandex Browser and other compatible applications to use the same explicit HTTP proxy and the machine trust store. The Edge policy uses the documented fixed-server configuration. [Microsoft Edge proxy policy](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-browser-policies/proxysettings)
+
+For each HTTPS tunnel, the proxy generates a short-lived certificate and signs its OCSP status with the existing local certificate authority. Clients that request OCSP stapling receive the signed status in the TLS handshake. The status expires with the certificate, within 24 hours. An update keeps the machine's existing trust settings.
 
 The proxy verifies the upstream certificate and checks the requested authority against the firewall rules for the resolved IPv4 address and destination port. HTTPS connections terminate locally. The proxy handles HTTP/1.1 and does not record page contents. Applications requiring certificate pinning, client certificates, WebSockets or raw CONNECT tunnels need a separate deployment decision. With filtering active, direct web connections and IPv6 are blocked in managed mode. If policy cannot be read, the proxy denies the request. Republish proxy settings after coordinating with any enterprise GPO. To disable the feature, use `/WEBPROXY=disable` in Client Setup. Disable and uninstall revoke the local root trust and remove browser policies installed by Setup. Each PC needs its own CA. Keep its private configuration protected when making backups.
 

@@ -41,7 +41,9 @@ MANUAL = (
 NATIVE = (
     "release-public.pem",
     "BigBrother Web Proxy.exe",
+    "BigBrother Web Proxy Worker.exe",
     "BigBrother Firewall.exe",
+    "BigBrother Firewall Worker.exe",
     "BigBrother Notifications.exe",
     "BigBrother Process Monitor.exe",
     "BigBrother Client Daemon.exe",

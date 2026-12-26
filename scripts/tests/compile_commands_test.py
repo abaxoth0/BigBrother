@@ -57,6 +57,7 @@ class NativeConfigurationTests(unittest.TestCase):
         version = (ROOT / "VERSION").read_text().strip()
         for directory in (
             "app/client/backend",
+            "app/client/controllers",
             "app/process-monitor",
             "app/firewall",
             "app/notifications",
