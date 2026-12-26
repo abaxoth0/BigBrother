@@ -58,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Whitelist imports preserve list priorities and accept plain rule files using the filename as the list name. The client filters raw rules and counts matching rules in both views.
 - Loading server settings leaves Save disabled until an edit. Reconnecting preserves unsaved fields.
 - Client update checks distinguish missing registration, server connectivity and rejected requests. Withdrawing or replacing an update leaves the client open for another check.
+- Client update errors now report the cause and rollback result together. If recovery remains pending, the message includes the recovery error and backup location.
 - The installer reclaims staged packages, extracted files and backups after successful installation or rollback. Journals and pending recovery data stay available.
 
 - Windows client rollback now restores directory timestamps without failing with an access-denied error.

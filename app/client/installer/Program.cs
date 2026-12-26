@@ -44,6 +44,7 @@ internal static class Program
         catch (Exception error)
         {
             if (args.Length == 0) MessageBox.Show(error.Message, "BigBrother", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            else if (args is ["--execute-v1", _]) EngineOutput.WriteFailure(Console.Out, error);
             else Console.WriteLine(error.Message);
             return 1;
         }
